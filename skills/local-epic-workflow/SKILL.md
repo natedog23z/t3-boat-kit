@@ -43,7 +43,7 @@ Give each builder a short, self-contained prompt and its own git worktree. The p
 
 If the repo's runbook has the parent implement the epic on one branch, follow that and use children only for review and QA.
 Stop any dev server the builder started once the handoff is done.
-After launching a builder or QA child, end the parent's turn instead of polling; the host wakes the parent when the child finishes. On each wake, post a one-line status message matching `STATUS [<tag>] <phase>: <detail>` (phases: `setup`, `plan`, `plan-review`, `build`, `pr`, `qa`, `ci`, `ready-to-merge`, `blocked`, `cleanup`, `done`; include `friction: <note>` on workflow snags; for ready-to-merge: `STATUS [<tag>] ready-to-merge: PR #N, head <40-char-sha>, <url>, <summary>`).
+After launching a builder or QA child, end the parent's turn instead of polling; the host wakes the parent when the child finishes. On each wake, post a one-line status message matching `STATUS [<tag>] <phase>: <detail>` (phases: `setup`, `plan`, `plan-review`, `build`, `pr`, `qa`, `ci`, `ready-to-merge`, `blocked`, `cleanup`, `done`; include `friction: <note>` on workflow snags; a `blocked` line carries `retry-at <time>` when the blocker clears by itself, such as a rate limit or a quota reset; for ready-to-merge: `STATUS [<tag>] ready-to-merge: PR #N, head <40-char-sha>, <url>, <summary>`).
 
 ## Verify the handoff
 

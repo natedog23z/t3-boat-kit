@@ -2,6 +2,10 @@
 
 All notable changes to `t3-boat-kit` are recorded here using dated release tags (for example `v2026.12.1`).
 
+## Unreleased
+
+- **Relay phase check (K1):** [grokbot/relay-routine.md](./grokbot/relay-routine.md) rule 3 replaces the "Stall" bullet with a Phase check that compares each unfinished tagged epic's latest STATUS phase with live state and wakes `MISMATCH` once per (thread, phase, head SHA, kind), then `PERSISTING` once at 20+ minutes; an armed PR watch no longer excuses a stall. [grokbot/manager-bot.md](./grokbot/manager-bot.md) nudges the parent on `MISMATCH` and wakes the owner on `PERSISTING`; `blocked` STATUS lines carry `retry-at <time>` when the blocker clears by itself. Scenarios: [docs/plans/k1-phase-check-scenarios.md](./docs/plans/k1-phase-check-scenarios.md).
+
 ## 2026.12.4 (2026-12-08)
 
 Restored remaining generic QA/handoff lines and added optional repo-defined docs-only QA exemption:

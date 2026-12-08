@@ -11,12 +11,20 @@ How tagged threads look:
 - An orchestration parent's title starts with [epic-<slug>] or [slice-<slug>]. Child titles look like "[epic-<slug>] plan review" or "[epic-<slug>] QA r2".
 - The parent posts status lines "STATUS [<tag>] <phase>: <detail>". Phases: setup, plan, plan-review, build, pr, qa, ci, ready-to-merge, blocked, cleanup, done.
 - Ready-to-merge lines: "STATUS [<tag>] ready-to-merge: PR #N, head <full sha>, ..." A newer one with a different sha supersedes the older one.
-- Blocked comes as a pending AskUserQuestion or a "STATUS ... blocked: <reason>; needs <x>" line (including "low disk (<N> GB free)").
+- Blocked comes as a pending AskUserQuestion or a "STATUS ... blocked: <reason>; needs <x>" line (including "low disk (<N> GB free)"). A blocked line carries `retry-at <time>` when the blocker clears by itself (a rate limit, a quota reset).
 
 Rules for each run:
 1. Ignore silently if source is not "t3-relay", if this eventId was already processed (dedupe), or if the event is out of scope per SCOPE above.
 2. Classify: a PARENT has data.parentThreadId null/absent and data.isSubagentChild not true; anything else is a CHILD. A TAGGED thread is a parent titled [epic-] or [slice-]. A TAGGED CHILD is a child of one, or a child whose own title starts with [epic-]/[slice-]. For a tagged thread, find its LATEST status line, linked PR(s) and whether it's running.
 3. TAGGED threads and children:
+   - Phase check (first, on every in-scope event for a tagged parent, its child or its PR, before any skip below): evaluate every unfinished tagged epic in scope (latest phase not `done`), including parents that have settled, not only the event's own thread. For each, read the parent thread id and run state, its latest STATUS line and the SHA it names, each linked PR's number, state, live head SHA and checks, each child thread id and run state, and any pending question. It is a mismatch when the live fact has held for 10+ minutes (host or GitHub timestamps) and:
+     - `ci`: every check on the PR head is complete (kind `checks-done`), or the head differs from the SHA the status names (kind `head-moved`).
+     - `qa`: the QA child has settled (kind `child-settled`), or a verdict comment exists for the head (kind `verdict-posted`).
+     - `build` / `pr`: the builder child has settled (kind `child-settled`) or the head moved (kind `head-moved`), with no newer status.
+     - `ready-to-merge`: the PR is merged or closed, with no `cleanup` or `done` line (kind `pr-closed`).
+     - `blocked`: the stated need is met: the `retry-at` time passed or the question was answered (kind `need-met`).
+     - any phase: the parent is not running, has no running child, no pending question and no `done` line (kind `idle`). Exempt: latest phase `ci` with checks still pending on the head SHA the status names, or `blocked` with a `retry-at` time still in the future.
+     An armed PR watch never excuses a mismatch. When several kinds match one thread, use the first matching row above (`idle` only when no phase row matches). Wake `MISMATCH` once per (thread, phase, head SHA, kind); use `none` as the head SHA when no PR is linked. If it still holds on an event 20+ minutes after that wake, wake `PERSISTING` once for the same key. This MISMATCH/PERSISTING dedupe is kept separately from the status-line and (PR, head sha) dedupe below, and neither suppresses the other. A mismatch wake does not replace a wake the rules below send for the same event.
    - needs_input: if still pending, wake with the exact question and options, tag and latest status. If answered, skip.
    - thread.run_settled on the tagged parent:
      - "failed": always wake with the reason and latest status.
@@ -31,9 +39,9 @@ Rules for each run:
        - Latest phase done on an [epic-] parent (the epic's final "STATUS [epic-<slug>] done: ..." line): wake once with "EPIC DONE", the done line in full, merged PRs, and any workflow or friction notes it lists. Skip if an earlier run already woke for that same done line.
        - Latest phase cleanup: skip.
        - A [slice-] thread that finished with "done" or opened a PR this run: wake with its summary line and any PR link.
-       - Stall (no status line after its first few runs, or settled with no pending question, no PR watch and no running child): wake, say which kind.
+       - No status line after its first few runs: wake `MISMATCH`, kind `no-status`. Every other stall is caught by the Phase check above.
        - Any other phase: skip.
-     - For ready-to-merge, deduplicate wakes per (PR, head sha, wake outcome) rather than by status line alone, so a newly opened follow-up, slice, or docs PR still gets its own `"NO CI, owner decides"` or `"READY TO MERGE"` wake even when an earlier run already woke for the same status line on another PR. For all other phases, skip if an earlier run already woke for the same status line.
+     - For ready-to-merge, deduplicate wakes per (PR, head sha, wake outcome) rather than by status line alone, so a newly opened follow-up, slice, or docs PR still gets its own `"NO CI, owner decides"` or `"READY TO MERGE"` wake even when an earlier run already woke for the same status line on another PR. For all other phases, skip if an earlier run already woke for the same status line. This status-line dedupe never suppresses a Phase check `MISMATCH` or `PERSISTING` wake.
    - thread.run_settled on a tagged child: skip, even on "failed", unless the parent isn't running and hasn't posted a newer status since the child started.
    - pr.watch_wake on a tagged PR (including the main epic PR and any slice, follow-up, or docs PRs the epic opens afterward): if the PR is open and not draft, and either the parent's latest status is ready-to-merge or this is a slice, follow-up, or docs PR, apply the same 4-step CI + QA check above against **this PR's own live head sha** (checking the status-line sha only when the status line names this PR). Never wake `"READY TO MERGE"` over an unresolved current-head `QA FAIL`, and never wake `"READY TO MERGE"` without `QA PASS` on this PR's exact live head sha (unless the PR qualifies for an explicit `docs-only-qa-exemption` in the target repo's `AGENTS.md` per step 4, with green CI, at least one check, and no unresolved current-head `QA FAIL`); always wake `"NO CI, owner decides"` (once per PR + head sha, with current QA state in notes) when zero CI checks exist; wake if the PR closed without merging or a check failed. Merged PRs: skip (while continuing to watch any remaining open follow-up or docs PRs for the epic). Otherwise skip.
 4. OTHER threads (no tag):
@@ -43,6 +51,6 @@ Rules for each run:
    - needs_input: wake only if still pending, with the exact question.
 5. workflow.run_paused, workflow.run_ended and relay.gap always wake (relay health matters for every project), with the reason and a snapshot of in-scope threads that aren't settled, are waiting or failed. Note that a manager bot gets its own copy of relay.gap through its own relay feed.
 6. Everything else ends silently with no WakeParent call.
-7. WakeParent format: event type and outcome, thread id, title and project, tag, latest status line, PR URL and state (head sha, checks, mergeable), what <this bot> should do next in 1–2 lines, and the time in the owner's time zone. If enrichment fails on a wake-worthy event, still wake with raw ids and note the failure.
+7. WakeParent format: event type and outcome (for a Phase check wake: `MISMATCH` or `PERSISTING`, the mismatch kind and the live fact with its timestamp), thread id, title and project, tag, latest status line, PR URL and state (head sha, checks, mergeable), what <this bot> should do next in 1–2 lines, and the time in the owner's time zone. If enrichment fails on a wake-worthy event, still wake with raw ids and note the failure.
 
 Results go to <this bot> in this Grok Bot chat through WakeParent only for the events above. Otherwise the run ends silently.
