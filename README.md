@@ -15,7 +15,7 @@ Read [START-HERE.md](./START-HERE.md) first (2 minutes — prerequisites, time e
 
 > Read `https://github.com/natedog23z/t3-boat-kit/blob/<RELEASE_TAG>/SETUP.md` and set this workflow up on my Mac. Stop and tell me in one clear line whenever a step needs me, and follow every LOOK-AWAY secret rule.
 
-Replace `<RELEASE_TAG>` with the latest dated release tag in [CHANGELOG.md](./CHANGELOG.md) (for example `v2026.12.2`).
+Replace `<RELEASE_TAG>` with the latest dated release tag in [CHANGELOG.md](./CHANGELOG.md) (for example `v2026.12.4`).
 
 ## Update
 
@@ -40,9 +40,10 @@ Each target repository can declare its standing merge ceiling in `AGENTS.md` (re
 - who: owner-only | manager-bot | parent
 - conditions: green required CI + QA PASS on exact 40-char head SHA, pinned squash merge
 - deploy-on-merge: yes | no
+- docs-only-qa-exemption: none | green CI only (at least one check) when every changed file is *.md or under docs/, excluding AGENTS.md, CLAUDE.md, and agent config/skills dirs (which always require QA PASS)
 ```
 
-If `## Merge rules` is missing or disagrees with the manager bot's ceiling, the manager bot defaults to the stricter rule (missing section = `owner-only`), notes it on the launch card, and never pre-fills anything looser from a previous run.
+If `## Merge rules` is missing or disagrees with the manager bot's ceiling, the manager bot defaults to the stricter rule (missing section = `owner-only`), notes it on the launch card, and never pre-fills anything looser from a previous run. If `docs-only-qa-exemption` is omitted or `none`, `QA PASS` on the exact head SHA remains mandatory for all PRs.
 
 ## Recommended topology
 

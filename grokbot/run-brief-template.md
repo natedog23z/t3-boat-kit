@@ -13,6 +13,7 @@ Each target repository defines its standing merge ceiling in its own `AGENTS.md`
 - who: owner-only | manager-bot | parent
 - conditions: green required CI + QA PASS on exact 40-char head SHA, pinned squash merge
 - deploy-on-merge: yes | no
+- docs-only-qa-exemption: none | green CI only (at least one check) when every changed file is *.md or under docs/, excluding AGENTS.md, CLAUDE.md, and agent config/skills dirs (which always require QA PASS)
 ```
 
 **Preflight resolution rules (strictness order: `owner-only` > `manager-bot` > `parent`):**
@@ -21,6 +22,7 @@ Each target repository defines its standing merge ceiling in its own `AGENTS.md`
 3. If `## Merge rules` is missing or unparseable, default to `owner-only` and state that on the launch card.
 4. If `AGENTS.md` and the manager bot's instructions disagree, apply the **stricter** rule and state the discrepancy on the launch card.
 5. Never pre-fill anything looser from a previous run.
+6. If `docs-only-qa-exemption` is omitted, set to `none`, unparseable, or disallowed by a stricter manager-bot rule, `QA PASS` on the exact current head SHA stays mandatory for all PRs. Even when enabled, `AGENTS.md`, `CLAUDE.md`, and agent config/skills dirs always require `QA PASS`, a PR with zero CI checks still wakes `"NO CI, owner decides"`, and any unresolved `QA FAIL` on the current head SHA always blocks ready-to-merge and merging.
 
 ---
 

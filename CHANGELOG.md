@@ -2,6 +2,14 @@
 
 All notable changes to `t3-boat-kit` are recorded here using dated release tags (for example `v2026.12.1`).
 
+## 2026.12.4 (2026-12-08)
+
+Restored remaining generic QA/handoff lines and added optional repo-defined docs-only QA exemption:
+
+- **Skills (`cloud-epic-workflow`, `local-epic-workflow`, `boat-project-lead`):** Restored direct-access guidance for seeded QA states when a full scripted run would consume the time box (`cloud-epic-workflow` and `local-epic-workflow`), post-verdict evidence-commit scoping (`cloud-epic-workflow`), keeping watch until a ready-to-merge PR lands (`local-epic-workflow`), and logging surprises (what happened, cause if known, workaround) inside the single retro/friction log (`cloud-epic-workflow` and `local-epic-workflow`).
+- **Optional `docs-only-qa-exemption` (`AGENTS.md` `## Merge rules`, relay & skills):** Added optional `docs-only-qa-exemption` field to the `## Merge rules` template ([grokbot/run-brief-template.md](./grokbot/run-brief-template.md), [grokbot/manager-bot.md](./grokbot/manager-bot.md), [grokbot/launch-presets.json](./grokbot/launch-presets.json), [README.md](./README.md)), updated [grokbot/relay-routine.md](./grokbot/relay-routine.md) and skills to honor it only when explicitly declared in the target repo's `AGENTS.md` (never exempting `AGENTS.md`, `CLAUDE.md`, or agent config/skills dirs, keeping zero-CI PRs on `"NO CI, owner decides"`, and failing closed to mandatory `QA PASS` when omitted or stricter in manager instructions).
+- **Release pin:** Stamped `versions.json` to `2026.12.4` (keeping `t3boat` `v0.1.0-nate.1` / `483b470c` and `t3-relay` `v0.1.0` / `05697bb4`).
+
 ## 2026.12.3 (2026-12-08)
 
 Restored generic preflight, planning, and visual-QA criteria and tightened relay routine guards:

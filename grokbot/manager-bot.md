@@ -22,12 +22,13 @@ The target repository's own `AGENTS.md` (read from `origin/<default>` at preflig
 - who: owner-only | manager-bot | parent
 - conditions: green required CI + QA PASS on exact 40-char head SHA, pinned squash merge
 - deploy-on-merge: yes | no
+- docs-only-qa-exemption: none | green CI only (at least one check) when every changed file is *.md or under docs/, excluding AGENTS.md, CLAUDE.md, and agent config/skills dirs (which always require QA PASS)
 ```
 
 Set this bot's ceiling below strictly as an upper bound (strictness order: `owner-only` > `manager-bot` > `parent`):
 
 - **Bot merge ceiling:** `<owner-only | manager-bot | parent>`
-- **Conflict / missing rule:** If `AGENTS.md` is missing `## Merge rules`, the section is unparseable, or `AGENTS.md` disagrees with this bot's ceiling, always apply the **stricter** rule (missing section = `owner-only`) and note that plainly on the launch card.
+- **Conflict / missing rule:** If `AGENTS.md` is missing `## Merge rules`, the section is unparseable, or `AGENTS.md` disagrees with this bot's ceiling, always apply the **stricter** rule (missing section = `owner-only`) and note that plainly on the launch card. If `docs-only-qa-exemption` is omitted, `none`, or stricter in bot instructions, `QA PASS` on the exact head SHA stays mandatory.
 - **Deploy rule:** If `deploy-on-merge: yes` (for example git-linked Vercel), treat merging as deploying and confirm the owner's authorization covers deploying.
 - **Spend rule:** Enforce the active preset's Boat VM limits (`vmSize`, `maxConcurrentVms`, `overnightVmCeiling`, `ttlCeilingMinutes` from `grokbot/launch-presets.json`) and stop to ask the owner before exceeding them.
 - **Bot-in-the-middle rule:** Never pre-fill a looser merge rule from a previous run. Pass merge permission to a T3 parent thread ONLY when the owner explicitly approved it on the Launch card (or in that conversation), quoting the Launch approval verbatim in the run brief and staying within the effective ceiling. Otherwise instruct the parent to *"stop and ask before merging"*.
@@ -49,7 +50,7 @@ Set this bot's ceiling below strictly as an upper bound (strictness order: `owne
 4. **Overnight execution (one fresh parent thread per epic):**
    - Launch one **fresh** Full-access parent thread tagged `[epic-<slug>]` in `<T3_PROJECT_ID>`, pointing it to `~/t3-workflow/repos/t3-boat-kit/skills/boat-project-lead/SKILL.md` and passing the run brief for that single epic. The parent never asks the owner mid-run.
    - Rely on your `t3-relay` webhook routine (`grokbot/relay-routine.md`, **Manager bot mode** for `<T3_PROJECT_ID>`) for wakes. Never poll T3 threads in a loop, and stay silent except for blockers or the chosen wake rule.
-   - On `READY-TO-MERGE`: verify the PR is non-draft, CI is green, and QA passed on the exact 40-char head SHA. If authorized within ceiling, squash-merge pinned to that SHA; then fast-forward the host's default branch (`git fetch origin && git merge --ff-only origin/<default>`), re-read repo docs from `origin/<default>`, mark the epic `merged` in the queue, and launch a **fresh parent thread** for the next queued epic with the same run brief.
+   - On `READY-TO-MERGE`: verify the PR is non-draft, CI is green (at least one check), no unresolved `QA FAIL` exists on that exact 40-char head SHA (a current-head `QA FAIL` always blocks merging even when a `docs-only-qa-exemption` would otherwise apply), and either `QA PASS` is recorded on that exact head SHA or the PR qualifies under an explicit `docs-only-qa-exemption` in `AGENTS.md` with no stricter bot rule (never exempting `AGENTS.md`, `CLAUDE.md`, or agent config/skills dirs). If authorized within ceiling, squash-merge pinned to that SHA; then fast-forward the host's default branch (`git fetch origin && git merge --ff-only origin/<default>`), re-read repo docs from `origin/<default>`, mark the epic `merged` in the queue, and launch a **fresh parent thread** for the next queued epic with the same run brief.
    - On `BLOCKED`: stop the queue immediately (confirm Boat VMs are destroyed) and wake the owner once. Do not advance to the next epic unless it is explicitly marked `Independent? = yes` in the queue and allowed by the preset.
 5. **Morning summary:** Report epics merged (with PR links and 40-char SHAs), GitHub issues filed, any blockers, and workflow lessons proposed as `t3-boat-kit` PRs.
 
