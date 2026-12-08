@@ -87,11 +87,11 @@ Start a **fresh QA thread for every round** using a new `delegate_task` (never `
 
 - The exact SHA under test, acceptance criteria, expected proof, required environments or form factors, and a time box (20 minutes is a good starting point).
 - The agreed severity scale (see below). On round 2 or later, pass a numbered **Prior Findings Checklist** from the previous round and require QA to mark every item `VERIFIED FIXED` (with proof) or `STILL OPEN`.
-- The build and test hooks or seeded states needed for deep coverage.
+- The build and test hooks or seeded states needed for deep coverage. Use direct access to those states when a full scripted run would consume the time box.
 - For browser QA: run against a **local dev server on the host at the exact QA'd SHA** (not Vercel preview by default, which adds auth-bypass friction and bot-comment wake noise). Start the dev server on a free ephemeral port, verify HTTP readiness, pass `http://127.0.0.1:<port>` to QA, and **unconditionally kill the dev server PID as your first action on wake**. Instruct QA to report `BLOCKED: dev server unreachable` if the port is down (for example after a server restart) rather than silently skipping browser QA.
 - A PR comment starting `QA PASS:` or `QA FAIL:` with the tested SHA and coverage. For each failure, give a numbered gap with repro steps, actual behavior, and target. Report any required check that could not be verified.
 - For visual criteria, run the automated checks, and when the browser safe-list or final-pass rule below calls for a browser pass, score each reference against its checklist. Pass requires successful checks, every score at least 8/10, and zero major gaps. Include device or performance checks here when the builder could not run them.
-- Put QA evidence in PR comments, not commits, unless evidence commits were explicitly agreed.
+- If evidence commits are authorized, make them after the verdict and write only to the evidence directory agreed for the slice. Put QA evidence in PR comments, not commits, unless evidence commits were explicitly agreed.
 
 ### Severity scale, browser rule, negative probes, and round cap
 
@@ -121,9 +121,9 @@ If the PR head changes during QA, restart on the new head after verifying it. Le
 - On QA FAIL, fix round 1 goes back to the same builder session with only the numbered blocking/major gaps. For a remote builder, send it with `t3_thread_send` from the parent that delegated it, then confirm the reply carries a `taskId` and `started` or `queued` delivery. If `taskId` is missing, the send fails, or the builder's last run failed/was interrupted, delegate a fresh builder pinned to the current PR head with the gaps.
 - From fix round 2 on, or when a gap repeats, delegate a fresh builder pinned to the current PR head with the slice brief and outstanding gaps so it doesn't anchor on a flawed first approach.
 - Verify the updated handoff and run fresh QA scoped as above. Stop at the round cap. Escalate earlier when a round closes no gaps and shows no measurable improvement.
-- **Ready-to-merge gate:** for a draft epic PR, mark it ready for review (`gh pr ready`), confirm all required CI checks pass on the final non-draft head SHA, confirm the whole-epic browser QA passed on that exact SHA, and destroy all Boat VMs.
+- **Ready-to-merge gate:** for a draft epic PR, mark it ready for review (`gh pr ready`), confirm all required CI checks pass on the final non-draft head SHA, confirm the whole-epic browser QA passed on that exact SHA, and destroy all Boat VMs. *(Optional docs-only exemption: if the target repo's `AGENTS.md` `## Merge rules` explicitly defines a `docs-only-qa-exemption`—for example, every changed file is `*.md` or under `docs/`, excluding `AGENTS.md`, `CLAUDE.md`, and agent config/skills dirs, which always require QA—and no stricter manager-bot rule applies, a qualifying PR may proceed with green CI only (at least one check); if `AGENTS.md` defines no exemption, `QA PASS` on the exact head SHA stays mandatory.)*
 - Before merging, recheck required checks and integration against current `main`. If new overlap changes the integration, reconcile it and run QA again.
-- Squash-merge when authorized (within the human's verbatim Launch/conversation grant and repo ceilings), pinned to the QA'd SHA (`gh pr merge <n> --squash --match-head-commit <qa-sha>`). Otherwise post `STATUS [<tag>] ready-to-merge: PR #N, head <40-char-sha>, <url>, <summary>` and end the turn.
+- Squash-merge when authorized (within the human's verbatim Launch/conversation grant and repo ceilings), pinned to the QA'd SHA (or the verified head SHA under an explicit `docs-only-qa-exemption`): `gh pr merge <n> --squash --match-head-commit <verified-sha>`. Otherwise post `STATUS [<tag>] ready-to-merge: PR #N, head <40-char-sha>, <url>, <summary>` and end the turn.
 - For evidence added after PASS, confirm the tested SHA is an ancestor of the new head and every changed path is inside the agreed evidence directory. Use the verified evidence head for the merge guard. Any other head change requires fresh QA.
 
 ## Manager after merge and multi-epic queues
@@ -140,7 +140,7 @@ For an audit or hardening epic, the first slice commits a findings doc (for exam
 
 - Immediately before an approved deploy, recheck the account and plan tier. If either changed, get a new decision.
 - Deploy the approved revision from a clean scratch worktree (or verify the post-merge Vercel commit status on the merge SHA for git-linked deploys). Verify the live response, intended access, and relevant headers.
-- End each epic with a concise findings/retro summary and friction log so recurring lessons can be proposed as kit PRs.
+- End each epic with a concise findings/retro summary and friction log—recording surprises (what happened, cause if known, workaround) in the repo's workflow notes—so recurring lessons can be proposed as kit PRs.
 - Clean up merged branches, QA worktrees, and any dev servers you created where repo rules allow. Preserve unmerged evidence and worktrees owned by other threads.
 
 ## Provider quirks and repo-canonical updates

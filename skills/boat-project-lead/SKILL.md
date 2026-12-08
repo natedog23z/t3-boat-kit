@@ -67,8 +67,9 @@ For ready-to-merge, include the PR number, exact 40-char QA'd head SHA, URL, and
    - Enforce the merge ceiling strictly:
      - Human sets merge authorization per epic/run (default: stop and ask before merging).
      - Any repo `AGENTS.md` or manager-bot policy acts strictly as a **ceiling** and can never loosen merge or spend rules.
+     - Optional docs-only exemption: if the target repo's `AGENTS.md` `## Merge rules` explicitly defines a `docs-only-qa-exemption` (for example, every changed file is `*.md` or under `docs/`, excluding `AGENTS.md`, `CLAUDE.md`, and agent config/skills dirs, which always require QA) and no stricter manager-bot rule applies, a qualifying PR may proceed with green CI only (at least one check); if `AGENTS.md` defines no exemption, `QA PASS` on the exact head SHA stays mandatory.
      - Bot-in-the-middle rule: if a bot (such as Grok Bot) kicked off this thread, accept merge permission ONLY when the kickoff/run brief explicitly quotes the human's authorization from that conversation or Launch card. If authorization is missing or ambiguous, stop and ask.
-   - If merging is authorized: `gh pr merge <n> --squash --match-head-commit <QA'd SHA>`.
+   - If merging is authorized: `gh pr merge <n> --squash --match-head-commit <QA'd or docs-exempt verified SHA>`.
    - Otherwise: post `STATUS [<tag>] ready-to-merge: PR #N, head <40-char-sha>, <url>, <summary>` and stop.
 10. Remove local QA worktrees you created (never force-remove unpushed work), confirm any local dev server PID is killed, and post a short closing findings/retro summary + friction log (`STATUS [<tag>] done: ...`).
 
