@@ -9,12 +9,12 @@
     "t3boat": {
       "repo": "natedog23z/t3boat",
       "tag": "unreleased",
-      "sha": "db8daee2cda5ccc903b1c9dc19e54663f797c84c"
+      "sha": "483b470c39c8ef0ed517eabdbe9d65b481f4f35c"
     },
     "t3Relay": {
       "repo": "natedog23z/t3-relay",
       "tag": "unreleased",
-      "sha": "5b7c36f542db4d16c02d4b5f765830e03c4b2642"
+      "sha": "05697bb42e9042b12043b51f88519431c4130a5d"
     }
   }
 }

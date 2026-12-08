@@ -31,22 +31,26 @@ Updates refuse to run while any Boat sandbox or active T3 epic thread is running
 - **Secrets** live in macOS Login Keychain (`boatKeychainService` from `local.json`, and `t3-relay-<target>` per webhook target) — never in git, chat, or screenshots.
 - **Per-project rules** belong in each project repository's own `AGENTS.md`. Project rules and local settings act strictly as a ceiling and can never loosen merge or spending rules.
 
+## Recommended topology
+
+Start with one **chief-of-staff** Grok Bot catching all T3 Code events via `t3-relay`'s `default` route. As you add active repositories, give each main project its own **per-project manager bot** (`grokbot/manager-bot.md`) with its own webhook routine (`grokbot/relay-routine.md`) and Keychain secret, while the chief-of-staff bot stays the fallback for unmatched projects and scratch threads.
+
 ## Single source of truth
 
-This repository is canonical for **both** `skills/` and `grokbot/`. Do not edit shared skills or Grok Bot routine prompts directly inside Grok Bot first—open a PR here, have the maintainer merge and tag a release, then sync bots from the pinned 40-char commit SHA via `GROKBOT_SYNC.md`.
+This repository is canonical for **both** `skills/` and `grokbot/`. Do not edit shared skills or Grok Bot routine prompts directly inside Grok Bot first—open a PR here, have the maintainer merge and tag a release, then sync bots from the pinned 40-char commit SHA via [GROKBOT_SYNC.md](./GROKBOT_SYNC.md).
 
 ## Layout
 
-- `SETUP.md` — Agent-first setup runbook with `LOOK-AWAY` secret rules *(Phase 3)*
-- `UPDATE.md` — Safe update runbook with active-work gate and diff review *(Phase 3)*
-- `GROKBOT_SYNC.md` — SHA-pinned Grok Bot sync for skills and routines across every bot *(Phase 3)*
-- `versions.json` — Pinned 40-char commit SHAs for `t3boat` and `t3-relay` plus minimum tool versions
+- [SETUP.md](./SETUP.md) — Agent-first setup runbook with `LOOK-AWAY` secret rules
+- [UPDATE.md](./UPDATE.md) — Safe update runbook with active-work gate, diff review, and expiry checks
+- [GROKBOT_SYNC.md](./GROKBOT_SYNC.md) — SHA-pinned Grok Bot sync for skills and routines across every bot
+- [versions.json](./versions.json) — Pinned 40-char commit SHAs for `t3boat` and `t3-relay` plus minimum tool versions
 - `skills/` — Shared Agent Skills (`SKILL.md`):
-  - `skills/boat-project-lead/SKILL.md` — Mac-side T3 parent/project-lead playbook
-  - `skills/cloud-epic-workflow/SKILL.md` — Grok-side cloud Boat epic orchestration
-  - `skills/cloud-epic-quirks/SKILL.md` — Dated provider commands and known quirks
-  - `skills/local-epic-workflow/SKILL.md` — Grok-side local worktree epic orchestration
+  - [skills/boat-project-lead/SKILL.md](./skills/boat-project-lead/SKILL.md) — Mac-side T3 parent/project-lead playbook
+  - [skills/cloud-epic-workflow/SKILL.md](./skills/cloud-epic-workflow/SKILL.md) — Grok-side cloud Boat epic orchestration
+  - [skills/cloud-epic-quirks/SKILL.md](./skills/cloud-epic-quirks/SKILL.md) — Dated provider commands and known quirks
+  - [skills/local-epic-workflow/SKILL.md](./skills/local-epic-workflow/SKILL.md) — Grok-side local worktree epic orchestration
 - `grokbot/` — Grok Bot routine prompts and templates:
-  - `grokbot/relay-routine.md` — Generic webhook routine prompt (works as a per-project manager bot or chief-of-staff fallback)
-  - `grokbot/manager-bot.md` — Per-project manager bot template *(Phase 3)*
-  - `grokbot/update-check-routine.md` — Weekly read-only update check routine *(Phase 3)*
+  - [grokbot/relay-routine.md](./grokbot/relay-routine.md) — Generic webhook routine prompt (works as a per-project manager bot or chief-of-staff fallback)
+  - [grokbot/manager-bot.md](./grokbot/manager-bot.md) — Per-project manager bot template
+  - [grokbot/update-check-routine.md](./grokbot/update-check-routine.md) — Weekly read-only update check routine
