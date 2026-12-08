@@ -12,7 +12,7 @@ These are dated, perishable notes for the cloud-epic-workflow skill. Recheck eac
 ## Commands (verified Dec 2026)
 
 - **Merge pinned to the QA'd SHA:** `gh pr merge <n> --squash --match-head-commit <qa-sha>`. For evidence added after PASS, first check that `git diff --name-only <qa-sha>..<head>` shows only the evidence directory, then pin the merge to `<head>`.
-- **Claude cloud follow-up to the same session:** `claude -p "<numbered gaps>" --cloud <session-id>`. Follow-ups run headless.
+- **Claude cloud follow-up to the same session:** `claude -p "<fix-round prompt>" --cloud <session-id>`, where the prompt is cloud-epic-workflow's fix-round template (brief header with repo, ref, SHA and path first, then the allowlist and numbered gaps). Follow-ups run headless.
 - **zsh refspecs:** write `${VAR}:refs/...`, never `$VAR:`, because `:r` and `:s` are zsh modifiers that mangle the ref.
 - **Repo search on macOS hosts:** do not assume `rg` is installed on `PATH`; `git grep -nE` is always available inside git repositories.
 

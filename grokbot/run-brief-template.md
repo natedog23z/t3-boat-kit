@@ -1,6 +1,12 @@
 # Run Brief & Epic Queue Template
 
-The manager bot fills out this brief right after the owner clicks **Launch** on the launch card, and passes the relevant epic section plus policy block to a **fresh parent thread** for each epic it selects from the target repo's `queue.json` (section 3). Do not commit filled-in personal or private-repo briefs to `t3-boat-kit`.
+After the owner clicks **Launch** on the launch card, the manager bot fills out one brief per epic, each at the moment the `queue.json` selection rule (section 3) picks that epic, from current `origin/<default>`. Every brief in the run carries the same verbatim Launch authorization, ceilings and repo environment block, plus the `origin/<default>` and `queue.json` SHAs current when it was made; an epic never gets another epic's brief. The brief is **one committed file**: the manager commits it and pushes it to a retained ref in the target repo before launching the epic's **fresh parent thread**, and passes the parent the brief's repository, ref, commit SHA and path (see **Brief location** below), never a pasted excerpt. The parent adds its epic plan (section 5) to the same file and pushes it before its first delegate. Do not commit filled-in personal or private-repo briefs to `t3-boat-kit`.
+
+**Brief location and updates:**
+- **Ref:** the epic branch `epic/<slug>` (one PR per epic; the brief commit is the branch's first commit and the draft PR opens from it at slice 1) or a brief branch `brief/<slug>` (one PR per slice; never merged). The branch name must match `branchPattern` (section 0). Keep the ref until the epic ends and never force-push it, so every SHA handed to a child stays fetchable.
+- **Path:** `briefs/<epic-id>.md` in the target repo, or the kit repo for a kit epic (any repo-relative path works; it stays the same for the whole epic). Builders never edit it; keep it out of every slice allowlist.
+- **SHA:** a file cannot hold its own commit SHA, so it is never written here. Every launch and delegate prompt carries `<owner>/<repo>`, ref, the 40-char commit SHA and the path, and the child reads the whole file with `git fetch https://github.com/<owner>/<repo> <ref> && git show <sha>:<path>` (or `gh api "repos/<owner>/<repo>/contents/<path>?ref=<sha>" -H "Accept: application/vnd.github.raw"`).
+- **Updates:** the parent commits and pushes to the same ref when the plan changes (after plan review) or a role's model changes (a `fallbackModel` switch, a provider swap after a setup failure), before the next delegate; later prompts carry the new SHA. On an epic branch, push a brief update only while no builder is working on that branch.
 
 ---
 
@@ -26,9 +32,19 @@ Each target repository defines its standing merge ceiling in its own `AGENTS.md`
 
 ---
 
+## 0. Repo environment (filled once per repo, reused in every brief)
+
+The manager fills this block on the first launch for a repository, keeps it in its own instructions, and copies it unchanged into every later brief for that repository. Re-fill a field only when it changes (a new Boat environment, a newly verified t3boat SHA). Keep the field names as written; tooling reads them.
+
+- **branchPattern:** `<regex every branch name in this repo must match, for example ^(epic|brief|slice)/[a-z0-9-]+$>`
+- **boatEnvironment:** `<Boat environment name | none (local workflow only)>`
+- **repoAttached:** `<yes (boat env add-repo <env> <owner>/<repo> confirmed YYYY-MM-DD) | no | not-applicable>`
+- **t3boatSha:** `<40-char t3boat commit SHA last known to create, park and resume VMs for this repo | not-applicable>`
+
 ## 1. Run metadata & verbatim authorization
 
 - **Repository:** `<GITHUB_OWNER>/<REPO_NAME>` (`origin/<default>` at launch: `<40-char-sha>`)
+- **Brief location:** this file at `<path>` on ref `<epic/<slug> | brief/<slug>>` in `<GITHUB_OWNER>/<REPO_NAME>` (commit SHA passed in every prompt, not written here)
 - **T3 project ID:** `<T3_PROJECT_ID>`
 - **Roadmap / plan source:** `<path-or-url>`
 - **Queue file:** `queue.json` read from `origin/<default>` at `<40-char-sha>` (section 3)
@@ -46,6 +62,7 @@ Each target repository defines its standing merge ceiling in its own `AGENTS.md`
 - **Browser QA:** `<safe-list (docs, tests, lint/CI config, scripts) + mandatory final whole-epic browser pass | every-round | final-pass-only>` against a **local dev server** started at the exact QA'd SHA (unconditional PID kill on wake)
 - **Boat VM limits (from preset / override):** size=`<vmSize>`, maxConcurrentVms=`<N>`, overnightVmCeiling=`<N>`, ttlCeilingMinutes=`<N>`, aiProxy=`<enabled-if-plan-includes-it | not-applicable>` (the kit assumes Boat's $20 plan: 100 concurrent, 12 starts/min, 60/h, 200/day)
 - **VM lifecycle:** park a builder's VM once the builder has settled and its push is verified, resume it for a fix round, destroy it at the final verdict. A parked VM does not count toward maxConcurrentVms.
+- **Models (role: provider/model):** planReview=`<provider/model>`, builder=`<provider/model>`, qa=`<provider/model>`. The parent updates this line, commits and pushes the brief whenever a role's model changes, before the next delegate.
 - **fallbackModel:** `<provider/model | none>` (default `none`). On a model quota error the parent switches only to this model; with `none` it posts `blocked: quota` and ends its turn.
 - **Wake rule:** `<blockers-and-morning-summary | each-epic-end | every-pr>`
 - **Migration applier:** `<exactly one: manager-bot | owner | <named agent or host>>`. Only this one applies merged migrations to shared databases and writes their runbook entry, as part of the manager's post-merge checklist. Parents and builders never apply them.
@@ -117,3 +134,9 @@ The queue lives in the target repository as `queue.json` at the repo root, read 
 - **Blockers / stopped queue:** `<none or details>`
 - **Friction log:** `<1 line per snag: what happened, cause, workaround>`
 - **Proposed kit PRs (repo-canonical — never edit Grok Bot skills directly):** `<list>`
+
+## 5. Epic plan (the parent adds this before its first delegate)
+
+The parent writes its slice plan here, commits and pushes it to the brief's ref before launching plan review, and folds plan-review changes in with a new commit before the first builder.
+
+- **Slice `<slice-name>`:** goal `<one line>`; acceptance criteria `<numbered, testable>`; proof `<what shows it works>`; allowlist `<repo-relative paths, lockfiles and shared docs included>`; branch `<name matching branchPattern>`; base `<40-char-sha, filled at launch>`; required checks `<commands and CI job names>`.
