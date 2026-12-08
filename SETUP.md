@@ -113,21 +113,28 @@ Ask the human three quick questions:
 2. Do you want to enable **Antigravity / Neon** in T3 Code (optional; Claude can fill every role)?
 3. What short lowercase name do you want for your default chief-of-staff Grok Bot in `t3-relay` (for example `chief`)?
 
-Write the 7-field non-secret local config (`0600`) at `~/.config/t3-workflow/local.json` (merge if it already exists):
+Write the 7-field non-secret local config (`0600`) at `~/.config/t3-workflow/local.json`, **backing up and merging** if the file already exists so existing non-empty values (such as a custom `boatKeychainService`) are preserved:
 
 ```bash
 mkdir -p ~/.config/t3-workflow
-cat > ~/.config/t3-workflow/local.json <<EOF
-{
-  "githubOwner": "<GITHUB_USER>",
-  "boatEnv": "default",
-  "boatKeychainService": "boat-t3boat",
-  "boatTrial": true,
-  "boatKeyIssuedAt": "",
-  "t3TokenIssuedAt": "",
-  "t3ConnectGrantedAt": ""
-}
-EOF
+[ -f ~/.config/t3-workflow/local.json ] && cp ~/.config/t3-workflow/local.json ~/.config/t3-workflow/local.json.bak
+GITHUB_USER="<GITHUB_USER>" BOAT_TRIAL="true" /opt/homebrew/bin/node - <<'NODE'
+const fs = require("node:fs");
+const p = process.env.HOME + "/.config/t3-workflow/local.json";
+const existing = fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : {};
+const defaults = {
+  githubOwner: process.env.GITHUB_USER,
+  boatEnv: "default",
+  boatKeychainService: "boat-t3boat",
+  boatTrial: process.env.BOAT_TRIAL === "true",
+  boatKeyIssuedAt: "",
+  t3TokenIssuedAt: "",
+  t3ConnectGrantedAt: "",
+};
+const merged = { ...defaults, ...existing };
+if (!merged.githubOwner) merged.githubOwner = defaults.githubOwner;
+fs.writeFileSync(p, JSON.stringify(merged, null, 2) + "\n", { mode: 0o600 });
+NODE
 chmod 600 ~/.config/t3-workflow/local.json
 ```
 
@@ -178,10 +185,11 @@ All runbooks read `boatKeychainService` from `local.json` (never hardcoding a si
 Read `boatKeychainService` from `~/.config/t3-workflow/local.json` (default `boat-t3boat`). Ask the human to run these commands **personally in their own Terminal** (`LOOK-AWAY`):
 
 ```bash
+SVC="$(/opt/homebrew/bin/node -e 'console.log(JSON.parse(require("fs").readFileSync(process.env.HOME+"/.config/t3-workflow/local.json","utf8")).boatKeychainService)')"
 boat api-key create t3boat --preset ci --ttl 365d
 # Boat prints the key ONCE. Copy it without pasting into chat.
 
-security add-generic-password -U -a "$USER" -s boat-t3boat -w
+security add-generic-password -U -a "$USER" -s "$SVC" -w
 # Paste the key twice at the hidden prompt, then press Cmd+K to clear scrollback.
 ```
 
@@ -189,7 +197,8 @@ Clear clipboard and verify presence without printing the key:
 
 ```bash
 pbcopy < /dev/null
-security find-generic-password -s boat-t3boat >/dev/null && echo "stored"
+SVC="$(/opt/homebrew/bin/node -e 'console.log(JSON.parse(require("fs").readFileSync(process.env.HOME+"/.config/t3-workflow/local.json","utf8")).boatKeychainService)')"
+security find-generic-password -s "$SVC" >/dev/null && echo "stored"
 ```
 
 Record today's `YYYY-MM-DD` date as `"boatKeyIssuedAt"` in `~/.config/t3-workflow/local.json`.
@@ -198,47 +207,58 @@ Record today's `YYYY-MM-DD` date as `"boatKeyIssuedAt"` in `~/.config/t3-workflo
 
 ### Step 7: Install `t3boat` (Pinned SHA), Launcher, Doctor & T3 MCP Registration
 
-1. Read `repos.t3boat.sha` from `~/t3-workflow/repos/t3-boat-kit/versions.json` and check out that exact 40-char commit SHA:
-   ```bash
-   T3BOAT_SHA="$(/opt/homebrew/bin/node -e 'console.log(JSON.parse(require("fs").readFileSync(process.env.HOME+"/t3-workflow/repos/t3-boat-kit/versions.json","utf8")).repos.t3boat.sha)')"
-   git clone https://github.com/natedog23z/t3boat.git ~/t3-workflow/repos/t3boat
-   cd ~/t3-workflow/repos/t3boat
-   git checkout --detach "$T3BOAT_SHA"
-   PATH="/opt/homebrew/bin:$PATH" npm ci
-   PATH="/opt/homebrew/bin:$PATH" npm test       # Mock Boat API only; zero spend
-   ```
-2. Create `~/t3boat-run/run-mcp.sh` reading `boatKeychainService` and `githubOwner` from `~/.config/t3-workflow/local.json`. If `"boatTrial": true`, include the three trial pacing lines (`T3BOAT_STARTS_PER_MINUTE=5`, `T3BOAT_STARTS_PER_HOUR=25`, `T3BOAT_STARTS_PER_DAY=75`); omit them on paid plans:
-   ```bash
-   mkdir -p ~/t3boat-run/state
-   cat > ~/t3boat-run/run-mcp.sh <<'EOF'
-   #!/bin/sh
-   # t3boat launcher: reads Boat API key from macOS Keychain at start; never prints it.
-   SVC="$(/opt/homebrew/bin/node -e 'console.log(JSON.parse(require("fs").readFileSync(process.env.HOME+"/.config/t3-workflow/local.json","utf8")).boatKeychainService)')" || exit 1
-   BOAT_API_KEY="$(security find-generic-password -s "$SVC" -w)" || { echo "keychain read failed" >&2; exit 1; }
-   export BOAT_API_KEY
-   export T3BOAT_STATE_DIR="$HOME/t3boat-run/state"
-   export T3BOAT_ALLOWED_OWNERS="<GITHUB_USER>"
-   export T3BOAT_MAX_SIZE=small
-   export T3BOAT_TTL_HARD_CEILING_MINUTES=120
-   # Uncomment these three lines ONLY while on the Boat free trial:
-   # export T3BOAT_STARTS_PER_MINUTE=5
-   # export T3BOAT_STARTS_PER_HOUR=25
-   # export T3BOAT_STARTS_PER_DAY=75
-   exec /opt/homebrew/bin/node "$HOME/t3-workflow/repos/t3boat/bin/t3boat.mjs" "$@"
-   EOF
-   chmod +x ~/t3boat-run/run-mcp.sh
-   ```
-   Replace `<GITHUB_USER>` with the verified GitHub owner (comma-separate additional allowed owners if needed).
-3. Run the health check:
-   ```bash
-   ~/t3boat-run/run-mcp.sh doctor
-   ```
-   A scoped `--preset ci` key produces one expected warning (`aiProxy: unknown` due to `403` on `/ai-proxy`); every other check must pass with `ok: true`. Fix any failure before continuing.
-4. **Register `t3boat` centrally in T3 Code** *(verified for both Claude and Neon)*:
-   - **Option A (T3 UI):** In T3 Code, open **Settings → Tools** (MCP servers), click Add, name it `t3boat`, set command to `$HOME/t3boat-run/run-mcp.sh` (expanded full path), empty args, and enable it.
-   - **Option B (1-line T3 thread prompt):** In any Full-access T3 thread, paste:
-     > Call `t3_mcp_server_update` to add MCP server `t3boat` with command `<expanded $HOME>/t3boat-run/run-mcp.sh`, `args: []`, `enabled: true`.
-   - *(Per-provider fallback only if central registration is unavailable: run `claude mcp add t3boat --scope user -- "$HOME/t3boat-run/run-mcp.sh"` for Claude, or merge `"t3boat": { "command": "<expanded $HOME>/t3boat-run/run-mcp.sh", "args": [] }` into `~/.gemini/config/mcp_config.json` for Antigravity after backing up the file. Never register `t3boat` in both places at once.)*
+**7a. Clone and test `t3boat` at the pinned SHA**
+
+Read `repos.t3boat.sha` from `~/t3-workflow/repos/t3-boat-kit/versions.json` and check out that exact 40-char commit SHA:
+
+```bash
+T3BOAT_SHA="$(/opt/homebrew/bin/node -e 'console.log(JSON.parse(require("fs").readFileSync(process.env.HOME+"/t3-workflow/repos/t3-boat-kit/versions.json","utf8")).repos.t3boat.sha)')"
+git clone https://github.com/natedog23z/t3boat.git ~/t3-workflow/repos/t3boat
+cd ~/t3-workflow/repos/t3boat
+git checkout --detach "$T3BOAT_SHA"
+PATH="/opt/homebrew/bin:$PATH" npm ci
+PATH="/opt/homebrew/bin:$PATH" npm test       # Mock Boat API only; zero spend
+```
+
+**7b. Create the launcher script (`~/t3boat-run/run-mcp.sh`)**
+
+Create `~/t3boat-run/run-mcp.sh` reading `boatKeychainService` from `~/.config/t3-workflow/local.json`. Replace `<GITHUB_USER>` with the verified GitHub owner (comma-separate additional allowed owners if needed). If `"boatTrial": true`, uncomment the three `T3BOAT_STARTS_PER_*` lines; leave them commented out on paid plans:
+
+```bash
+mkdir -p ~/t3boat-run/state
+cat > ~/t3boat-run/run-mcp.sh <<'EOF'
+#!/bin/sh
+# t3boat launcher: reads Boat API key from macOS Keychain at start; never prints it.
+SVC="$(/opt/homebrew/bin/node -e 'console.log(JSON.parse(require("fs").readFileSync(process.env.HOME+"/.config/t3-workflow/local.json","utf8")).boatKeychainService)')" || exit 1
+BOAT_API_KEY="$(security find-generic-password -s "$SVC" -w)" || { echo "keychain read failed" >&2; exit 1; }
+export BOAT_API_KEY
+export T3BOAT_STATE_DIR="$HOME/t3boat-run/state"
+export T3BOAT_ALLOWED_OWNERS="<GITHUB_USER>"
+export T3BOAT_MAX_SIZE=small
+export T3BOAT_TTL_HARD_CEILING_MINUTES=120
+# Uncomment these three lines ONLY while on the Boat free trial:
+# export T3BOAT_STARTS_PER_MINUTE=5
+# export T3BOAT_STARTS_PER_HOUR=25
+# export T3BOAT_STARTS_PER_DAY=75
+exec /opt/homebrew/bin/node "$HOME/t3-workflow/repos/t3boat/bin/t3boat.mjs" "$@"
+EOF
+chmod +x ~/t3boat-run/run-mcp.sh
+```
+
+**7c. Run the health check**
+
+```bash
+~/t3boat-run/run-mcp.sh doctor
+```
+
+A scoped `--preset ci` key produces one expected warning (`aiProxy: unknown` due to `403` on `/ai-proxy`); every other check must pass with `ok: true`. Fix any failure before continuing.
+
+**7d. Register `t3boat` centrally in T3 Code** *(verified for both Claude and Neon)*
+
+- **Option A (T3 UI):** In T3 Code, open **Settings → Tools** (MCP servers), click Add, name it `t3boat`, set command to `$HOME/t3boat-run/run-mcp.sh` (expanded full path), empty args, and enable it.
+- **Option B (1-line T3 thread prompt):** In any Full-access T3 thread, paste:
+  > Call `t3_mcp_server_update` to add MCP server `t3boat` with command `<expanded $HOME>/t3boat-run/run-mcp.sh`, `args: []`, `enabled: true`.
+- *(Per-provider fallback only if central registration is unavailable: run `claude mcp add t3boat --scope user -- "$HOME/t3boat-run/run-mcp.sh"` for Claude, or merge `"t3boat": { "command": "<expanded $HOME>/t3boat-run/run-mcp.sh", "args": [] }` into `~/.gemini/config/mcp_config.json` for Antigravity after backing up the file. Never register `t3boat` in both places at once.)*
 
 ---
 
@@ -280,7 +300,8 @@ bun test                                       # Mock server only; no real secre
 ```bash
 cd ~/t3-workflow/repos/t3-relay
 cp .env.example .env && chmod 600 .env
-TOK="$(t3 auth session issue --subject mcp-client --scope orchestration:read --ttl 365d --label t3-relay --token-only)" \
+T3_BIN="$(command -v t3 || echo "$HOME/.t3/bin/t3")"
+TOK="$("$T3_BIN" auth session issue --subject mcp-client --scope orchestration:read --ttl 365d --label t3-relay --token-only)" \
   && { grep -v '^T3_MCP_TOKEN=' .env; printf 'T3_MCP_TOKEN=%s\n' "$TOK"; } > .env.tmp \
   && mv .env.tmp .env && chmod 600 .env && unset TOK
 grep -q '^T3_MCP_TOKEN=.' .env && echo "T3 token set"
@@ -315,10 +336,7 @@ security find-generic-password -s t3-relay-<bot-name> >/dev/null && echo "relay 
 
 ### Step 10: Connect Grok Bot → T3 Code *(T3 Connect + OAuth, Human `LOOK-AWAY`)*
 
-1. Confirm zero active T3 threads before toggling T3 Connect (enabling Connect may restart T3):
-   ```bash
-   t3 thread list
-   ```
+1. Confirm zero active T3 threads across all projects before toggling T3 Connect (enabling Connect may restart T3): check in the T3 Code sidebar, or if running inside a T3 thread call `t3_thread_list` with `{ allProjects: true, statuses: ["preparing", "queued", "starting", "running", "waiting"], includeSubagents: true }`.
 2. In T3 Code (**Settings → Sharing & access**), human turns on **T3 Connect** and leaves **per-device approval ON**.
 3. In Grok Bot, human adds/authorizes the custom **T3** MCP connector pointing at `app.t3.codes` and completes the OAuth sign-in (`LOOK-AWAY`).
    > **Plain scope disclosure:** T3's current OAuth grant includes `settings:write` and `source-control:write` alongside `orchestration:read` and `orchestration:operate` (meaning the cloud bot can launch threads and perform repository actions on your Mac). If the consent screen offers a narrower orchestration-only scope, select it. OAuth sessions last **30 days** and can be revoked anytime in T3 Code under **Settings → Sharing & access**.
@@ -327,7 +345,7 @@ security find-generic-password -s t3-relay-<bot-name> >/dev/null && echo "relay 
    - Role: **Chief-of-staff fallback mode**
    - Mac playbook path: `~/t3-workflow/repos/t3-boat-kit/skills/boat-project-lead/SKILL.md`
    - Owner time zone (for example `America/Chicago`)
-   - List of main T3 project IDs and repo names (`t3 project list`)
+   - List of main T3 project IDs and repo names (Grok Bot can read them directly using its newly connected `t3_project_list` MCP tool)
 6. **Verify launch (not just read):** Ask Grok Bot to launch one tiny, non-destructive read-only thread in T3 Code (for example: *"Run `git rev-parse --short HEAD` and reply with the SHA only; edit nothing"*) and confirm the thread starts and completes.
 
 ---
