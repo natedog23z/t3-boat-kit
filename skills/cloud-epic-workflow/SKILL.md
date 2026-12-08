@@ -26,7 +26,7 @@ Use the cloud workflow to offload builds from a busy machine or to run parallel 
 - Write testable acceptance criteria. Measure targets against references where applicable and identify invariants worth automating.
 - **Prefer simple, deterministic checks:** allowlists over denylists, conservative rules over clever analyzers. Clever heuristics invite endless QA edge cases.
 - **Disjoint parallel allowlists (checked mechanically):** keep parallel slices' file allowlists strictly disjoint, including lockfiles and shared docs. Check pairwise overlap mechanically (for example `comm -12` on sorted allowlists) before launching parallel builders.
-- **Plan review gate:** run one independent plan review against a concise checklist (testable acceptance criteria, disjoint parallel allowlists, migration/data risk, real proof). Fix flagged items; ask the reviewer for a re-look only if it raised a blocker.
+- **Plan review gate:** once the brief and plan are pushed (see **The brief** below), run one independent plan review with the plan review prompt template against a concise checklist (testable acceptance criteria, disjoint parallel allowlists, migration/data risk, real proof). Fix flagged items; ask the reviewer for a re-look only if it raised a blocker.
 - **Settle owner decisions before launch:** confirm the QA severity scale, round cap, browser QA rule, PR shape, merge authority, Boat VM concurrency/overnight ceilings, and wake rule in the run brief so the parent never asks the owner mid-run. Get explicit approval before deploying or incurring spend beyond the brief.
 - **Bot-in-the-middle merge rule:** when a bot (such as Grok Bot) writes the kickoff prompt or run brief for a parent thread, it may pass merge permission ONLY when the human explicitly granted it in that conversation or on the Launch card—quoting the human's grant verbatim—and within the project's merge ceiling (repo `AGENTS.md` and manager-bot rules act strictly as ceilings and never loosen merge or spend rules). Otherwise the kickoff must instruct the parent to *"stop and ask before merging"*.
 
@@ -37,9 +37,52 @@ Use one pending question per owner decision. Treat its direct answer as authorit
 - **Default PR shape (one PR per epic):** create one epic branch (`epic/<slug>`) and open a **draft PR** to the default branch at slice 1 so CI runs on every push. Land each slice on `epic/<slug>`. Split risky slices (migrations, auth, payments) into their own small PR instead of bundling them into the epic PR. (If the run brief selects one PR per slice, open one PR per slice instead.)
 - **Parallel Boat slices on an epic branch:** never run two concurrent builders in the same VM working tree (`isolation: "worktree"` is unsupported on `t3boat`), and never have two VMs push directly to the same `epic/<slug>` branch. Run each parallel slice in its own Boat VM (within the run brief's Boat concurrency cap and overnight VM ceiling) on its own **per-slice branch** (`epic/<slug>-<slice>`). When each slice returns, verify `git diff --name-only <base>..<head>` is a strict subset of its allowlist plus `git diff --check`, then integrate it onto `epic/<slug>` and push to the draft epic PR.
 
+## The brief: one committed file
+
+- The run brief (`grokbot/run-brief-template.md`) and your epic plan are **one committed file**. Commit it and push it to a retained ref **before you launch the first delegate, plan review included**: the epic branch `epic/<slug>` at slice 1 (one PR per epic), or a brief branch `brief/<slug>` (one PR per slice), in the target repo (the kit repo for a kit epic), named to match the brief's `branchPattern`. Keep that ref until the epic ends and never force-push it. If the manager bot already pushed the brief, add your plan (section 5) to that file on that ref.
+- Record the brief's `<owner>/<repo>`, ref, path and the 40-char commit SHA of each push. Every delegate prompt opens with the brief header below, carrying the SHA current at that launch, and the child reads the whole file from that ref, so it works from any worktree, VM or other repo. Never hand a child the brief as a local path, a pasted excerpt or a summary.
+- Update the brief with a new commit on the same ref when plan review changes the plan or a role's model changes (a `fallbackModel` switch, a provider swap after a setup failure), before the next delegate; later prompts carry the new SHA. On an epic branch, push a brief update only while no builder is working on that branch.
+- Builders never edit the brief; keep its path out of every slice allowlist. Fill the brief's repo environment block (`branchPattern`, `boatEnvironment`, `repoAttached`, `t3boatSha`) once per repo and reuse it.
+
+### Delegate prompt templates
+
+Each template opens with the brief header; fill every `<placeholder>`. The lists elsewhere in this skill add to these templates, never replace them.
+
+**Plan review prompt:**
+
+```text
+Brief: <owner>/<repo> ref <ref> sha <brief-sha> path <brief-path>
+Read all of it before anything else, fetching that ref from that repository: git fetch https://github.com/<owner>/<repo> <ref> && git show <brief-sha>:<brief-path> (or gh api "repos/<owner>/<repo>/contents/<brief-path>?ref=<brief-sha>" -H "Accept: application/vnd.github.raw"). If this prompt contradicts the brief, stop with BLOCKED:.
+Plan review for [epic-<slug>]: review the epic plan (brief section 5) once against this checklist: testable acceptance criteria, disjoint parallel allowlists, migration/data risk, real proof. Reply with numbered findings, each marked blocker or non-blocker. Do not edit files. End the turn.
+```
+
+**Builder prompt:**
+
+```text
+Brief: <owner>/<repo> ref <ref> sha <brief-sha> path <brief-path>
+Read all of it before anything else, fetching that ref from that repository: git fetch https://github.com/<owner>/<repo> <ref> && git show <brief-sha>:<brief-path> (or gh api "repos/<owner>/<repo>/contents/<brief-path>?ref=<brief-sha>" -H "Accept: application/vnd.github.raw"). If this prompt contradicts the brief, stop with BLOCKED:.
+Build [slice-<name>] (brief section 5): base <40-char-sha>, branch <branch>, allowlist <paths>, required checks <checks>. Check out <branch> at the base (fetch it first if it already exists on origin) and confirm git rev-parse HEAD == <base> before editing; on a mismatch stop with BLOCKED:. Edit only allowlisted files. Run the required checks to completion, push, and end with DONE: or BLOCKED: plus base=<sha> head=<sha> branch=<name>, deviations, out-of-scope edits and checks not run.
+```
+
+**Fix-round prompt:**
+
+```text
+Brief: <owner>/<repo> ref <ref> sha <brief-sha> path <brief-path>
+Read all of it before anything else, fetching that ref from that repository: git fetch https://github.com/<owner>/<repo> <ref> && git show <brief-sha>:<brief-path> (or gh api "repos/<owner>/<repo>/contents/<brief-path>?ref=<brief-sha>" -H "Accept: application/vnd.github.raw"). If this prompt contradicts the brief, stop with BLOCKED:.
+Fix round <N> for [slice-<name>] on PR #<n>, head <40-char-sha>, branch <branch>. Allowlist: <paths>. Fix only these numbered blocker/major gaps: <gap list with repro steps>. Already tried: <none | summary>. Confirm git rev-parse HEAD == <head> before editing and edit only allowlisted files. End with DONE: or BLOCKED: plus base=<sha> head=<sha> branch=<name>.
+```
+
+**QA prompt:**
+
+```text
+Brief: <owner>/<repo> ref <ref> sha <brief-sha> path <brief-path>
+Read all of it before anything else, fetching that ref from that repository: git fetch https://github.com/<owner>/<repo> <ref> && git show <brief-sha>:<brief-path> (or gh api "repos/<owner>/<repo>/contents/<brief-path>?ref=<brief-sha>" -H "Accept: application/vnd.github.raw"). If this prompt contradicts the brief, stop with BLOCKED:.
+QA round <N> for [slice-<name>] on PR #<n> at <40-char-head-sha>, time box 20 minutes. In an isolated worktree run git fetch origin <pr-branch> && git checkout <head-sha> and confirm git rev-parse HEAD equals it. Test the slice's acceptance criteria and proof (brief section 5) with the severity scale in brief section 2. <Round 2+: Prior Findings Checklist, each item VERIFIED FIXED with proof or STILL OPEN.> Post a PR comment starting QA PASS: or QA FAIL: with the tested SHA, coverage and numbered gaps with repro steps. End the turn.
+```
+
 ## Launch the builder
 
-Give each builder a short, self-contained prompt that points to repo files and specifies:
+Start each builder from the builder prompt template (brief header first) and keep it short and self-contained. It points to repo files and specifies:
 
 - The slice goal, acceptance criteria, expected proof, file allowlist (including lockfiles if needed), and required checks.
 - The exact base SHA and target branch name (`epic/<slug>` for sequential slices or `epic/<slug>-<slice>` for parallel slices). Require the builder to fetch/checkout that branch and assert `git rev-parse HEAD == <expected-base-sha>` before editing, stopping with `BLOCKED:` on any mismatch.
@@ -50,7 +93,7 @@ Give each builder a short, self-contained prompt that points to repo files and s
 - Run its checks to completion before ending the turn. Never leave background commands running at turn end. A builder on a remote environment runs only the fast checks described below.
 - Never start databases or containers (no Docker, no local database servers). Tests that need them run in CI.
 
-On a setup failure before edits, retry once, then switch to an available authorized provider with the same prompt and base.
+On a setup failure before edits, retry once, then switch to an available authorized provider with the same prompt and base; update the brief's models line first and pass the new brief SHA.
 
 ## Builders on a linked remote environment
 
@@ -63,7 +106,7 @@ When the builder runs on a remote environment linked to the parent's machine, su
 - Launch the builder at the highest permission mode the owner authorized, capped by the parent's mode and the link, so routine approvals don't stall it.
 - Respect the run brief's Boat VM concurrency cap and overnight VM ceiling. Cap each VM's lifetime at about two hours (`T3BOAT_TTL_HARD_CEILING_MINUTES=120`) so a stalled child can't keep it running unnoticed.
 - After delegating, end the parent's turn. Don't check task status in a loop: never loop; one timed recheck during `ci` or `blocked` is fine (for example one scheduled wake at the `retry-at` time or when CI should finish); the relay's `relay.tick` phase check catches a stall if no wake comes. The host wakes the parent when the child finishes.
-- Post a STATUS line before any long or destructive cleanup (removing worktrees, destroying VMs, deleting branches). On a model quota error, switch only to the run brief's `fallbackModel` (default `none`), never to another model. With no fallback, or when the fallback also hits its quota, post `STATUS [<tag>] blocked: quota; needs quota reset` (add `retry-at <time>` when the reset time is known) and end the turn.
+- Post a STATUS line before any long or destructive cleanup (removing worktrees, destroying VMs, deleting branches). On a model quota error, switch only to the run brief's `fallbackModel` (default `none`), never to another model, and update the brief's models line (commit and push) before the next delegate. With no fallback, or when the fallback also hits its quota, post `STATUS [<tag>] blocked: quota; needs quota reset` (add `retry-at <time>` when the reset time is known) and end the turn.
 - On each wake, post a one-line status message matching `STATUS [<tag>] <phase>: <detail>` (phases: `setup`, `plan`, `plan-review`, `build`, `pr`, `qa`, `ci`, `ready-to-merge`, `blocked`, `cleanup`, `done`; include `friction: <note>` when hitting a workflow snag; a `blocked` line carries `retry-at <time>` when the blocker clears by itself, such as a rate limit or a quota reset; for ready-to-merge: `STATUS [<tag>] ready-to-merge: PR #N, head <40-char-sha>, <url>, <summary>`), so a relay watching the parent's machine sees progress.
 
 ### VM lifecycle: park at push, resume for a fix round, destroy at the final verdict
@@ -94,7 +137,7 @@ Small disposable VMs are slow at full production builds, and CI already builds e
 
 ## Run independent QA
 
-Start a **fresh QA thread for every round** using a new `delegate_task` (never `t3_thread_send` on a local QA delegate) in an isolated worktree that checks out the exact PR head SHA, naming QA's provider and model explicitly. Include:
+Start a **fresh QA thread for every round** using a new `delegate_task` (never `t3_thread_send` on a local QA delegate) in an isolated worktree that checks out the exact PR head SHA, naming QA's provider and model explicitly. Start from the QA prompt template (brief header first) and include:
 
 - The exact SHA under test, acceptance criteria, expected proof, required environments or form factors, and a time box (20 minutes is a good starting point).
 - The agreed severity scale (see below). On round 2 or later, pass a numbered **Prior Findings Checklist** from the previous round and require QA to mark every item `VERIFIED FIXED` (with proof) or `STILL OPEN`.
@@ -129,8 +172,8 @@ If the PR head changes during QA, restart on the new head after verifying it. Le
 
 ## Fix and merge
 
-- On QA FAIL, fix round 1 goes back to the same builder session with only the numbered blocking/major gaps. For a remote builder, first resume its parked VM (`boat_sandbox_resume`; use the `environmentId` and `projectId` it returns), send the gaps with `t3_thread_send` from the parent that delegated it, then confirm the reply carries a `taskId` and `started` or `queued` delivery. If `taskId` is missing, the send fails, or the builder's last run failed/was interrupted, delegate a fresh builder pinned to the current PR head with the gaps.
-- From fix round 2 on, or when a gap repeats, delegate a fresh builder (on the resumed VM) pinned to the current PR head with the slice brief and outstanding gaps so it doesn't anchor on a flawed first approach.
+- On QA FAIL, fix round 1 goes back to the same builder session with the fix-round prompt template: the brief header, the slice allowlist and only the numbered blocking/major gaps. For a remote builder, first resume its parked VM (`boat_sandbox_resume`; use the `environmentId` and `projectId` it returns), send the gaps with `t3_thread_send` from the parent that delegated it, then confirm the reply carries a `taskId` and `started` or `queued` delivery. If `taskId` is missing, the send fails, or the builder's last run failed/was interrupted, delegate a fresh builder pinned to the current PR head with the gaps.
+- From fix round 2 on, or when a gap repeats, delegate a fresh builder (on the resumed VM) pinned to the current PR head with the fix-round prompt template (brief header, allowlist, outstanding gaps, what was tried) so it doesn't anchor on a flawed first approach.
 - Verify the updated handoff and run fresh QA scoped as above. Stop at the round cap. Escalate earlier when a round closes no gaps and shows no measurable improvement.
 - **Ready-to-merge gate:** for a draft epic PR, mark it ready for review (`gh pr ready`), confirm all required CI checks pass on the final non-draft head SHA, confirm either whole-epic browser QA passed on that exact SHA or the entire PR qualifies under an explicit `docs-only-qa-exemption` in `AGENTS.md` `## Merge rules` (green CI with at least one check, no stricter manager-bot rule, no `AGENTS.md`/`CLAUDE.md`/agent config or skills changes, and no unresolved `QA FAIL` on that head SHA; if `AGENTS.md` defines no exemption, `QA PASS` on the exact head SHA stays mandatory), and destroy all Boat VMs.
 - Before merging, recheck required checks and integration against current `main`. If new overlap changes the integration, reconcile it and run QA again; if `main` moved only through disjoint changes, QA rechecks only the sync diff (see **Single writer** below).

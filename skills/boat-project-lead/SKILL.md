@@ -15,19 +15,62 @@ Post a one-line status update at each milestone so `t3-relay` and any watching b
 `STATUS [<tag>] <phase>: <detail>` (phases: `setup`, `plan`, `plan-review`, `build`, `pr`, `qa`, `ci`, `ready-to-merge`, `blocked`, `cleanup`, `done`; append `friction: <note>` when hitting a workflow snag; a `blocked` line carries `retry-at <time>` when the blocker clears by itself, such as a rate limit or a quota reset).
 For ready-to-merge, include the PR number, exact 40-char QA'd head SHA, URL, and summary:
 `STATUS [<tag>] ready-to-merge: PR #N, head <40-char-sha>, <url>, <checks & QA summary>`.
-Post a STATUS line before any long or destructive cleanup (removing worktrees, destroying VMs, deleting branches). On a model quota error, switch only to the run brief's `fallbackModel` (default `none`), never to another model. With no fallback, or when the fallback also hits its quota, post `STATUS [<tag>] blocked: quota; needs quota reset` (add `retry-at <time>` when the reset time is known) and end the turn.
+Post a STATUS line before any long or destructive cleanup (removing worktrees, destroying VMs, deleting branches). On a model quota error, switch only to the run brief's `fallbackModel` (default `none`), never to another model, and update the brief's models line (commit and push) before the next delegate. With no fallback, or when the fallback also hits its quota, post `STATUS [<tag>] blocked: quota; needs quota reset` (add `retry-at <time>` when the reset time is known) and end the turn.
 
 ## 0. Preflight and plan
 
 1. Verify `gh auth status` (one active account), run `boat_doctor` and `boat_sandbox_list`, and check model availability via `orchestrator_capabilities` (never `t3_environment_read`). Read repo docs and runbooks from `origin/<default>` rather than a possibly stale local checkout.
-2. Read the run brief's agreed rules (PR shape, QA severity scale, round cap, browser rule, merge rule, Boat concurrency cap, overnight VM ceiling) so you never need to ask the human mid-run.
+2. Read the whole run brief from its ref and SHA (see **The brief** below) for the agreed rules (PR shape, QA severity scale, round cap, browser rule, merge rule, Boat concurrency cap, overnight VM ceiling) so you never need to ask the human mid-run.
 3. Plan the epic into small slices with testable acceptance criteria, expected proof, and explicit file allowlists (including lockfiles and shared docs). Prefer simple, deterministic rules (allowlists over denylists; conservative checks over clever analyzers). Tag thread and PR titles with `[epic-<slug>]` or `[slice-<name>]`.
-4. Run **one** independent plan review against a concise checklist (testable criteria, disjoint parallel allowlists, migration/data risk, real proof). Fix flagged items; ask the reviewer to re-look only if it flagged a blocker.
+4. Once the brief and plan are pushed, run **one** independent plan review with the plan review prompt template against a concise checklist (testable criteria, disjoint parallel allowlists, migration/data risk, real proof). Fix flagged items; ask the reviewer to re-look only if it flagged a blocker.
 5. Before launching parallel slices, verify their file allowlists are strictly disjoint mechanically (`comm -12` on sorted lists, including lockfiles and shared docs), and stay within the run brief's Boat concurrency cap and overnight VM ceiling.
 6. **Disk rule (same as `local-epic-workflow`; QA worktrees live on this Mac):** before launch, resume, or a QA round, check free disk. If the repo has a disk-guard script, run it. Under 20 GB free, auto-clean finished worktrees and caches. If still under 15 GB, post `STATUS [<tag>] blocked: low disk (<N> GB free); needs disk cleanup` and stop.
 7. The kit assumes Boat's $20 plan (100 concurrent sandboxes, 12 starts a minute, 60 an hour, 200 a day).
 
 **VM lifecycle:** park a builder's VM (`boat_sandbox_park`) once the builder has settled and its push is verified on the remote; resume it (`boat_sandbox_resume`) for a fix round; destroy it (`boat_sandbox_destroy`) at the final verdict. A parked VM keeps its disk and does not count toward Boat's concurrency limit or the run brief's concurrency cap. When a create or resume fails with a `start limit:` error, post `STATUS [<tag>] blocked: capacity; retry-at <nextStartAt>` and end the turn: never retry in a loop, keep parked VMs during the wait, and try once more after the retry time.
+
+## The brief: one committed file
+
+- The run brief (`grokbot/run-brief-template.md`) and your epic plan are **one committed file**. Commit it and push it to a retained ref **before you launch the first delegate, plan review included**: the epic branch `epic/<slug>` at slice 1 (one PR per epic), or a brief branch `brief/<slug>` (one PR per slice), in the target repo (the kit repo for a kit epic), named to match the brief's `branchPattern`. Keep that ref until the epic ends and never force-push it. If the manager bot already pushed the brief, add your plan (section 5) to that file on that ref.
+- Record the brief's `<owner>/<repo>`, ref, path and the 40-char commit SHA of each push. Every delegate prompt opens with the brief header below, carrying the SHA current at that launch, and the child reads the whole file from that ref, so it works from any worktree, VM or other repo. Never hand a child the brief as a local path, a pasted excerpt or a summary.
+- Update the brief with a new commit on the same ref when plan review changes the plan or a role's model changes (a `fallbackModel` switch, a provider swap after a setup failure), before the next delegate; later prompts carry the new SHA. On an epic branch, push a brief update only while no builder is working on that branch.
+- Builders never edit the brief; keep its path out of every slice allowlist. Fill the brief's repo environment block (`branchPattern`, `boatEnvironment`, `repoAttached`, `t3boatSha`) once per repo and reuse it.
+
+### Delegate prompt templates
+
+Each template opens with the brief header; fill every `<placeholder>`. The lists elsewhere in this skill add to these templates, never replace them.
+
+**Plan review prompt:**
+
+```text
+Brief: <owner>/<repo> ref <ref> sha <brief-sha> path <brief-path>
+Read all of it before anything else, fetching that ref from that repository: git fetch https://github.com/<owner>/<repo> <ref> && git show <brief-sha>:<brief-path> (or gh api "repos/<owner>/<repo>/contents/<brief-path>?ref=<brief-sha>" -H "Accept: application/vnd.github.raw"). If this prompt contradicts the brief, stop with BLOCKED:.
+Plan review for [epic-<slug>]: review the epic plan (brief section 5) once against this checklist: testable acceptance criteria, disjoint parallel allowlists, migration/data risk, real proof. Reply with numbered findings, each marked blocker or non-blocker. Do not edit files. End the turn.
+```
+
+**Builder prompt:**
+
+```text
+Brief: <owner>/<repo> ref <ref> sha <brief-sha> path <brief-path>
+Read all of it before anything else, fetching that ref from that repository: git fetch https://github.com/<owner>/<repo> <ref> && git show <brief-sha>:<brief-path> (or gh api "repos/<owner>/<repo>/contents/<brief-path>?ref=<brief-sha>" -H "Accept: application/vnd.github.raw"). If this prompt contradicts the brief, stop with BLOCKED:.
+Build [slice-<name>] (brief section 5): base <40-char-sha>, branch <branch>, allowlist <paths>, required checks <checks>. Check out <branch> at the base (fetch it first if it already exists on origin) and confirm git rev-parse HEAD == <base> before editing; on a mismatch stop with BLOCKED:. Edit only allowlisted files. Run the required checks to completion, push, and end with DONE: or BLOCKED: plus base=<sha> head=<sha> branch=<name>, deviations, out-of-scope edits and checks not run.
+```
+
+**Fix-round prompt:**
+
+```text
+Brief: <owner>/<repo> ref <ref> sha <brief-sha> path <brief-path>
+Read all of it before anything else, fetching that ref from that repository: git fetch https://github.com/<owner>/<repo> <ref> && git show <brief-sha>:<brief-path> (or gh api "repos/<owner>/<repo>/contents/<brief-path>?ref=<brief-sha>" -H "Accept: application/vnd.github.raw"). If this prompt contradicts the brief, stop with BLOCKED:.
+Fix round <N> for [slice-<name>] on PR #<n>, head <40-char-sha>, branch <branch>. Allowlist: <paths>. Fix only these numbered blocker/major gaps: <gap list with repro steps>. Already tried: <none | summary>. Confirm git rev-parse HEAD == <head> before editing and edit only allowlisted files. End with DONE: or BLOCKED: plus base=<sha> head=<sha> branch=<name>.
+```
+
+**QA prompt:**
+
+```text
+Brief: <owner>/<repo> ref <ref> sha <brief-sha> path <brief-path>
+Read all of it before anything else, fetching that ref from that repository: git fetch https://github.com/<owner>/<repo> <ref> && git show <brief-sha>:<brief-path> (or gh api "repos/<owner>/<repo>/contents/<brief-path>?ref=<brief-sha>" -H "Accept: application/vnd.github.raw"). If this prompt contradicts the brief, stop with BLOCKED:.
+QA round <N> for [slice-<name>] on PR #<n> at <40-char-head-sha>, time box 20 minutes. In an isolated worktree run git fetch origin <pr-branch> && git checkout <head-sha> and confirm git rev-parse HEAD equals it. Test the slice's acceptance criteria and proof (brief section 5) with the severity scale in brief section 2. <Round 2+: Prior Findings Checklist, each item VERIFIED FIXED with proof or STILL OPEN.> Post a PR comment starting QA PASS: or QA FAIL: with the tested SHA, coverage and numbered gaps with repro steps. End the turn.
+```
 
 ## The loop for each slice of work
 
@@ -37,7 +80,7 @@ Post a STATUS line before any long or destructive cleanup (removing worktrees, d
 4. Delegate the build to Claude on the VM with native `delegate_task` (see `cloud-epic-quirks` for the `acp-mcp-call` fallback only if Antigravity drops nested `target`). Name the provider and model explicitly:
    `target = { environmentId, projectId, driverKind: "claudeAgent", model: <a Claude model> }`.
    Never let a child inherit your own model. Name provider and model on EVERY delegation, builder and QA alike.
-   Every builder brief must specify:
+   Every builder prompt starts from the builder prompt template (brief header first) and must also specify:
    - the exact base SHA, target branch (`epic/<slug>` or `epic/<slug>-<slice>`), slice goal, acceptance criteria, expected proof, and file allowlist;
    - fetch/checkout the branch inside the VM and assert `git rev-parse HEAD == <expected-base-sha>` before editing (stop with `BLOCKED:` on mismatch);
    - if `git push` or `gh` hits `401` from a stale `GITHUB_TOKEN`, verify `env -u GITHUB_TOKEN gh auth status` and run `git`/`gh` with `env -u GITHUB_TOKEN`;
@@ -51,7 +94,7 @@ Post a STATUS line before any long or destructive cleanup (removing worktrees, d
    - If the child wrote `BLOCKED:`, resolve it if within your authority, or destroy VMs and post `STATUS [<tag>] blocked: <reason>; needs <decision>`.
    - Verify the handoff: confirm expected base is an ancestor of head, check `git diff --name-only <base>..<head>` is a strict subset of the slice allowlist, and run `git diff --check`. For parallel per-slice branches, integrate verified branches onto `epic/<slug>` and push to the draft epic PR.
    - **Park the builder's VM:** once the builder has settled (its result woke you, or it is no longer running) and its push is verified on the remote (`git ls-remote origin <branch>` shows the head SHA from its `DONE:`), call `boat_sandbox_park` on its VM. It stays parked through CI and QA. If Boat refuses the stop (an error with Boat's reason), the VM keeps running; note it as `friction:` and destroy it if no fix round is likely. Never force a stop.
-   - Check CI on the PR's exact head SHA: if still running, end your turn; if red, treat it as a fix round (step 7) with the failing check logs as gaps; if green (with at least one passing check) and the entire PR qualifies for an explicit `docs-only-qa-exemption` in the target repo's `AGENTS.md` `## Merge rules` (every changed file matches the exemption, none touches `AGENTS.md`, `CLAUDE.md`, or agent config/skills dirs, no stricter manager-bot rule applies, and no unresolved `QA FAIL` exists on that exact head SHA), skip QA and proceed directly to step 8 (including destroying every Boat VM); otherwise (including when the repo has no CI or defines no exemption) delegate QA to a **FRESH** thread on this Mac via a new `delegate_task` (never `t3_thread_send` on a local QA thread), naming QA's provider and model explicitly.
+   - Check CI on the PR's exact head SHA: if still running, end your turn; if red, treat it as a fix round (step 7) with the failing check logs as gaps; if green (with at least one passing check) and the entire PR qualifies for an explicit `docs-only-qa-exemption` in the target repo's `AGENTS.md` `## Merge rules` (every changed file matches the exemption, none touches `AGENTS.md`, `CLAUDE.md`, or agent config/skills dirs, no stricter manager-bot rule applies, and no unresolved `QA FAIL` exists on that exact head SHA), skip QA and proceed directly to step 8 (including destroying every Boat VM); otherwise (including when the repo has no CI or defines no exemption) delegate QA to a **FRESH** thread on this Mac via a new `delegate_task` (never `t3_thread_send` on a local QA thread) built from the QA prompt template, naming QA's provider and model explicitly.
    - **QA scope, severity scale, browser safe-list, and local dev server:**
      - QA's first step: `git fetch origin <pr-branch> && git checkout <PR head SHA>` in an isolated worktree and confirm `git rev-parse HEAD` equals that exact SHA before testing.
      - **Default severity scale:** only `blocker` / `major` (broken acceptance criterion, runtime/security/data bug, regression, unfixed prior finding) fail a round. `minor` / `nit` (including adversarial corner cases in best-effort static checks/lint rules) never fail a round; file them as follow-up issues.
@@ -59,10 +102,10 @@ Post a STATUS line before any long or destructive cleanup (removing worktrees, d
      - **Rounds 2 and 3:** give QA a numbered **Prior Findings Checklist** (each item requiring `VERIFIED FIXED` + proof or `STILL OPEN`) plus one main-path smoke check (code-only if no UI/runtime files changed since the last passing browser round).
      - **Negative probe:** any slice adding a new rule, lint, or test must include proof in the QA verdict that it fails on a deliberately broken input.
      - Tell QA to time-box (e.g., 20 minutes) and post `QA PASS:` or `QA FAIL:` as a PR comment — never as commits on the PR branch unless agreed. End your turn.
-7. On `QA FAIL` (any blocker/major), send ONLY the numbered blocking/major gaps:
+7. On `QA FAIL` (any blocker/major), send the fix-round prompt template (brief header, slice allowlist) with ONLY the numbered blocking/major gaps:
    - First resume the builder's parked VM with `boat_sandbox_resume` and use the `environmentId` and `projectId` from its result (the `environmentId` may be new; never reuse the old one). A `start limit:` error here is a capacity wait: post `STATUS [<tag>] blocked: capacity; retry-at <nextStartAt>`, keep the VM parked, and end your turn. If the VM is gone (a parked VM is deleted after `T3BOAT_PARKED_GC_HOURS`, default 24), create a fresh VM on current `origin/<default>` and delegate a fresh builder pinned to the PR head.
    - Fix round 1: send to the SAME builder thread on the resumed VM (`t3_thread_send` with the resumed `environmentId` and the builder's `threadId`). Confirm the reply carries a `taskId` and `started`/`queued` delivery; if not, or if the old thread is unreachable, delegate a fresh builder pinned to the current PR head with the gaps.
-   - Fix round 2 or later, or any repeating gap: always delegate a FRESH builder on the resumed VM pinned to the current PR head, briefed with the PR, outstanding gaps, and what was already tried.
+   - Fix round 2 or later, or any repeating gap: always delegate a FRESH builder on the resumed VM pinned to the current PR head, using the fix-round prompt template with the PR, outstanding gaps, and what was already tried.
    - Park the VM again once the fix's push is verified on the remote. Every fix round gets a FRESH QA `delegate_task` checking out the new PR head SHA once CI is green. Destroy the VM at the final QA verdict.
    - **Round cap (default 3):** after round 3, file open minors (and non-blocking heuristic findings) as GitHub issues linked from the PR; treat QA as passing if no blocker remains. If a real blocker remains, destroy all VMs now and post `STATUS [<tag>] blocked: <reason>; needs <decision>` — never merge over a blocker.
 8. **Whole-epic final gate & VM cleanup:**
