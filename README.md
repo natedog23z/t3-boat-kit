@@ -1,2 +1,45 @@
 # t3-boat-kit
-Single source of truth for the Grok Bot -> T3 Code -> Boat coding workflow
+
+Single source of truth for the **Grok Bot → T3 Code → Boat** coding workflow: shared agent skills, the Grok Bot relay webhook routine prompt, setup and update runbooks, and SHA-pinned versions of [`t3boat`](https://github.com/natedog23z/t3boat) and [`t3-relay`](https://github.com/natedog23z/t3-relay).
+
+## How it works
+
+1. You ask your Grok Bot (or start a thread in T3 Code directly) to build a feature.
+2. A **project-lead** thread in T3 Code on your Mac plans the work into small slices, boots a disposable cloud VM on [boat.dev](https://boat.dev) via `t3boat`, and delegates coding to a **builder** there.
+3. Once CI is green, a **fresh QA thread** on your Mac tests the exact PR commit.
+4. `t3-relay` forwards important T3 milestones to your Grok Bot's webhook routine, which filters out routine noise and only pings you when something needs your attention.
+
+## Install (for a non-developer)
+
+Open Codex (with browser/computer-use enabled) or Claude Code on the Mac where T3 Code runs and paste:
+
+> Read `https://github.com/natedog23z/t3-boat-kit/blob/<RELEASE_TAG>/SETUP.md` and set this workflow up on my Mac. Stop and tell me in one clear line whenever a step needs me, and follow every LOOK-AWAY secret rule.
+
+Replace `<RELEASE_TAG>` with the latest dated release tag in [CHANGELOG.md](./CHANGELOG.md).
+
+## Update
+
+Tell your coding agent:
+
+> Follow `~/t3-workflow/repos/t3-boat-kit/UPDATE.md` to update my workflow kit to `<40-char-commit-sha>`.
+
+Updates refuse to run while any Boat sandbox or active T3 epic thread is running, show the diff of all skill and routine changes before applying, and never overwrite your local config or Keychain secrets.
+
+## Customization
+
+- **Machine and account config** lives outside this repository in `~/.config/t3-workflow/local.json` (`0600`), `~/t3boat-run/run-mcp.sh`, `~/.config/t3-relay/routes.json`, and `~/t3-workflow/repos/t3-relay/.env` (`0600`). Updates never overwrite these files.
+- **Secrets** live in macOS Login Keychain (`boatKeychainService` from `local.json`, and `t3-relay-<target>` per webhook target) — never in git, chat, or screenshots.
+- **Per-project rules** belong in each project repository's own `AGENTS.md`. Project rules and local settings act strictly as a ceiling and can never loosen merge or spending rules.
+
+## Single source of truth
+
+This repository is canonical for **both** `skills/` and `grokbot/relay-routine.md`. Do not edit shared skills or the relay webhook routine directly inside Grok Bot first—open a PR here, have the maintainer merge and tag a release, then sync bots from the pinned 40-char commit SHA via `GROKBOT_SYNC.md`.
+
+## Layout
+
+- `SETUP.md` — Agent-first setup runbook with `LOOK-AWAY` secret rules *(Phase 3)*
+- `UPDATE.md` — Safe update runbook with active-work gate and diff review *(Phase 3)*
+- `GROKBOT_SYNC.md` — SHA-pinned Grok Bot sync for skills and the relay routine prompt *(Phase 3)*
+- `versions.json` — Pinned 40-char commit SHAs for `t3boat` and `t3-relay` plus minimum tool versions
+- `skills/` — Shared Agent Skills (`SKILL.md`) *(Phase 1.2)*
+- `grokbot/relay-routine.md` — Generalized Grok Bot webhook routine prompt *(Phase 1.2)*
