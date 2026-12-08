@@ -13,8 +13,8 @@
     },
     "t3Relay": {
       "repo": "natedog23z/t3-relay",
-      "tag": "v0.1.0",
-      "sha": "05697bb42e9042b12043b51f88519431c4130a5d"
+      "tag": "unreleased",
+      "sha": "03ebd4681421526e6b21c5e2c3fb4e74246e9639"
     }
   }
 }

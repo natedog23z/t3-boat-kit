@@ -15,6 +15,7 @@ Post a one-line status update at each milestone so `t3-relay` and any watching b
 `STATUS [<tag>] <phase>: <detail>` (phases: `setup`, `plan`, `plan-review`, `build`, `pr`, `qa`, `ci`, `ready-to-merge`, `blocked`, `cleanup`, `done`; append `friction: <note>` when hitting a workflow snag; a `blocked` line carries `retry-at <time>` when the blocker clears by itself, such as a rate limit or a quota reset).
 For ready-to-merge, include the PR number, exact 40-char QA'd head SHA, URL, and summary:
 `STATUS [<tag>] ready-to-merge: PR #N, head <40-char-sha>, <url>, <checks & QA summary>`.
+Post a STATUS line before any long or destructive cleanup (removing worktrees, destroying VMs, deleting branches). On a model quota error, post `STATUS [<tag>] blocked: quota; needs quota reset` (add `retry-at <time>` when the reset time is known) and end the turn.
 
 ## 0. Preflight and plan
 
@@ -40,7 +41,7 @@ For ready-to-merge, include the PR number, exact 40-char QA'd head SHA, URL, and
    - NEVER stop to ask a question or wait for an approval: if blocked, write `BLOCKED: <question + options>` and END THE TURN (ending the turn wakes you; a paused question does not);
    - never leave background commands running (dev servers, watchers); stop them before `DONE:`;
    - browser checks on the VM are optional because the VM has no GPU; QA on this Mac is the gate.
-5. As soon as the builder pushes or opens the PR, arm `watch_pull_request` as a backup wake-up (protects against Boat idle-TTL parking before wake arrival). Ignore noisy preview-bot comment edits when neither head SHA nor check status changed. Then END YOUR TURN — never poll.
+5. As soon as the builder pushes or opens the PR, arm `watch_pull_request` as a backup wake-up (protects against Boat idle-TTL parking before wake arrival). Ignore noisy preview-bot comment edits when neither head SHA nor check status changed. Then END YOUR TURN — never loop; one timed recheck during `ci` or `blocked` is fine (for example one scheduled wake at the `retry-at` time or when CI should finish); the relay's `relay.tick` phase check catches a stall if no wake comes.
 6. When woken, read live state:
    - If the child wrote `BLOCKED:`, resolve it if within your authority, or destroy VMs and post `STATUS [<tag>] blocked: <reason>; needs <decision>`.
    - Verify the handoff: confirm expected base is an ancestor of head, check `git diff --name-only <base>..<head>` is a strict subset of the slice allowlist, and run `git diff --check`. For parallel per-slice branches, integrate verified branches onto `epic/<slug>` and push to the draft epic PR.
