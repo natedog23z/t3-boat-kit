@@ -1,0 +1,11 @@
+{
+  "row": "## Merge rules malformed: two headings",
+  "result": "warn",
+  "exitCode": 0,
+  "codes": [
+    "merge-rules-duplicate"
+  ],
+  "messageIncludes": [
+    "2 \"## Merge rules\" headings"
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "row": "CI is not a required check on the default branch (branch not protected, no rulesets)",
+  "result": "warn",
+  "exitCode": 0,
+  "codes": [
+    "ci-not-required"
+  ],
+  "messageIncludes": [
+    "CI is not a required check"
+  ]
+}

@@ -33,15 +33,7 @@ Updates refuse to run while any Boat sandbox or active T3 epic thread is running
 
 ### Target repo `AGENTS.md` merge rules
 
-Each target repository can declare its standing merge ceiling in `AGENTS.md` (read from `origin/<default>` at preflight by the manager bot):
-
-```markdown
-## Merge rules
-- who: owner-only | manager-bot | parent
-- conditions: green required CI + QA PASS on exact 40-char head SHA, pinned squash merge
-- deploy-on-merge: yes | no
-- docs-only-qa-exemption: none | green CI only (at least one check) when every changed file is *.md or under docs/, excluding AGENTS.md, CLAUDE.md, and agent config/skills dirs (which always require QA PASS)
-```
+Each target repository can declare its standing merge ceiling in `AGENTS.md` (read from `origin/<default>` at preflight by the manager bot) with one `## Merge rules` section. The template is the **Appendix** at the end of this README, shown without a code fence: paste it into `AGENTS.md` **without a code fence** (no ```` ``` ```` lines around it), once, with one value per key. A heading inside a code fence, a second heading or an unknown key makes the parent's preflight script warn, and the strictest reading applies.
 
 If `## Merge rules` is missing or disagrees with the manager bot's ceiling, the manager bot defaults to the stricter rule (missing section = `owner-only`), notes it on the launch card, and never pre-fills anything looser from a previous run. If `docs-only-qa-exemption` is omitted or `none`, `QA PASS` on the exact head SHA remains mandatory for all PRs.
 
@@ -71,3 +63,16 @@ This repository is canonical for **both** `skills/` and `grokbot/`. Do not edit 
   - [grokbot/relay-routine.md](./grokbot/relay-routine.md) — Generic webhook routine prompt (works as a per-project manager bot or chief-of-staff fallback)
   - [grokbot/manager-bot.md](./grokbot/manager-bot.md) — Per-project manager bot template (split preflight, 4-question launch card, overnight multi-epic queue, morning summary)
   - [grokbot/update-check-routine.md](./grokbot/update-check-routine.md) — Weekly read-only update check routine
+- `scripts/` — Tools the workflow runs:
+  - [scripts/preflight.mjs](./scripts/preflight.mjs) — Epic preflight each parent runs as its first action (Node ≥ 23.6, no dependencies): blocks on an allowlist overlap with a running epic, a second migration in flight or an unavailable model; asks for a brief fix on a missing allowlist path or a branch that breaks `branchPattern`; warns on malformed `## Merge rules`, CI not required, or unavailable branch-protection data. Inputs and usage: [run brief section 1](./grokbot/run-brief-template.md) and `node scripts/preflight.mjs --help`.
+  - [scripts/fixtures/preflight/](./scripts/fixtures/preflight/README.md) — One fixture per finding with its expected result; CI runs them with `node scripts/fixtures/preflight/run.mjs`
+
+## Appendix: `AGENTS.md` merge rules template
+
+Copy everything from the `## Merge rules` line below to the end of this file into the target repo's `AGENTS.md` exactly as it stands, without adding a code fence, then keep one value per key.
+
+## Merge rules
+- who: owner-only | manager-bot | parent
+- conditions: green required CI + QA PASS on exact 40-char head SHA, pinned squash merge
+- deploy-on-merge: yes | no
+- docs-only-qa-exemption: none | green CI only (at least one check) when every changed file is *.md or under docs/, excluding AGENTS.md, CLAUDE.md, and agent config/skills dirs (which always require QA PASS)

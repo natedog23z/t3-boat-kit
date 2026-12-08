@@ -1,0 +1,11 @@
+{
+  "row": "An allowlist path does not exist and is not marked new",
+  "result": "fix",
+  "exitCode": 3,
+  "codes": [
+    "allowlist-path-missing"
+  ],
+  "messageIncludes": [
+    "docs/search-filters.md"
+  ]
+}

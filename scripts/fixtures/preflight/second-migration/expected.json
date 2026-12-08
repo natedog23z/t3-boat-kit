@@ -1,0 +1,11 @@
+{
+  "row": "A second migration item is already in flight",
+  "result": "block",
+  "exitCode": 1,
+  "codes": [
+    "second-migration"
+  ],
+  "messageIncludes": [
+    "epic-billing-export"
+  ]
+}

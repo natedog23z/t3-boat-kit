@@ -1,0 +1,12 @@
+{
+  "row": "Overlap on a path that does not exist yet under a running epic's allowlisted directory (issue #19 item 2)",
+  "result": "block",
+  "exitCode": 1,
+  "codes": [
+    "allowlist-overlap"
+  ],
+  "messageIncludes": [
+    "epic-payments-core",
+    "src/payments/search-refunds.ts ~ src/payments/"
+  ]
+}
