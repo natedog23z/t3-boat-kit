@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Scan for secrets (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Validate versions.json, SKILL.md frontmatter, and hygiene
+        run: |
+          node - <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+
+          // 1. Validate versions.json
+          const versions = JSON.parse(fs.readFileSync("versions.json", "utf8"));
+          const shaRe = /^[0-9a-f]{40}$/;
+          const semverRe = /^\d+\.\d+\.\d+$/;
+          for (const key of ["node", "t3", "bun"]) {
+            if (!semverRe.test(versions?.minVersions?.[key] ?? "")) {
+              throw new Error(`versions.json: invalid minVersions.${key}`);
+            }
+          }
+          for (const key of ["t3boat", "t3Relay"]) {
+            const entry = versions?.repos?.[key];
+            if (!entry || typeof entry.repo !== "string" || !entry.repo.includes("/")) {
+              throw new Error(`versions.json: invalid repos.${key}.repo`);
+            }
+            if (!shaRe.test(entry.sha ?? "")) {
+              throw new Error(`versions.json: repos.${key}.sha must be a 40-char lowercase hex commit SHA`);
+            }
+          }
+
+          // 2. Walk tracked-style workspace files (skip .git and .github/workflows/ci.yml itself)
+          const files = [];
+          function walk(dir) {
+            for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+              if (ent.name === ".git" || ent.name === "node_modules") continue;
+              const full = path.join(dir, ent.name);
+              if (ent.isDirectory()) walk(full);
+              else files.push(full);
+            }
+          }
+          walk(".");
+
+          // 3. Validate SKILL.md frontmatter if skills/ exists
+          for (const f of files) {
+            if (/^\.?\/?skills\/[^/]+\/SKILL\.md$/.test(f.replace(/^\.\//, ""))) {
+              const text = fs.readFileSync(f, "utf8");
+              const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+              if (!m) throw new Error(`${f}: missing YAML frontmatter`);
+              if (!/^name:\s*\S+/m.test(m[1])) throw new Error(`${f}: frontmatter missing name`);
+              if (!/^description:\s*\S+/m.test(m[1])) throw new Error(`${f}: frontmatter missing description`);
+            }
+          }
+
+          // 4. Personal-info, hardcoded-path, email, and UUID hygiene check
+          const forbidden = [
+            { label: "hardcoded macOS user path", re: /\/Users\/(?!<)[A-Za-z0-9._-]+/ },
+            { label: "real email address", re: /\b[A-Za-z0-9._%+-]+@(?!example\.(?:com|org|net)\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/ },
+            { label: "personal handle or label", re: /\b(natef|t3boat-crab|boat-t3boat-ci2|com\.natef\.)\b/i },
+            { label: "UUID (project/machine id)", re: /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i },
+          ];
+
+          const hits = [];
+          for (const f of files) {
+            const rel = f.replace(/^\.\//, "");
+            if (rel === ".github/workflows/ci.yml") continue;
+            const lines = fs.readFileSync(f, "utf8").split(/\r?\n/);
+            lines.forEach((line, idx) => {
+              for (const rule of forbidden) {
+                if (rule.re.test(line)) {
+                  hits.push(`${rel}:${idx + 1}: forbidden ${rule.label}`);
+                }
+              }
+            });
+          }
+
+          if (hits.length > 0) {
+            console.error("Hygiene check failed:\n" + hits.join("\n"));
+            process.exit(1);
+          }
+          console.log(`Checked ${files.length} files: versions.json, skills, and hygiene OK.`);
+          NODE
