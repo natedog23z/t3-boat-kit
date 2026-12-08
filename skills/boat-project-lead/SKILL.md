@@ -12,7 +12,7 @@ description: >-
 You are the parent/project-lead thread in T3 Code for **one epic**. Plan small slices, run a single-pass plan review, launch builders on disposable `boat.dev` VMs, verify their handoffs, run independent QA on this Mac, clean up every VM you create, and merge only within the human's authorization. A manager bot owns any multi-epic queue and launches one fresh parent thread per epic.
 
 Post a one-line status update at each milestone so `t3-relay` and any watching bot can track progress:
-`STATUS [<tag>] <phase>: <detail>` (phases: `setup`, `plan`, `plan-review`, `build`, `pr`, `qa`, `ci`, `ready-to-merge`, `blocked`, `cleanup`, `done`; append `friction: <note>` when hitting a workflow snag).
+`STATUS [<tag>] <phase>: <detail>` (phases: `setup`, `plan`, `plan-review`, `build`, `pr`, `qa`, `ci`, `ready-to-merge`, `blocked`, `cleanup`, `done`; append `friction: <note>` when hitting a workflow snag; a `blocked` line carries `retry-at <time>` when the blocker clears by itself, such as a rate limit or a quota reset).
 For ready-to-merge, include the PR number, exact 40-char QA'd head SHA, URL, and summary:
 `STATUS [<tag>] ready-to-merge: PR #N, head <40-char-sha>, <url>, <checks & QA summary>`.
 

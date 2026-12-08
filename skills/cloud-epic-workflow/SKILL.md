@@ -60,7 +60,7 @@ When the builder runs on a remote environment linked to the parent's machine, su
 - Launch the builder at the highest permission mode the owner authorized, capped by the parent's mode and the link, so routine approvals don't stall it.
 - Respect the run brief's Boat VM concurrency cap and overnight VM ceiling. Cap each VM's lifetime at about two hours (`T3BOAT_TTL_HARD_CEILING_MINUTES=120`) so a stalled child can't keep it running unnoticed.
 - After delegating, end the parent's turn. Don't poll or check task status; the host wakes the parent when the child finishes.
-- On each wake, post a one-line status message matching `STATUS [<tag>] <phase>: <detail>` (phases: `setup`, `plan`, `plan-review`, `build`, `pr`, `qa`, `ci`, `ready-to-merge`, `blocked`, `cleanup`, `done`; include `friction: <note>` when hitting a workflow snag; for ready-to-merge: `STATUS [<tag>] ready-to-merge: PR #N, head <40-char-sha>, <url>, <summary>`), so a relay watching the parent's machine sees progress.
+- On each wake, post a one-line status message matching `STATUS [<tag>] <phase>: <detail>` (phases: `setup`, `plan`, `plan-review`, `build`, `pr`, `qa`, `ci`, `ready-to-merge`, `blocked`, `cleanup`, `done`; include `friction: <note>` when hitting a workflow snag; a `blocked` line carries `retry-at <time>` when the blocker clears by itself, such as a rate limit or a quota reset; for ready-to-merge: `STATUS [<tag>] ready-to-merge: PR #N, head <40-char-sha>, <url>, <summary>`), so a relay watching the parent's machine sees progress.
 
 ### Push fast, let CI build
 
