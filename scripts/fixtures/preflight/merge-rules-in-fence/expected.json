@@ -1,0 +1,11 @@
+{
+  "row": "## Merge rules malformed: inside a code fence",
+  "result": "warn",
+  "exitCode": 0,
+  "codes": [
+    "merge-rules-in-fence"
+  ],
+  "messageIncludes": [
+    "inside a code fence"
+  ]
+}

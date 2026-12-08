@@ -159,3 +159,11 @@ jobs:
           }
           console.log(`Checked ${files.length} tracked files: versions.json, skills, and hygiene OK.`);
           NODE
+
+      - name: Set up Node for the preflight script (>= 23.6)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Preflight script fixtures
+        run: node scripts/fixtures/preflight/run.mjs

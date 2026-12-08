@@ -1,0 +1,11 @@
+{
+  "row": "The brief names a model that is not available",
+  "result": "block",
+  "exitCode": 1,
+  "codes": [
+    "model-unavailable"
+  ],
+  "messageIncludes": [
+    "qa model antigravity/gemini-9-ultra"
+  ]
+}

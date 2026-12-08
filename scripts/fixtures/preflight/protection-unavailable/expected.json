@@ -1,0 +1,11 @@
+{
+  "row": "Branch-protection data unavailable (literal `unavailable` flag)",
+  "result": "warn",
+  "exitCode": 0,
+  "codes": [
+    "protection-unavailable"
+  ],
+  "messageIncludes": [
+    "passed as unavailable"
+  ]
+}

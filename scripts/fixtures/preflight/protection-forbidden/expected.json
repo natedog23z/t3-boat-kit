@@ -1,0 +1,11 @@
+{
+  "row": "Branch-protection data unavailable (API refused: no admin rights)",
+  "result": "warn",
+  "exitCode": 0,
+  "codes": [
+    "protection-unavailable"
+  ],
+  "messageIncludes": [
+    "Must have admin rights"
+  ]
+}

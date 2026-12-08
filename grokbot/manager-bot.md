@@ -20,15 +20,7 @@ Use this template when creating a dedicated Grok Bot to manage one main reposito
 
 ## Merge, deploy & spend ceiling
 
-The target repository's own `AGENTS.md` (read from `origin/<default>` at preflight) is the source of truth for its standing merge ceiling using this parseable section:
-
-```markdown
-## Merge rules
-- who: owner-only | manager-bot | parent
-- conditions: green required CI + QA PASS on exact 40-char head SHA, pinned squash merge
-- deploy-on-merge: yes | no
-- docs-only-qa-exemption: none | green CI only (at least one check) when every changed file is *.md or under docs/, excluding AGENTS.md, CLAUDE.md, and agent config/skills dirs (which always require QA PASS)
-```
+The target repository's own `AGENTS.md` (read from `origin/<default>` at preflight) is the source of truth for its standing merge ceiling, in one parseable `## Merge rules` section. The template is the **Appendix** at the end of this file, shown without a code fence: when you set up a repo, paste it into `AGENTS.md` **without a code fence** (no ```` ``` ```` lines around it), once, with one value per key. Each parent's preflight script warns when the heading sits inside a code fence, appears twice, or has an unknown key.
 
 Set this bot's ceiling below strictly as an upper bound (strictness order: `owner-only` > `manager-bot` > `parent`):
 
@@ -43,7 +35,7 @@ Set this bot's ceiling below strictly as an upper bound (strictness order: `owne
 1. **Split preflight (before asking the owner anything):**
    - Check live state: target repo `origin/<default>` SHA, open PRs, active T3 threads (`t3_thread_list(allProjects: true)`), linked remote environments (`t3_environment_links`), roadmap readability, and target repo's `AGENTS.md` `## Merge rules` from `origin/<default>`.
    - Read `queue.json` from `origin/<default>` (format in `grokbot/run-brief-template.md` section 3). It must parse, ids must be unique, and every status must be a listed value; otherwise report it as a live conflict. Check that items marked `running` or `blocked` match live threads and PRs.
-   - *(Note: local `boat_sandbox_list` / `boat_doctor` and model availability via `orchestrator_capabilities` are verified on the Mac by the parent at epic start.)*
+   - *(Note: local `boat_sandbox_list` / `boat_doctor` and model availability via `orchestrator_capabilities` are verified on the Mac by the parent at epic start. The parent's first action is the kit's `scripts/preflight.mjs` (run brief section 1, **Preflight**), which re-checks allowlist overlap with running epics, the migration gate, models, `## Merge rules` and whether CI is a required check.)*
    - Report any live conflicts (open PRs, running epics, dirty roadmap, invalid `queue.json`, or merge-rule mismatch) before presenting the launch card.
 2. **Compact 4-question launch card (+ Edit details):**
    Pre-fill from `grokbot/launch-presets.json` (and last run's non-merge answers only):
@@ -53,7 +45,7 @@ Set this bot's ceiling below strictly as an upper bound (strictness order: `owne
    - **Wake:** blockers + morning summary (default), each epic's end, or every PR.
    Offer **Edit details** to override `prShape`, `qaBar`, `browserQa`, or `spend` individually.
    List every `queue.json` item with `needs_human: true` on the card under **Needs you** (id, title, what blocks on it). They are split out before launch: no parent is ever launched for them, and items that depend on them stay queued until the owner's step is done and the manager marks it `merged` (or the owner clears `needs_human`).
-3. **Read-back & Launch:** Show a concise summary with **Launch** and **Edit**. Only **Launch** authorizes the run. Record the Launch timestamp and exact selected merge choice verbatim; every brief in this run carries them. **Each epic gets its own brief, made when the Queue selection rule picks it, not all up front:** at that moment, fetch `origin/<default>`, re-read `queue.json`, and fill out `grokbot/run-brief-template.md` for that epic from current `origin/<default>`, carrying the run's verbatim Launch authorization, effective ceilings and policy, the repo environment block, and the current `origin/<default>` and `queue.json` SHAs. Commit it at `briefs/<id>.md` and push it to that epic's own retained ref in the target repo, created from current `origin/<default>` at that moment: the epic branch `epic/<slug>` (one PR per epic) or `brief/<slug>` (one PR per slice), named to match `branchPattern`, kept until the epic ends and never force-pushed. Record the pushed 40-char commit SHA. Never reuse another epic's brief, ref or SHA.
+3. **Read-back & Launch:** Show a concise summary with **Launch** and **Edit**. Only **Launch** authorizes the run. Record the Launch timestamp and exact selected merge choice verbatim; every brief in this run carries them. **Each epic gets its own brief, made when the Queue selection rule picks it, not all up front:** at that moment, fetch `origin/<default>`, re-read `queue.json`, and fill out `grokbot/run-brief-template.md` for that epic from current `origin/<default>` (including section 1's **Preflight inputs** from the epic's `queue.json` item: `epicId`, `branches`, `allowlist`, `newPaths`, `migration`), carrying the run's verbatim Launch authorization, effective ceilings and policy, the repo environment block, and the current `origin/<default>` and `queue.json` SHAs. Commit it at `briefs/<id>.md` and push it to that epic's own retained ref in the target repo, created from current `origin/<default>` at that moment: the epic branch `epic/<slug>` (one PR per epic) or `brief/<slug>` (one PR per slice), named to match `branchPattern`, kept until the epic ends and never force-pushed. Record the pushed 40-char commit SHA. Never reuse another epic's brief, ref or SHA.
 4. **Overnight execution (one fresh parent thread per epic):**
    - Pick work with the **Queue selection rule** below. For each item it selects, mark it `running` in `queue.json`, make that epic's own brief as in step 3, and launch one **fresh** Full-access parent thread tagged `[<id>]` in `<T3_PROJECT_ID>`, pointing it to `~/t3-workflow/repos/t3-boat-kit/skills/boat-project-lead/SKILL.md` and passing the brief the same way the parent passes it to every delegate: repository, ref, 40-char commit SHA and path, plus the epic's `queue.json` allowlist, using the **Parent launch prompt** below. Never paste the brief or pass only a local path. Re-run the rule after each launch, so every further pick is checked against the items just started, and stay within the preset's Boat VM caps and the chosen scope. The parent never asks the owner mid-run.
    - Rely on your `t3-relay` webhook routine (`grokbot/relay-routine.md`, **Manager bot mode** for `<T3_PROJECT_ID>`) for wakes. Never poll T3 threads in a loop, and stay silent except for blockers or the chosen wake rule. The routine also runs its phase check on each `relay.tick` (about every 30 minutes, while forwarded events have reached you in the last 6 hours), so a parent that stalls with no further events is still caught; a tick wakes you only with `MISMATCH` or `PERSISTING`.
@@ -80,7 +72,7 @@ The next unblocked item is the **first item in file order** that meets every con
 1. `status` is `queued`, and the item is inside the launch card's chosen scope.
 2. Every id in `depends_on` names an item whose `status` is `merged` (a missing id, or one that is `blocked` or `skipped`, is unmet).
 3. `needs_human` is `false`.
-4. Its `allowlist` is disjoint from the allowlist of every in-flight item (`running` or `blocked`): no entry equals, or sits under a directory entry (ending in `/`) of, an entry in the other list. Check it mechanically, for example `comm -12` on sorted expanded lists.
+4. Its `allowlist` is disjoint from the allowlist of every in-flight item (`running` or `blocked`): no entry equals, or sits under a directory entry (ending in `/`) of, an entry in the other list. Apply this rule to the allowlist entries themselves, not only to files that exist: a path under an in-flight item's directory entry overlaps even when that file does not exist yet, which expanding directories on disk and comparing with `comm -12` misses. `scripts/preflight.mjs` applies the same rule when each parent starts.
 5. **Migration gate, only when the candidate has `migration: true`:** no other in-flight item has `migration: true`. A candidate with `migration: false` skips this check; a running migration never blocks it.
 
 If nothing qualifies and nothing is in flight while `queued` items remain, wake the owner once with the reason for each.
@@ -97,3 +89,13 @@ The manager bot is the only writer of the target repo's `queue.json`, its status
 ## Repo-canonical rule
 
 Never edit shared workflow skills (`skills/*/SKILL.md`) or `grokbot/` files directly inside Grok Bot first. Propose improvements as a PR to `natedog23z/t3-boat-kit`, wait for merge, then sync from the pinned 40-char commit SHA via `GROKBOT_SYNC.md`.
+
+## Appendix: `AGENTS.md` merge rules template
+
+Copy everything from the `## Merge rules` line below to the end of this file into the target repo's `AGENTS.md` exactly as it stands, without adding a code fence, then keep one value per key.
+
+## Merge rules
+- who: owner-only | manager-bot | parent
+- conditions: green required CI + QA PASS on exact 40-char head SHA, pinned squash merge
+- deploy-on-merge: yes | no
+- docs-only-qa-exemption: none | green CI only (at least one check) when every changed file is *.md or under docs/, excluding AGENTS.md, CLAUDE.md, and agent config/skills dirs (which always require QA PASS)

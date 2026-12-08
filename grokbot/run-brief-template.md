@@ -12,15 +12,7 @@ After the owner clicks **Launch** on the launch card, the manager bot fills out 
 
 ## Target repo `AGENTS.md` merge rules contract (read from `origin/<default>`)
 
-Each target repository defines its standing merge ceiling in its own `AGENTS.md` using this parseable section:
-
-```markdown
-## Merge rules
-- who: owner-only | manager-bot | parent
-- conditions: green required CI + QA PASS on exact 40-char head SHA, pinned squash merge
-- deploy-on-merge: yes | no
-- docs-only-qa-exemption: none | green CI only (at least one check) when every changed file is *.md or under docs/, excluding AGENTS.md, CLAUDE.md, and agent config/skills dirs (which always require QA PASS)
-```
+Each target repository defines its standing merge ceiling in its own `AGENTS.md` with one parseable `## Merge rules` section: the template is the **Appendix** at the end of this file, shown without a code fence. Paste it into `AGENTS.md` **without a code fence** (no ```` ``` ```` lines around it), once, keeping only the keys `who`, `conditions`, `deploy-on-merge` and `docs-only-qa-exemption`, with one value picked for each. `scripts/preflight.mjs` warns when the heading sits inside a code fence, appears twice, or has an unknown key; the strictest reading applies until it is fixed.
 
 **Preflight resolution rules (strictness order: `owner-only` > `manager-bot` > `parent`):**
 1. Read `AGENTS.md` from `origin/<default>` (never a possibly stale local checkout).
@@ -52,6 +44,46 @@ The manager fills this block on the first launch for a repository, keeps it in i
 - **Preset:** `<overnight-cloud | local | high-stakes-manual | custom>`
 - **Merge ceiling source:** `AGENTS.md` `## Merge rules` (`<who>`, `deploy-on-merge: <yes|no>`) vs manager instructions (`<who>`) → effective ceiling: `<effective-who>`
 - **Verbatim Launch authorization:** `Owner clicked Launch on <YYYY-MM-DD HH:MM TZ> with Merging="<exact selected merge option>" (within ceiling "<effective-who>", deploy-on-merge=<yes|no>).`
+
+**Preflight inputs** (filled by the manager from this epic's `queue.json` item when it makes the brief; the parent corrects them when preflight says so). `scripts/preflight.mjs` reads these five lines, section 0's `branchPattern`, and section 2's Models and `fallbackModel` lines. Keep the field names and the `- **name:** value` shape; write each value in backticks, a list as comma-separated backticked entries, and `none` for an empty list. A value still holding `<...>` counts as missing.
+
+- **epicId:** `epic-<slug>` (the `queue.json` id)
+- **branches:** `epic/<slug>` (every branch this epic pushes that is known now: the brief ref and the epic or slice branches; each must match `branchPattern`)
+- **allowlist:** `src/<area>/`, `docs/<area>.md` (the `queue.json` allowlist; an entry ending in `/` covers everything under it)
+- **newPaths:** `none` (allowlist entries that do not exist on `origin/<default>` yet; an entry ending in `/` marks everything under it new)
+- **migration:** `false` (`true` or `false`, the `queue.json` `migration` flag)
+
+**Preflight (the parent's first action):** capture the inputs from `origin/<default>` into a scratch directory and run the kit's script (Node ≥ 23.6, no dependencies; for example `/opt/homebrew/bin/node`):
+
+```sh
+PF=$(mktemp -d)
+git fetch https://github.com/<owner>/<repo> <brief-ref> && git show <brief-sha>:<brief-path> > "$PF/brief.md"
+git fetch origin && git show origin/<default>:queue.json > "$PF/queue.json"
+git show origin/<default>:AGENTS.md > "$PF/AGENTS.md" || echo "no AGENTS.md: pass --agents none"
+git ls-tree -r --name-only origin/<default> > "$PF/tree.txt"
+gh api repos/<owner>/<repo>/branches/<default>/protection/required_status_checks > "$PF/protection.json" 2>/dev/null
+gh api repos/<owner>/<repo>/rules/branches/<default> > "$PF/rules.json" 2>/dev/null
+# models.txt: one provider/model per line, every model orchestrator_capabilities lists as available
+node ~/t3-workflow/repos/t3-boat-kit/scripts/preflight.mjs --brief "$PF/brief.md" --queue "$PF/queue.json" \
+  --agents "$PF/AGENTS.md" --models "$PF/models.txt" --tree "$PF/tree.txt" \
+  --protection "$PF/protection.json" --protection "$PF/rules.json"
+```
+
+Keep the `gh api` output even when the command fails: GitHub's "Branch not protected" body means no required check (warning `ci-not-required`), while an empty file, a permission error or `--protection unavailable` means the data is unavailable (a distinct warning, `protection-unavailable`). Add `--running <file>` (a JSON array of `{"id", "allowlist", "migration"}`) for running epics that are not in `queue.json`; in-flight `queue.json` items are always included. The script prints one line per finding, `RESULT <ok|warn|fix|block>` and a ready STATUS line, and exits 0 (ok or warn), 1 (block), 3 (fix) or 2 (bad input):
+
+| Finding | Result |
+|---|---|
+| `allowlist-overlap`: this epic's allowlist overlaps a running epic's (equal entries, or one under the other's `/` entry, existing on disk or not) | block, naming the other epic and the files |
+| `second-migration`: this epic is a migration and another migration is in flight | block |
+| `model-unavailable`: a Models or `fallbackModel` entry is not in the available list | block |
+| `allowlist-path-missing`: an allowlist entry is not on `origin/<default>` and not in `newPaths` | fix the brief, push it, run again |
+| `branch-pattern`: a `branches` entry breaks `branchPattern` | fix the name, push the brief, run again |
+| `brief-incomplete`: a preflight field above is missing or still a placeholder | fix the brief, push it, run again |
+| `merge-rules-unknown-key`, `merge-rules-in-fence`, `merge-rules-duplicate` (and `-missing`, `-missing-key`, `-bad-value`, `-malformed-line`): `## Merge rules` is malformed | warning on the setup STATUS line; the strictest reading already applies |
+| `ci-not-required`: the default branch has no required status check | warning on the setup STATUS line |
+| `protection-unavailable`: branch-protection data could not be read | a distinct warning on the setup STATUS line |
+
+On block, post the printed `STATUS [<epic-id>] blocked: preflight ...` line and end the turn without launching anything.
 
 ## 2. Effective policy & spend ceilings
 
@@ -140,3 +172,13 @@ The queue lives in the target repository as `queue.json` at the repo root, read 
 The parent writes its slice plan here, commits and pushes it to the brief's ref before launching plan review, and folds plan-review changes in with a new commit before the first builder.
 
 - **Slice `<slice-name>`:** goal `<one line>`; acceptance criteria `<numbered, testable>`; proof `<what shows it works>`; allowlist `<repo-relative paths, lockfiles and shared docs included>`; branch `<name matching branchPattern>`; base `<40-char-sha, filled at launch>`; required checks `<commands and CI job names>`.
+
+## Appendix: `AGENTS.md` merge rules template (not part of a filled brief)
+
+Copy everything from the `## Merge rules` line below to the end of this file into the target repo's `AGENTS.md` exactly as it stands, without adding a code fence, then keep one value per key.
+
+## Merge rules
+- who: owner-only | manager-bot | parent
+- conditions: green required CI + QA PASS on exact 40-char head SHA, pinned squash merge
+- deploy-on-merge: yes | no
+- docs-only-qa-exemption: none | green CI only (at least one check) when every changed file is *.md or under docs/, excluding AGENTS.md, CLAUDE.md, and agent config/skills dirs (which always require QA PASS)

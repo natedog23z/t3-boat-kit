@@ -1,0 +1,11 @@
+{
+  "row": "The branch name breaks the repo's branchPattern",
+  "result": "fix",
+  "exitCode": 3,
+  "codes": [
+    "branch-pattern"
+  ],
+  "messageIncludes": [
+    "feature/searchFilters"
+  ]
+}

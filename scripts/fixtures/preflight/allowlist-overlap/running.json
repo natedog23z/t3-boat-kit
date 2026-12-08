@@ -1,0 +1,10 @@
+[
+  {
+    "id": "epic-search-sorting",
+    "allowlist": [
+      "docs/search.md",
+      "src/search/query.ts"
+    ],
+    "migration": false
+  }
+]

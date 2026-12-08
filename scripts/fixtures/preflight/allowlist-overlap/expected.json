@@ -1,0 +1,13 @@
+{
+  "row": "This epic's allowlist overlaps a running epic's",
+  "result": "block",
+  "exitCode": 1,
+  "codes": [
+    "allowlist-overlap"
+  ],
+  "messageIncludes": [
+    "epic-search-sorting",
+    "docs/search.md",
+    "src/search/ ~ src/search/query.ts"
+  ]
+}
