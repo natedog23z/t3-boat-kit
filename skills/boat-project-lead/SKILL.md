@@ -81,6 +81,10 @@ Post a STATUS line before any long or destructive cleanup (removing worktrees, d
    - Otherwise: post `STATUS [<tag>] ready-to-merge: PR #N, head <40-char-sha>, <url>, <summary>` and stop.
 10. Remove local QA worktrees you created (never force-remove unpushed work), confirm any local dev server PID is killed, and post a short closing findings/retro summary + friction log (`STATUS [<tag>] done: ...`).
 
+## Single writer and merge order
+
+**Single writer:** the manager bot is the only writer of the target repo's `queue.json`, its status docs and its roadmap, and it alone runs the post-merge checklist (queue and status update, applying migrations and writing their runbook entry through the run brief's one named migration applier, fast-forwarding the host's default branch). Parents and builders never edit those files: keep them out of every slice allowlist and report progress only through STATUS lines. With no manager bot, the run brief names who does these instead. PRs merge first-ready, not in queue order. When `main` moves under a QA'd PR through changes disjoint from its allowlist, merge `origin/<default>` into the branch (no rebase) and run a fresh QA round that rechecks only the sync diff: `git diff <QA'd SHA>..<new head>` touches no allowlisted file, CI is green on the new head, and one main-path smoke passes; `QA PASS` then names the new head, and the merge is pinned to it. An overlapping change needs a full QA round.
+
 ## Stop and ask the human when
 
 - A merge needs their approval (default: ask unless explicitly authorized verbatim for this repo and run).

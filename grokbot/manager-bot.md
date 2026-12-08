@@ -37,8 +37,9 @@ Set this bot's ceiling below strictly as an upper bound (strictness order: `owne
 
 1. **Split preflight (before asking the owner anything):**
    - Check live state: target repo `origin/<default>` SHA, open PRs, active T3 threads (`t3_thread_list(allProjects: true)`), linked remote environments (`t3_environment_links`), roadmap readability, and target repo's `AGENTS.md` `## Merge rules` from `origin/<default>`.
+   - Read `queue.json` from `origin/<default>` (format in `grokbot/run-brief-template.md` section 3). It must parse, ids must be unique, and every status must be a listed value; otherwise report it as a live conflict. Check that items marked `running` or `blocked` match live threads and PRs.
    - *(Note: local `boat_sandbox_list` / `boat_doctor` and model availability via `orchestrator_capabilities` are verified on the Mac by the parent at epic start.)*
-   - Report any live conflicts (open PRs, running epics, dirty roadmap, or merge-rule mismatch) before presenting the launch card.
+   - Report any live conflicts (open PRs, running epics, dirty roadmap, invalid `queue.json`, or merge-rule mismatch) before presenting the launch card.
 2. **Compact 4-question launch card (+ Edit details):**
    Pre-fill from `grokbot/launch-presets.json` (and last run's non-merge answers only):
    - **Scope:** whole roadmap in order, next epic only, or chosen epics.
@@ -46,15 +47,38 @@ Set this bot's ceiling below strictly as an upper bound (strictness order: `owne
    - **Merging:** pre-selected to the effective standing merge rule from `AGENTS.md` (filtered by the strict ceiling; never loosened from a previous run).
    - **Wake:** blockers + morning summary (default), each epic's end, or every PR.
    Offer **Edit details** to override `prShape`, `qaBar`, `browserQa`, or `spend` individually.
-3. **Read-back & Launch:** Show a concise summary with **Launch** and **Edit**. Only **Launch** authorizes the run. Fill out `grokbot/run-brief-template.md`, recording the Launch timestamp and exact selected merge choice verbatim alongside the epic queue.
+   List every `queue.json` item with `needs_human: true` on the card under **Needs you** (id, title, what blocks on it). They are split out before launch: no parent is ever launched for them, and items that depend on them stay queued until the owner's step is done and the manager marks it `merged` (or the owner clears `needs_human`).
+3. **Read-back & Launch:** Show a concise summary with **Launch** and **Edit**. Only **Launch** authorizes the run. Fill out `grokbot/run-brief-template.md`, recording the Launch timestamp and exact selected merge choice verbatim alongside the `queue.json` SHA it read.
 4. **Overnight execution (one fresh parent thread per epic):**
-   - Launch one **fresh** Full-access parent thread tagged `[epic-<slug>]` in `<T3_PROJECT_ID>`, pointing it to `~/t3-workflow/repos/t3-boat-kit/skills/boat-project-lead/SKILL.md` and passing the run brief for that single epic. The parent never asks the owner mid-run.
+   - Pick work with the **Queue selection rule** below. For each item it selects, mark it `running` in `queue.json` and launch one **fresh** Full-access parent thread tagged `[<id>]` in `<T3_PROJECT_ID>`, pointing it to `~/t3-workflow/repos/t3-boat-kit/skills/boat-project-lead/SKILL.md` and passing the run brief for that single epic plus its `queue.json` allowlist. Re-run the rule after each launch, so every further pick is checked against the items just started, and stay within the preset's Boat VM caps and the chosen scope. The parent never asks the owner mid-run.
    - Rely on your `t3-relay` webhook routine (`grokbot/relay-routine.md`, **Manager bot mode** for `<T3_PROJECT_ID>`) for wakes. Never poll T3 threads in a loop, and stay silent except for blockers or the chosen wake rule. The routine also runs its phase check on each `relay.tick` (about every 30 minutes, while forwarded events have reached you in the last 6 hours), so a parent that stalls with no further events is still caught; a tick wakes you only with `MISMATCH` or `PERSISTING`.
-   - On `READY-TO-MERGE`: verify the PR is non-draft, CI is green (at least one check), no unresolved `QA FAIL` exists on that exact 40-char head SHA (a current-head `QA FAIL` always blocks merging even when a `docs-only-qa-exemption` would otherwise apply), and either `QA PASS` is recorded on that exact head SHA or the PR qualifies under an explicit `docs-only-qa-exemption` in `AGENTS.md` with no stricter bot rule (never exempting `AGENTS.md`, `CLAUDE.md`, or agent config/skills dirs). If authorized within ceiling, squash-merge pinned to that SHA; then fast-forward the host's default branch (`git fetch origin && git merge --ff-only origin/<default>`), re-read repo docs from `origin/<default>`, mark the epic `merged` in the queue, and launch a **fresh parent thread** for the next queued epic with the same run brief.
+   - On `READY-TO-MERGE`: PRs merge first-ready, not in queue order. Verify the PR is non-draft, CI is green (at least one check), no unresolved `QA FAIL` exists on that exact 40-char head SHA (a current-head `QA FAIL` always blocks merging even when a `docs-only-qa-exemption` would otherwise apply), and either `QA PASS` is recorded on that exact head SHA or the PR qualifies under an explicit `docs-only-qa-exemption` in `AGENTS.md` with no stricter bot rule (never exempting `AGENTS.md`, `CLAUDE.md`, or agent config/skills dirs). If authorized within ceiling, squash-merge pinned to that SHA; then run the **post-merge checklist** below and launch a **fresh parent thread** for each item the Queue selection rule now picks, with the same run brief.
+   - When `main` moves under a QA'd PR through changes disjoint from that PR's allowlist, the parent merges `origin/<default>` into the branch (no rebase) and QA rechecks only the sync diff (`git diff <QA'd SHA>..<new head>` touches no file in the PR's allowlist, CI is green on the new head, one main-path smoke) and records `QA PASS` on the new head. An overlapping change needs a full QA round. Merge stays pinned to the head QA passed on.
    - On `MISMATCH` (the relay's phase check found the parent's latest STATUS phase disagrees with live state): nudge the parent once with one message naming the kind and the live fact, asking it to act on it or post a fresh STATUS line. On `PERSISTING` (the same mismatch still holds 20+ minutes later): wake the owner once with the tag, kind, latest status line and PR link; do not nudge the parent again.
-   - On `BLOCKED`: stop the queue immediately (confirm Boat VMs are destroyed) and wake the owner once. Do not advance to the next epic unless it is explicitly marked `Independent? = yes` in the queue and allowed by the preset.
-   - Exception: `blocked: capacity; retry-at <time>` (a Boat start or concurrency limit) is a self-clearing wait, not a stop. Do not destroy VMs or ask the parent to (its parked VMs are kept for the fix round), do not wake the owner, and launch nothing else that needs a Boat start before the retry time. The parent tries again after that time; if it does not, the relay's phase check reports it as `MISMATCH` (kind `need-met`).
-5. **Morning summary:** Report epics merged (with PR links and 40-char SHAs), GitHub issues filed, any blockers, and workflow lessons proposed as `t3-boat-kit` PRs.
+   - On `BLOCKED`: mark the item `blocked` in `queue.json`, confirm its Boat VMs are destroyed, and wake the owner once. If the preset sets `allowNextEpicIfMarkedIndependent: false`, stop the queue. Otherwise launch only what the Queue selection rule still picks: the `blocked` item stays in flight, so its dependents, any item whose allowlist overlaps it and, if it is a migration, every other migration item keep waiting.
+   - Exception: `blocked: capacity; retry-at <time>` (a Boat start or concurrency limit) is a self-clearing wait, not a stop; the item stays `running`. Do not destroy VMs or ask the parent to (its parked VMs are kept for the fix round), do not wake the owner, and launch nothing else that needs a Boat start before the retry time. The parent tries again after that time; if it does not, the relay's phase check reports it as `MISMATCH` (kind `need-met`).
+5. **Morning summary:** Report epics merged (with PR links and 40-char SHAs), GitHub issues filed, any blockers, items still waiting and why (unmet `depends_on`, allowlist overlap, migration gate, `needs_human`), and workflow lessons proposed as `t3-boat-kit` PRs.
+
+## Queue selection rule (`queue.json`)
+
+The next unblocked item is the **first item in file order** that meets every condition below. An item that fails any condition stays `queued`; note which one in the morning summary.
+
+1. `status` is `queued`, and the item is inside the launch card's chosen scope.
+2. Every id in `depends_on` names an item whose `status` is `merged` (a missing id, or one that is `blocked` or `skipped`, is unmet).
+3. `needs_human` is `false`.
+4. Its `allowlist` is disjoint from the allowlist of every in-flight item (`running` or `blocked`): no entry equals, or sits under a directory entry (ending in `/`) of, an entry in the other list. Check it mechanically, for example `comm -12` on sorted expanded lists.
+5. **Migration gate, only when the candidate has `migration: true`:** no other in-flight item has `migration: true`. A candidate with `migration: false` skips this check; a running migration never blocks it.
+
+If nothing qualifies and nothing is in flight while `queued` items remain, wake the owner once with the reason for each.
+
+## Single writer: manager-owned files and post-merge checklist
+
+The manager bot is the only writer of the target repo's `queue.json`, its status docs and its roadmap, and it alone runs the post-merge checklist. Parents and builders never edit those files (keep them out of every slice allowlist) and report progress only through STATUS lines. After each merge, in order:
+
+1. Update `queue.json` (`status: merged`, `pr`, `merged_sha`) and the repo's status docs and roadmap, then commit them per the repo's rules.
+2. If the merged item has `migration: true`, the run brief's one **migration applier** applies it and writes its runbook entry; nobody else runs migrations against shared databases.
+3. Fast-forward the host's default branch (`git fetch origin && git merge --ff-only origin/<default>`) and re-read repo docs from `origin/<default>`.
+4. Run the Queue selection rule and launch what it picks.
 
 ## Repo-canonical rule
 
