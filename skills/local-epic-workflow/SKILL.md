@@ -7,10 +7,9 @@ description: >-
 ---
 # Local epic workflow
 
-You are the parent. Plan the slices, launch builders in local worktrees, run independent QA, watch each PR yourself, and merge within the owner's authorization.
-Tag thread and PR titles with `[epic-<name>]` or `[slice-<name>]`. Record each builder session and PR under its slice tag.
-If a relay is configured, wake the owner only for needs-input, ready-to-merge, blocked, failed-run, or epic-done events. The parent owns execution.
-Disable auto-settle on the parent so a merge or PR event does not park the thread. If it cannot be turned off, stop and report.
+You are the parent for one epic. Plan the slices, launch builders in local worktrees, run independent QA, watch each PR yourself, and merge within the owner's authorization.
+Tag thread and PR titles with `[epic-<slug>]` or `[slice-<name>]`. Record each builder session and PR under its slice tag.
+If a relay is configured, wake the owner only for needs-input, ready-to-merge, blocked, failed-run, or epic-done events. The parent owns execution for this epic; a manager bot owns any multi-epic queue and launches one fresh parent thread per epic.
 
 ## Choosing local vs cloud
 
@@ -19,12 +18,13 @@ Use the local workflow when the machine has headroom, the repo needs local servi
 ## Preflight and plan
 
 - Before launch, resume, or a QA round, check free disk. If the repo has a disk-guard script, run it. Under 20 GB free, auto-clean finished worktrees and caches. If still under 15 GB, post `STATUS [<tag>] blocked: low disk (<N> GB free); needs disk cleanup` and stop.
+- Check model availability via `orchestrator_capabilities` (never `t3_environment_read`) and read repo docs and runbooks from `origin/<default>`, not a possibly stale local checkout.
 - Confirm that PRs run a meaningful build or test check. If one is missing, include it in authorized setup work.
-- Follow repo rules for setup changes. Assign each independently shippable slice a file allowlist. Start the next slice after the previous merge unless the repo allows disjoint parallel work.
+- Follow repo rules for setup changes. Assign each independently shippable slice testable acceptance criteria, expected proof, and a file allowlist (including lockfiles and shared docs). Prefer simple, deterministic checks (allowlists over denylists; conservative rules over clever analyzers). Start the next slice after the previous merge unless the repo allows disjoint parallel work — if parallel, verify allowlists are disjoint mechanically (`comm -12` on sorted lists) first.
+- Run one independent plan review against a concise checklist (testable criteria, disjoint parallel allowlists, migration/data risk, real proof), asking for a re-look only if it flags a blocker.
 - If the repo has numbered migrations or allows only one migration-bearing change in flight, plan around that: defer the migration, or wait for the earlier PR before a ready-to-merge handoff, then rebase and renumber against current `main`.
-- Write testable acceptance criteria. Measure targets against references where applicable and identify invariants worth automating.
-- Establish whether the parent merges on QA PASS, needs approval for each merge, or hands merges to the owner. Get explicit approval before deploying or incurring spend. If the repo forbids the parent from merging, stop at a ready-to-merge handoff that names the QA'd SHA.
-- **Bot-in-the-middle merge rule:** when a bot (such as Grok Bot) writes the kickoff prompt for a parent thread, it may pass merge permission ONLY when the human explicitly granted it in that conversation—quoting the human's grant—and within the project's merge ceiling (repo `AGENTS.md` and manager-bot rules act strictly as ceilings and never loosen merge or spend rules). Otherwise the kickoff must instruct the parent to *"stop and ask before merging"*.
+- Settle all owner decisions before launch in the run brief (QA severity scale, round cap, browser rule, merge authority, spend, wake rule) so the parent never asks the owner mid-run. Get explicit approval before deploying or incurring spend. If the repo forbids the parent from merging, stop at a ready-to-merge handoff naming the QA'd SHA.
+- **Bot-in-the-middle merge rule:** when a bot (such as Grok Bot) writes the kickoff prompt or run brief for a parent thread, it may pass merge permission ONLY when the human explicitly granted it in that conversation or Launch card—quoting the human's grant verbatim—and within the project's merge ceiling (repo `AGENTS.md` and manager-bot rules act strictly as ceilings and never loosen merge or spend rules). Otherwise the kickoff must instruct the parent to *"stop and ask before merging"*.
 
 Use one pending question per owner decision. Treat its direct answer as authoritative. If a relay conflicts and the discrepancy remains unresolved, pause the affected action and ask. Check live state before acting on a relay so late or repeated messages are safe.
 
@@ -32,8 +32,8 @@ Use one pending question per owner decision. Treat its direct answer as authorit
 
 Give each builder a short, self-contained prompt and its own git worktree. The prompt points to repo files and specifies:
 
-- The slice goal, acceptance criteria, file allowlist, and required checks.
-- The exact base SHA. Confirm it before editing and stop on a mismatch.
+- The slice goal, acceptance criteria, expected proof, file allowlist, and required checks.
+- The exact base SHA. Confirm it before editing and stop with `BLOCKED:` on a mismatch.
 - The slice tag for the thread and PR titles, and the branch name if the repo requires a pattern.
 - Any local services, databases, or test hooks QA will need. Reuse shared services the repo provides; do not stop them.
 - A PR, or a final message starting `DONE:` or `BLOCKED:` with `base=<sha> head=<sha> branch=<name>`. Report deviations, out-of-scope edits, and checks you could not run.
@@ -42,48 +42,52 @@ Give each builder a short, self-contained prompt and its own git worktree. The p
 
 If the repo's runbook has the parent implement the epic on one branch, follow that and use children only for review and QA.
 Stop any dev server the builder started once the handoff is done.
-After launching a builder or QA child, end the parent's turn instead of polling; the host wakes the parent when the child finishes. On each wake, post a one-line status message matching `STATUS [<tag>] <phase>: <detail>` (phases: `setup`, `plan`, `plan-review`, `build`, `pr`, `qa`, `ci`, `ready-to-merge`, `blocked`, `cleanup`, `done`; for ready-to-merge: `STATUS [<tag>] ready-to-merge: PR #N, head <40-char-sha>, ...`).
+After launching a builder or QA child, end the parent's turn instead of polling; the host wakes the parent when the child finishes. On each wake, post a one-line status message matching `STATUS [<tag>] <phase>: <detail>` (phases: `setup`, `plan`, `plan-review`, `build`, `pr`, `qa`, `ci`, `ready-to-merge`, `blocked`, `cleanup`, `done`; include `friction: <note>` on workflow snags; for ready-to-merge: `STATUS [<tag>] ready-to-merge: PR #N, head <40-char-sha>, <url>, <summary>`).
 
 ## Verify the handoff
 
 - Confirm the expected base is an ancestor of the actual head. Resolve stale bases before QA.
-- Check the changed paths against the allowlist and run `git diff --check`. Resolve deviations before QA and tell QA about any accepted change in scope.
-- Open the PR if the builder handed off a branch. Build and smoke-test the slice integrated with current `main`.
+- Check `git diff --name-only <base>..<head>` mechanically against the allowlist and run `git diff --check`. Resolve deviations before QA and tell QA about any accepted change in scope.
+- Open the PR (or draft epic PR at slice 1) if the builder handed off a branch. Build and smoke-test the slice integrated with current `main`.
 - When `main` advances through disjoint changes, test the merge result without rewriting the branch.
 - When a known overlapping sibling is due to merge first, wait for it. Reconcile the slice with current `main`, rebuild, and publish the updated head before starting QA.
 
 ## Run independent QA
 
-Start a fresh QA thread for every round in an isolated worktree that checks out the exact PR head SHA, naming QA's provider and model. Check disk first, as in preflight. Include:
+Start a **fresh QA thread for every round** using a new `delegate_task` (never `t3_thread_send` on a local QA delegate) in an isolated worktree that checks out the exact PR head SHA, naming QA's provider and model explicitly. Check disk first, as in preflight. Include:
 
-- The SHA under test, acceptance criteria, required environments or form factors, and a time box. Use 20 minutes as a starting point for an automated run-through.
-- The build and test hooks, local services, or seeded states needed for deep coverage. Use direct access to those states when a full scripted run would consume the time box.
-- A PR comment starting `QA PASS:` or `QA FAIL:` with the tested SHA and coverage. For each failure, give a numbered gap with repro steps, actual behavior, and the target. Report any required check that could not be verified.
-- For visual criteria, run the automated checks and score each reference against its checklist. Pass requires successful checks, every score at least 8/10, and zero major gaps. Include device or performance checks here when the builder could not run them.
+- The exact SHA under test, acceptance criteria, expected proof, required environments or form factors, and a time box (20 minutes is a good starting point).
+- The agreed severity scale: only `blocker` / `major` (broken acceptance criterion, runtime/security/data bug, regression, unfixed prior finding) fail a round; `minor` / `nit` (including adversarial corner cases in static lint rules/heuristics) become follow-up issues.
+- On round 2 or later, pass a numbered **Prior Findings Checklist** (each item requiring `VERIFIED FIXED` + proof or `STILL OPEN`) plus one main-path smoke check.
+- **Browser rule:** skip browser QA on a slice round ONLY if every changed file since the last passing browser SHA is on the safe list (`docs`, `tests`, `lint/CI config`, `scripts`); otherwise run Chrome QA against a local dev server started on a free port at the exact QA'd SHA (unconditionally stop the dev server when the verdict lands; instruct QA to report `BLOCKED: dev server unreachable` if the port dies). Always run browser QA on the final whole-epic pass.
+- **Negative probe:** any PR adding a new rule, lint, or test must prove it fails on a deliberately broken input in the QA verdict.
+- The build and test hooks, local services, or seeded states needed for deep coverage.
+- A PR comment starting `QA PASS:` or `QA FAIL:` with the tested SHA and coverage. For each failure, give a numbered gap with repro steps, actual behavior, and target. Report any required check that could not be verified.
+- For visual criteria, run automated checks and score each reference against its checklist (pass requires successful checks, every score ≥ 8/10, zero major gaps).
 
 If the PR head changes during QA, restart on the new head after verifying it. Leave active QA runs unsteered.
 Stop QA's dev servers when the verdict is in; leave shared services running.
 
 ## Watch and recover
 
-- The parent watches the PR. Subagents cannot. Watch for PR creation, head changes, checks, and status comments. Match titles by tag and comments by prefix.
+- The parent watches the PR. Subagents cannot. Watch for PR creation, head changes, checks, and status comments. Match titles by tag and comments by prefix, ignoring noisy preview-bot comment edits when neither head nor checks changed.
 - Resume a watcher from its last observed event with a lookback window. Compute stalls from host event timestamps so a restart preserves elapsed time.
 - Set a verdict deadline when launching QA. If it passes, check the QA thread directly since the PR watcher cannot see its run state.
-- If QA failed or is confirmed stalled, restart in a fresh thread on the same verified SHA if it is still current. Inspect a pending approval before deciding whether the run needs a restart.
+- If QA failed or is confirmed stalled, restart in a fresh thread on the same verified SHA if it is still current. Inspect any pending approval before deciding whether the run needs a restart.
 
 ## Fix and merge
 
 - On QA FAIL or a CI failure, fix round 1 goes to the same builder session and worktree when possible; from round 2 on, or when a gap repeats, start a fresh builder in that worktree with the outstanding gaps. Resolve conflicts on the parent. If a new session is needed, pin it to the current PR head.
-- Verify the updated handoff and run fresh QA. Continue while the fixes make measurable progress. Escalate when a round closes no gaps and shows no measurable improvement. If the repo caps QA rounds, follow that cap and file leftover findings as issues.
-- File leftover QA follow-ups as GitHub issues and link them on the PR before a merge or ready-to-merge handoff.
-- Before merging, recheck required checks and the build against current `main`. If the repo has numbered migrations, rerun that check against a freshly fetched `main`. If new overlap changes the integration, reconcile it and run QA again.
-- When authorized to merge, squash-merge using the host's expected-head check against the SHA in the QA PASS verdict. If the parent does not merge, post a ready-to-merge handoff with that SHA and keep watching until it lands.
-- After a merge, start the next authorized slice immediately unless the repo sequences work through a status doc or a one-in-flight rule.
+- Verify the updated handoff and run fresh QA scoped as above. Cap at **3 QA rounds** per slice/PR (unless the repo specifies otherwise); escalate earlier when a round closes no gaps and shows no measurable improvement.
+- After round 3, file every open minor (and non-blocking heuristic finding) as a GitHub issue linked on the PR before a merge or ready-to-merge handoff. Never merge over a real blocker — post `STATUS [<tag>] blocked: <reason>; needs <decision>` and escalate.
+- Before merging (or posting `ready-to-merge`), mark any draft PR ready for review (`gh pr ready`), recheck required checks and the build against current `main`. If the repo has numbered migrations, rerun that check against a freshly fetched `main`. If new overlap changes the integration, reconcile it and run QA again.
+- When authorized to merge (within the human's verbatim grant and repo ceilings), squash-merge using the host's expected-head check against the SHA in the QA PASS verdict. If the parent does not merge, post `STATUS [<tag>] ready-to-merge: PR #N, head <40-char-sha>, <url>, <summary>` and stop.
+- After a merge, fast-forward the default branch checkout (`git fetch origin && git merge --ff-only origin/<default>`) and let the manager bot launch a fresh parent thread for the next queued epic (stopping the queue on `BLOCKED` unless the next epic is explicitly marked independent).
 
 ## Deploy and close
 
 - If the repo or host skips production builds when code is unchanged, force-redeploy production after an environment variable or secret change, from a clean copy of current `main`. Never print secret values. Recheck the account and plan tier immediately before an approved deploy; if either changed, get a new decision.
 - Deploy an approved revision from a clean scratch copy. Verify the live response, intended access, and relevant headers.
-- Log surprises in the repo's workflow notes. Use one line for what happened, the cause if known, and the workaround.
-- **Repo-canonical rule:** never edit shared workflow skills or `grokbot/relay-routine.md` directly inside Grok Bot first. Propose shared workflow updates as a PR to `t3-boat-kit` so the maintainer merges and tags a release, then sync bots from the pinned 40-char commit SHA via `GROKBOT_SYNC.md`.
+- End each epic with a short findings/retro summary and friction log so recurring lessons become PRs to `t3-boat-kit`.
+- **Repo-canonical rule:** never edit shared workflow skills or `grokbot/` files directly inside Grok Bot first. Propose shared workflow updates as a PR to `t3-boat-kit` so the maintainer merges and tags a release, then sync bots from the pinned 40-char commit SHA via `GROKBOT_SYNC.md`.
 - After a merge, remove the worktrees you created and stop their dev servers and worktree-local containers, using the repo's cleanup script when it has one. Never force-remove a worktree that still has unpushed work. Leave shared services running. Preserve unmerged evidence and worktrees owned by other threads.
