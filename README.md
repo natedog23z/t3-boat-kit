@@ -15,7 +15,7 @@ Read [START-HERE.md](./START-HERE.md) first (2 minutes — prerequisites, time e
 
 > Read `https://github.com/natedog23z/t3-boat-kit/blob/<RELEASE_TAG>/SETUP.md` and set this workflow up on my Mac. Stop and tell me in one clear line whenever a step needs me, and follow every LOOK-AWAY secret rule.
 
-Replace `<RELEASE_TAG>` with the latest dated release tag in [CHANGELOG.md](./CHANGELOG.md) (for example `v2026.12.1`).
+Replace `<RELEASE_TAG>` with the latest dated release tag in [CHANGELOG.md](./CHANGELOG.md) (for example `v2026.12.2`).
 
 ## Update
 
@@ -30,6 +30,19 @@ Updates refuse to run while any Boat sandbox or active T3 epic thread is running
 - **Machine and account config** lives outside this repository in `~/.config/t3-workflow/local.json` (`0600`), `~/t3boat-run/run-mcp.sh`, `~/.config/t3-relay/routes.json`, and `~/t3-workflow/repos/t3-relay/.env` (`0600`). Updates never overwrite these files.
 - **Secrets** live in macOS Login Keychain (`boatKeychainService` from `local.json`, and `t3-relay-<target>` per webhook target) — never in git, chat, or screenshots.
 - **Per-project rules** belong in each project repository's own `AGENTS.md`. Project rules and local settings act strictly as a ceiling and can never loosen merge or spending rules.
+
+### Target repo `AGENTS.md` merge rules
+
+Each target repository can declare its standing merge ceiling in `AGENTS.md` (read from `origin/<default>` at preflight by the manager bot):
+
+```markdown
+## Merge rules
+- who: owner-only | manager-bot | parent
+- conditions: green required CI + QA PASS on exact 40-char head SHA, pinned squash merge
+- deploy-on-merge: yes | no
+```
+
+If `## Merge rules` is missing or disagrees with the manager bot's ceiling, the manager bot defaults to the stricter rule (missing section = `owner-only`), notes it on the launch card, and never pre-fills anything looser from a previous run.
 
 ## Recommended topology
 
@@ -51,7 +64,9 @@ This repository is canonical for **both** `skills/` and `grokbot/`. Do not edit 
   - [skills/cloud-epic-workflow/SKILL.md](./skills/cloud-epic-workflow/SKILL.md) — Grok-side cloud Boat epic orchestration
   - [skills/cloud-epic-quirks/SKILL.md](./skills/cloud-epic-quirks/SKILL.md) — Dated provider commands and known quirks
   - [skills/local-epic-workflow/SKILL.md](./skills/local-epic-workflow/SKILL.md) — Grok-side local worktree epic orchestration
-- `grokbot/` — Grok Bot routine prompts and templates:
+- `grokbot/` — Grok Bot routine prompts, launch presets, and templates:
+  - [grokbot/launch-presets.json](./grokbot/launch-presets.json) — Launch card presets (`overnight-cloud`, `local`, `high-stakes-manual`), QA severity scale, browser safe-list, and Boat VM ceilings
+  - [grokbot/run-brief-template.md](./grokbot/run-brief-template.md) — Combined run brief (verbatim Launch authorization, policy ceilings, `AGENTS.md` `## Merge rules` contract) and multi-epic queue template
   - [grokbot/relay-routine.md](./grokbot/relay-routine.md) — Generic webhook routine prompt (works as a per-project manager bot or chief-of-staff fallback)
-  - [grokbot/manager-bot.md](./grokbot/manager-bot.md) — Per-project manager bot template
+  - [grokbot/manager-bot.md](./grokbot/manager-bot.md) — Per-project manager bot template (split preflight, 4-question launch card, overnight multi-epic queue, morning summary)
   - [grokbot/update-check-routine.md](./grokbot/update-check-routine.md) — Weekly read-only update check routine
