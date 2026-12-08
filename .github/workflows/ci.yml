@@ -53,6 +53,60 @@ jobs:
             }
           }
 
+          // 1b. Validate grokbot/launch-presets.json
+          const presetsDoc = JSON.parse(fs.readFileSync("grokbot/launch-presets.json", "utf8"));
+          if (presetsDoc?.schemaVersion !== 1) {
+            throw new Error(`grokbot/launch-presets.json: schemaVersion must be 1`);
+          }
+          if (!presetsDoc?.presets || typeof presetsDoc.presets !== "object" || Array.isArray(presetsDoc.presets)) {
+            throw new Error(`grokbot/launch-presets.json: missing presets object`);
+          }
+          if (!presetsDoc.presets[presetsDoc.defaultPreset]) {
+            throw new Error(`grokbot/launch-presets.json: defaultPreset "${presetsDoc.defaultPreset}" not found in presets`);
+          }
+          const mp = presetsDoc.mergePolicy;
+          if (!mp || mp.sourceOfTruth !== "target-repo-agents-md" || mp.agentsMdHeading !== "## Merge rules") {
+            throw new Error(`grokbot/launch-presets.json: mergePolicy must read "## Merge rules" from target-repo-agents-md`);
+          }
+          if (!Array.isArray(mp.strictnessOrder) || mp.strictnessOrder[0] !== "owner-only" || mp.missingSectionDefault !== "owner-only") {
+            throw new Error(`grokbot/launch-presets.json: mergePolicy strictnessOrder and missingSectionDefault must anchor on "owner-only"`);
+          }
+          if (mp.neverPreFillLooserFromPreviousRun !== true || mp.recordLaunchClickVerbatim !== true) {
+            throw new Error(`grokbot/launch-presets.json: mergePolicy safety flags must be true`);
+          }
+          const card = presetsDoc.launchCard;
+          if (!Array.isArray(card?.defaultQuestions) || card.defaultQuestions.length !== 4) {
+            throw new Error(`grokbot/launch-presets.json: launchCard.defaultQuestions must list 4 default questions`);
+          }
+          if (!Array.isArray(card?.editDetailsQuestions) || card.editDetailsQuestions.length < 1) {
+            throw new Error(`grokbot/launch-presets.json: launchCard.editDetailsQuestions must be a non-empty array`);
+          }
+          const qaScale = presetsDoc.defaultQaSeverityScale;
+          if (!qaScale || !Number.isInteger(qaScale.maxRounds) || qaScale.maxRounds < 1 || qaScale.requireNegativeProbeForNewRulesOrTests !== true) {
+            throw new Error(`grokbot/launch-presets.json: invalid defaultQaSeverityScale`);
+          }
+          if (!Array.isArray(presetsDoc.defaultBrowserSafeList) || presetsDoc.defaultBrowserSafeList.length < 1) {
+            throw new Error(`grokbot/launch-presets.json: defaultBrowserSafeList must be a non-empty array`);
+          }
+          const validWorkflowSkills = new Set(["cloud-epic-workflow", "local-epic-workflow"]);
+          for (const [presetName, p] of Object.entries(presetsDoc.presets)) {
+            if (!validWorkflowSkills.has(p?.workflowSkill)) {
+              throw new Error(`grokbot/launch-presets.json: preset "${presetName}" has invalid workflowSkill`);
+            }
+            if (!Number.isInteger(p?.qaRoundCap) || p.qaRoundCap < 1) {
+              throw new Error(`grokbot/launch-presets.json: preset "${presetName}" must have integer qaRoundCap >= 1`);
+            }
+            const boat = p?.boat;
+            if (!boat || !Number.isInteger(boat.maxConcurrentVms) || boat.maxConcurrentVms < 0 ||
+                !Number.isInteger(boat.overnightVmCeiling) || boat.overnightVmCeiling < 0 ||
+                !Number.isInteger(boat.ttlCeilingMinutes) || boat.ttlCeilingMinutes < 0) {
+              throw new Error(`grokbot/launch-presets.json: preset "${presetName}" has invalid boat caps`);
+            }
+            if (boat.maxConcurrentVms > boat.overnightVmCeiling) {
+              throw new Error(`grokbot/launch-presets.json: preset "${presetName}" maxConcurrentVms exceeds overnightVmCeiling`);
+            }
+          }
+
           // 2. Enumerate tracked files via git ls-files
           const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" })
             .split("\0")

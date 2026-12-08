@@ -2,6 +2,14 @@
 
 All notable changes to `t3-boat-kit` are recorded here using dated release tags (for example `v2026.12.1`).
 
+## 2026.12.2 (2026-12-08)
+
+Overnight multi-epic workflow defaults, launch presets, and Dec 8 retro backport:
+
+- **Shared skills backport (`skills/`):** Backported Dec 8 retro workflow rules and quirks into `cloud-epic-workflow`, `cloud-epic-quirks`, `boat-project-lead`, and `local-epic-workflow` — split preflight, single-pass plan review, mechanical disjoint allowlist checks (`comm -12`), default one-PR-per-epic draft PR with per-slice parallel branches, booting Boat VMs on current `origin/<default>` with builder base-SHA assert and `env -u GITHUB_TOKEN` quirk, generic AI-proxy wording, fresh QA `delegate_task` per round with Prior Findings Checklist, default severity scale & 3-round cap, browser safe-list + local dev server lifecycle + mandatory whole-epic final browser pass, negative probes for new rules/tests, `gh pr ready` gate, manager-owned multi-epic queue launching one fresh parent per epic, and removal of the non-existent T3 auto-settle check.
+- **Launch flow, presets & run brief (`grokbot/`):** Added [grokbot/launch-presets.json](./grokbot/launch-presets.json) (`overnight-cloud`, `local`, `high-stakes-manual` presets with Boat VM concurrency & overnight ceilings) and [grokbot/run-brief-template.md](./grokbot/run-brief-template.md) (verbatim Launch authorization, policy ceilings, epic queue table, retro stub, and parseable target-repo `AGENTS.md` `## Merge rules` contract). Updated [grokbot/manager-bot.md](./grokbot/manager-bot.md) with split preflight, compact 4-question launch card (+ Edit details), strict `AGENTS.md` merge-ceiling resolution, overnight multi-epic queue loop, and morning summary.
+- **Sync, docs & CI:** Updated [GROKBOT_SYNC.md](./GROKBOT_SYNC.md) to sync `launch-presets.json` and `run-brief-template.md`, documented the `AGENTS.md` `## Merge rules` contract in [README.md](./README.md), added schema validation for `grokbot/launch-presets.json` in `.github/workflows/ci.yml`, and stamped `versions.json` to `2026.12.2` (keeping `t3boat` `v0.1.0-nate.1` / `483b470c` and `t3-relay` `v0.1.0` / `05697bb4`).
+
 ## 2026.12.1 (2026-12-07)
 
 First public release of the **Grok Bot → T3 Code → Boat** workflow kit:

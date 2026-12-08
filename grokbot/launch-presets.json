@@ -1,0 +1,139 @@
+{
+  "schemaVersion": 1,
+  "defaultPreset": "overnight-cloud",
+  "mergePolicy": {
+    "sourceOfTruth": "target-repo-agents-md",
+    "agentsMdHeading": "## Merge rules",
+    "requiredFields": ["who", "conditions", "deploy-on-merge"],
+    "allowedWho": ["owner-only", "manager-bot", "parent"],
+    "strictnessOrder": ["owner-only", "manager-bot", "parent"],
+    "missingSectionDefault": "owner-only",
+    "conflictResolution": "use-stricter-and-note-on-card",
+    "neverPreFillLooserFromPreviousRun": true,
+    "recordLaunchClickVerbatim": true
+  },
+  "launchCard": {
+    "defaultQuestions": ["scope", "preset", "merging", "wake"],
+    "editDetailsQuestions": ["prShape", "qaBar", "browserQa", "spend"],
+    "options": {
+      "scope": [
+        "whole-roadmap-in-order",
+        "next-epic-only",
+        "chosen-epics"
+      ],
+      "merging": [
+        "owner-only",
+        "manager-merge-and-pause-between-epics",
+        "manager-auto-merge-and-continue"
+      ],
+      "wake": [
+        "blockers-and-morning-summary",
+        "each-epic-end",
+        "every-pr"
+      ],
+      "prShape": [
+        "one-pr-per-epic",
+        "one-pr-per-slice"
+      ],
+      "qaBar": [
+        "default-severity-3-round-cap",
+        "stricter",
+        "custom"
+      ],
+      "browserQa": [
+        "safe-list-plus-mandatory-final-pass",
+        "every-round",
+        "final-pass-only"
+      ],
+      "spend": [
+        "preset-boat-ceiling",
+        "local-only",
+        "custom-boat-cap"
+      ]
+    }
+  },
+  "defaultQaSeverityScale": {
+    "failOn": ["blocker", "major"],
+    "followUpIssues": ["minor", "nit"],
+    "heuristicEdgeCaseSeverity": "minor",
+    "maxRounds": 3,
+    "requireNegativeProbeForNewRulesOrTests": true
+  },
+  "defaultBrowserSafeList": [
+    "docs",
+    "tests",
+    "lint-and-ci-config",
+    "scripts"
+  ],
+  "presets": {
+    "overnight-cloud": {
+      "label": "Overnight cloud (Boat builders + local QA)",
+      "workflowSkill": "cloud-epic-workflow",
+      "parentRole": "fresh-parent-per-epic",
+      "builderLocation": "boat-vm",
+      "qaLocation": "local-host-chrome",
+      "qaThreadMode": "fresh-delegate-per-round-with-prior-findings-checklist",
+      "prShape": "one-pr-per-epic",
+      "splitRiskySlices": ["migrations", "auth", "payments"],
+      "browserQa": "safe-list-plus-mandatory-final-pass",
+      "browserTarget": "local-dev-server",
+      "qaRoundCap": 3,
+      "boat": {
+        "vmSize": "small",
+        "maxConcurrentVms": 2,
+        "overnightVmCeiling": 8,
+        "ttlCeilingMinutes": 120,
+        "aiProxyPolicy": "enabled-if-plan-includes-it"
+      },
+      "wakeDefault": "blockers-and-morning-summary",
+      "stopQueueOnBlocked": true,
+      "allowNextEpicIfMarkedIndependent": true
+    },
+    "local": {
+      "label": "Local only (local worktree builders + local QA)",
+      "workflowSkill": "local-epic-workflow",
+      "parentRole": "fresh-parent-per-epic",
+      "builderLocation": "local-worktree",
+      "qaLocation": "local-host-chrome",
+      "qaThreadMode": "fresh-delegate-per-round-with-prior-findings-checklist",
+      "prShape": "one-pr-per-epic",
+      "splitRiskySlices": ["migrations", "auth", "payments"],
+      "browserQa": "safe-list-plus-mandatory-final-pass",
+      "browserTarget": "local-dev-server",
+      "qaRoundCap": 3,
+      "boat": {
+        "vmSize": null,
+        "maxConcurrentVms": 0,
+        "overnightVmCeiling": 0,
+        "ttlCeilingMinutes": 0,
+        "aiProxyPolicy": "not-applicable"
+      },
+      "wakeDefault": "blockers-and-morning-summary",
+      "stopQueueOnBlocked": true,
+      "allowNextEpicIfMarkedIndependent": true
+    },
+    "high-stakes-manual": {
+      "label": "High-stakes (slice PRs, browser every round, owner merges)",
+      "workflowSkill": "cloud-epic-workflow",
+      "parentRole": "fresh-parent-per-epic",
+      "builderLocation": "boat-vm",
+      "qaLocation": "local-host-chrome",
+      "qaThreadMode": "fresh-delegate-per-round-with-prior-findings-checklist",
+      "prShape": "one-pr-per-slice",
+      "splitRiskySlices": ["migrations", "auth", "payments"],
+      "browserQa": "every-round",
+      "browserTarget": "local-dev-server",
+      "qaRoundCap": 3,
+      "boat": {
+        "vmSize": "small",
+        "maxConcurrentVms": 1,
+        "overnightVmCeiling": 4,
+        "ttlCeilingMinutes": 120,
+        "aiProxyPolicy": "enabled-if-plan-includes-it"
+      },
+      "wakeDefault": "every-pr",
+      "stopQueueOnBlocked": true,
+      "allowNextEpicIfMarkedIndependent": false
+    }
+  }
+}
