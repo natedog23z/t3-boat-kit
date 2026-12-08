@@ -33,13 +33,20 @@ Updates refuse to run while any Boat sandbox or active T3 epic thread is running
 
 ## Single source of truth
 
-This repository is canonical for **both** `skills/` and `grokbot/relay-routine.md`. Do not edit shared skills or the relay webhook routine directly inside Grok Bot first—open a PR here, have the maintainer merge and tag a release, then sync bots from the pinned 40-char commit SHA via `GROKBOT_SYNC.md`.
+This repository is canonical for **both** `skills/` and `grokbot/`. Do not edit shared skills or Grok Bot routine prompts directly inside Grok Bot first—open a PR here, have the maintainer merge and tag a release, then sync bots from the pinned 40-char commit SHA via `GROKBOT_SYNC.md`.
 
 ## Layout
 
 - `SETUP.md` — Agent-first setup runbook with `LOOK-AWAY` secret rules *(Phase 3)*
 - `UPDATE.md` — Safe update runbook with active-work gate and diff review *(Phase 3)*
-- `GROKBOT_SYNC.md` — SHA-pinned Grok Bot sync for skills and the relay routine prompt *(Phase 3)*
+- `GROKBOT_SYNC.md` — SHA-pinned Grok Bot sync for skills and routines across every bot *(Phase 3)*
 - `versions.json` — Pinned 40-char commit SHAs for `t3boat` and `t3-relay` plus minimum tool versions
-- `skills/` — Shared Agent Skills (`SKILL.md`) *(Phase 1.2)*
-- `grokbot/relay-routine.md` — Generalized Grok Bot webhook routine prompt *(Phase 1.2)*
+- `skills/` — Shared Agent Skills (`SKILL.md`):
+  - `skills/boat-project-lead/SKILL.md` — Mac-side T3 parent/project-lead playbook
+  - `skills/cloud-epic-workflow/SKILL.md` — Grok-side cloud Boat epic orchestration
+  - `skills/cloud-epic-quirks/SKILL.md` — Dated provider commands and known quirks
+  - `skills/local-epic-workflow/SKILL.md` — Grok-side local worktree epic orchestration
+- `grokbot/` — Grok Bot routine prompts and templates:
+  - `grokbot/relay-routine.md` — Generic webhook routine prompt (works as a per-project manager bot or chief-of-staff fallback)
+  - `grokbot/manager-bot.md` — Per-project manager bot template *(Phase 3)*
+  - `grokbot/update-check-routine.md` — Weekly read-only update check routine *(Phase 3)*
