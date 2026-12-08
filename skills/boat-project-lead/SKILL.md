@@ -12,7 +12,7 @@ You are the parent/project-lead thread in T3 Code. Plan small slices, launch bui
 
 Post a one-line status update at each milestone so `t3-relay` and any watching bot can track progress:
 `STATUS [<tag>] <phase>: <detail>` (phases: `setup`, `plan`, `plan-review`, `build`, `pr`, `qa`, `ci`, `ready-to-merge`, `blocked`, `cleanup`, `done`).
-For ready-to-merge, include the PR link and exact 40-char QA'd head SHA: `STATUS [<tag>] ready-to-merge: PR #N (<url>), head <40-char-sha>, <checks & QA summary>`.
+For ready-to-merge, include the PR number, exact 40-char QA'd head SHA, URL, and summary: `STATUS [<tag>] ready-to-merge: PR #N, head <40-char-sha>, <url>, <checks & QA summary>`.
 
 ## The loop for each slice of work
 
@@ -49,9 +49,9 @@ For ready-to-merge, include the PR link and exact 40-char QA'd head SHA: `STATUS
    - Enforce the merge ceiling strictly:
      - Human sets merge authorization per epic (default: stop and ask before merging).
      - Any repo `AGENTS.md` or manager-bot policy acts strictly as a **ceiling** and can never loosen merge or spend rules.
-     - Bot-in-the-middle rule: if a bot (such as Grok Bot) kicked off this thread, accept merge permission ONLY when the kickoff explicitly quotes the human's authorization from that conversation (or matches an explicit standing repo policy approved by the human). If authorization is missing or ambiguous, stop and ask.
+     - Bot-in-the-middle rule: if a bot (such as Grok Bot) kicked off this thread, accept merge permission ONLY when the kickoff explicitly quotes the human's authorization from that conversation. If authorization is missing or ambiguous, stop and ask.
    - If merging is authorized: `gh pr merge <n> --squash --match-head-commit <QA'd SHA>`.
-   - Otherwise: post `STATUS [<tag>] ready-to-merge: PR #N (<url>), head <40-char-sha>, <summary>` and stop.
+   - Otherwise: post `STATUS [<tag>] ready-to-merge: PR #N, head <40-char-sha>, <url>, <summary>` and stop.
 10. Remove local QA worktrees you created for the slice (never force-remove unpushed work), and post a short milestone or `done` status line.
 
 ## Stop and ask the human when

@@ -14,11 +14,11 @@ Disable auto-settle on the parent so a merge or PR event does not park the threa
 
 ## Choosing local vs cloud
 
-Use the local workflow when the machine has headroom, the repo needs local services, databases or migrations, or cloud providers lack the access the work requires. Use the [cloud-epic-workflow](sand-workflow:cloud-epic-workflow) skill to offload builds from a busy machine or to run parallel slices; QA still runs locally either way. Pick one skill at the start of the epic and stay with it unless a blocker forces a switch.
+Use the local workflow when the machine has headroom, the repo needs local services, databases or migrations, or cloud providers lack the access the work requires. Use the [cloud-epic-workflow](sand-workflow:cloud-epic-workflow) skill (`skills/cloud-epic-workflow/SKILL.md`; `sand-workflow:` is Grok Bot's Private Skills link scheme) to offload builds from a busy machine or to run parallel slices; QA still runs locally either way. Pick one skill at the start of the epic and stay with it unless a blocker forces a switch.
 
 ## Preflight and plan
 
-- Before launch, resume, or a QA round, check free disk. If the repo has a disk-guard script, run it. Under 20 GB free, auto-clean finished worktrees and caches. If still under 15 GB, stop and report.
+- Before launch, resume, or a QA round, check free disk. If the repo has a disk-guard script, run it. Under 20 GB free, auto-clean finished worktrees and caches. If still under 15 GB, post `STATUS [<tag>] blocked: low disk (<N> GB free); needs disk cleanup` and stop.
 - Confirm that PRs run a meaningful build or test check. If one is missing, include it in authorized setup work.
 - Follow repo rules for setup changes. Assign each independently shippable slice a file allowlist. Start the next slice after the previous merge unless the repo allows disjoint parallel work.
 - If the repo has numbered migrations or allows only one migration-bearing change in flight, plan around that: defer the migration, or wait for the earlier PR before a ready-to-merge handoff, then rebase and renumber against current `main`.
@@ -42,7 +42,7 @@ Give each builder a short, self-contained prompt and its own git worktree. The p
 
 If the repo's runbook has the parent implement the epic on one branch, follow that and use children only for review and QA.
 Stop any dev server the builder started once the handoff is done.
-After launching a builder or QA child, end the parent's turn instead of polling; the host wakes the parent when the child finishes. On each wake, post a one-line `STATUS:` message with the slice tag, result, and next step before continuing.
+After launching a builder or QA child, end the parent's turn instead of polling; the host wakes the parent when the child finishes. On each wake, post a one-line status message matching `STATUS [<tag>] <phase>: <detail>` (phases: `setup`, `plan`, `plan-review`, `build`, `pr`, `qa`, `ci`, `ready-to-merge`, `blocked`, `cleanup`, `done`; for ready-to-merge: `STATUS [<tag>] ready-to-merge: PR #N, head <40-char-sha>, ...`).
 
 ## Verify the handoff
 

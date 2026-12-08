@@ -12,7 +12,7 @@ If a relay is configured, wake the owner only for needs-input, ready-to-merge, b
 
 ## Choosing local vs cloud
 
-Use the cloud workflow to offload builds from a busy machine or to run parallel slices; QA still runs locally either way. Use the [local-epic-workflow](sand-workflow:local-epic-workflow) skill when the machine has headroom, the repo needs local services, databases or migrations, or cloud providers lack the access the work requires. Pick one skill at the start of the epic and stay with it unless a blocker forces a switch.
+Use the cloud workflow to offload builds from a busy machine or to run parallel slices; QA still runs locally either way. Use the [local-epic-workflow](sand-workflow:local-epic-workflow) skill (`skills/local-epic-workflow/SKILL.md`; `sand-workflow:` is Grok Bot's Private Skills link scheme) when the machine has headroom, the repo needs local services, databases or migrations, or cloud providers lack the access the work requires. Pick one skill at the start of the epic and stay with it unless a blocker forces a switch.
 
 ## Preflight and plan
 
@@ -50,7 +50,7 @@ When the builder runs on a remote environment linked to the parent's machine, su
 - Launch the builder from the parent with the host's own delegation tool, targeting the remote environment, that project id, and the builder's provider and model, named explicitly. Never launch a standalone thread on the remote environment, and don't have the remote thread message the parent: links only go one way.
 - Launch the builder at the highest permission mode the owner authorized, capped by the parent's mode and the link, so routine approvals don't stall it.
 - After delegating, end the parent's turn. Don't poll or check task status; the host wakes the parent when the child finishes.
-- On each wake, post a one-line `STATUS:` message with the slice tag, result, and next step before continuing, so a relay watching the parent's machine sees progress.
+- On each wake, post a one-line status message matching `STATUS [<tag>] <phase>: <detail>` (phases: `setup`, `plan`, `plan-review`, `build`, `pr`, `qa`, `ci`, `ready-to-merge`, `blocked`, `cleanup`, `done`; for ready-to-merge: `STATUS [<tag>] ready-to-merge: PR #N, head <40-char-sha>, ...`), so a relay watching the parent's machine sees progress.
 - Cap the remote environment's lifetime at about two hours so a stalled child can't keep it running unnoticed.
 
 ### Push fast, let CI build
@@ -110,6 +110,6 @@ Once the final verdict is in and no fix round is pending, destroy any remote env
 
 ## Provider quirks and repo-canonical updates
 
-At the start of each epic, read the [cloud-epic-quirks](sand-workflow:cloud-epic-quirks) skill for the current launch commands and known provider bugs.
+At the start of each epic, read the [cloud-epic-quirks](sand-workflow:cloud-epic-quirks) skill (`skills/cloud-epic-quirks/SKILL.md`) for the current launch commands and known provider bugs.
 
 **Repo-canonical rule:** never edit shared workflow skills or `grokbot/relay-routine.md` directly inside Grok Bot first. Propose new dated quirks, skill promotions, or routine changes as a PR to `t3-boat-kit` so the maintainer merges and tags a release, then sync bots from the pinned 40-char commit SHA via `GROKBOT_SYNC.md`.
