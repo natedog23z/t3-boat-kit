@@ -43,9 +43,11 @@ Each target repository defines its standing merge ceiling in its own `AGENTS.md`
 - **QA bar:** `<default severity scale (blocker/major fail; minor/nit -> follow-up issues), max <N> rounds, negative probe required for new rules/tests>`
 - **QA thread mode:** Fresh `delegate_task` per round with numbered Prior Findings Checklist on rounds 2+
 - **Browser QA:** `<safe-list (docs, tests, lint/CI config, scripts) + mandatory final whole-epic browser pass | every-round | final-pass-only>` against a **local dev server** started at the exact QA'd SHA (unconditional PID kill on wake)
-- **Boat VM limits (from preset / override):** size=`<vmSize>`, maxConcurrentVms=`<N>`, overnightVmCeiling=`<N>`, ttlCeilingMinutes=`<N>`, aiProxy=`<enabled-if-plan-includes-it | not-applicable>`
+- **Boat VM limits (from preset / override):** size=`<vmSize>`, maxConcurrentVms=`<N>`, overnightVmCeiling=`<N>`, ttlCeilingMinutes=`<N>`, aiProxy=`<enabled-if-plan-includes-it | not-applicable>` (the kit assumes Boat's $20 plan: 100 concurrent, 12 starts/min, 60/h, 200/day)
+- **VM lifecycle:** park a builder's VM once the builder has settled and its push is verified, resume it for a fix round, destroy it at the final verdict. A parked VM does not count toward maxConcurrentVms.
+- **fallbackModel:** `<provider/model | none>` (default `none`). On a model quota error the parent switches only to this model; with `none` it posts `blocked: quota` and ends its turn.
 - **Wake rule:** `<blockers-and-morning-summary | each-epic-end | every-pr>`
-- **Queue rule on `BLOCKED`:** Stop queue immediately and wake owner once (advance only if the next epic is explicitly marked `Independent? = yes` and preset allows it).
+- **Queue rule on `BLOCKED`:** Stop queue immediately and wake owner once (advance only if the next epic is explicitly marked `Independent? = yes` and preset allows it). Exception: `blocked: capacity; retry-at <time>` is a self-clearing wait: keep parked VMs, no owner wake, nothing new that needs a Boat start before the retry time.
 
 ## 3. Epic queue (owned by manager bot — one fresh parent thread per epic)
 

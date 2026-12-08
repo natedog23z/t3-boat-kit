@@ -12,7 +12,7 @@ Before you start, make sure you have:
 - A Mac that can stay on (macOS with admin access if Homebrew or Xcode tools aren't installed yet).
 - **Codex** (preferred, with computer-use enabled) or **Claude Code** on that Mac to run the setup runbook with you.
 - Your own **GitHub** account.
-- Your own **[boat.dev](https://boat.dev)** account (free trial or paid plan — renting cloud VMs costs money; your agent asks before spending).
+- Your own **[boat.dev](https://boat.dev)** account (free trial or paid plan — renting cloud VMs costs money; your agent asks before spending). The kit assumes Boat's **$20 plan** and its limits: **100 concurrent sandboxes, 12 starts a minute, 60 an hour, 200 a day**. It does not check your plan; on a smaller plan (such as the free trial) expect more `blocked: capacity; retry-at <time>` waits.
 - A **Claude** subscription or Anthropic API key for builders *(if using Boat's free trial or $20 plan without Boat's AI proxy, plan on a separate Anthropic API key with a monthly spending cap)*.
 - Optional: **Google Antigravity** (Neon) if you want Neon as project lead/QA; Claude works fine for every role.
 - Your own **Grok Bot** account (start with one chief-of-staff bot; you can add per-project manager bots later).
