@@ -5,6 +5,7 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 ## Unreleased
 
 - **Relay phase check (K1):** [grokbot/relay-routine.md](./grokbot/relay-routine.md) rule 3 replaces the "Stall" bullet with a Phase check that compares each unfinished tagged epic's latest STATUS phase with live state and wakes `MISMATCH` once per (thread, phase, head SHA, kind), then `PERSISTING` once at 20+ minutes; an armed PR watch no longer excuses a stall. [grokbot/manager-bot.md](./grokbot/manager-bot.md) nudges the parent on `MISMATCH` and wakes the owner on `PERSISTING`; `blocked` STATUS lines carry `retry-at <time>` when the blocker clears by itself. Scenarios: [docs/plans/k1-phase-check-scenarios.md](./docs/plans/k1-phase-check-scenarios.md).
+- **`relay.tick` wiring (K2):** [grokbot/relay-routine.md](./grokbot/relay-routine.md) runs the Phase check on two triggers, in-scope events and t3-relay's `relay.tick` heartbeat, which re-checks every unfinished tagged epic in scope (settled and dead parents included) and wakes only on `MISMATCH` / `PERSISTING`; a parent with no STATUS line keeps one `no-status` key. Parents in the three workflow skills never loop but may do one timed recheck during `ci` or `blocked`, post a STATUS line before long or destructive cleanup, and post `blocked: quota` on a model quota error. `versions.json` pins t3-relay to `03ebd4681421526e6b21c5e2c3fb4e74246e9639` (`unreleased`). Tick scenarios appended to [docs/plans/k1-phase-check-scenarios.md](./docs/plans/k1-phase-check-scenarios.md).
 
 ## 2026.12.4 (2026-12-08)
 
