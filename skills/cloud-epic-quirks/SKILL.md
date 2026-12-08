@@ -11,7 +11,7 @@ These are dated, perishable notes for the cloud-epic-workflow skill. Recheck eac
 
 ## Commands (verified Dec 2026)
 
-- **Merge pinned to the QA'd SHA:** `gh pr merge <n> --squash --match-head-commit <qa-sha>`. For evidence added after PASS, first check that `git diff --name-only <qa-sha>..<head>` shows only the evidence directory, then pin the merge to `<head>`.
+- **Merge pinned to the QA'd SHA:** `gh pr merge <n> --squash --match-head-commit <qa-sha>`. If the head moved after `QA PASS`, the command refuses; run a fresh QA round on the new head and pin the merge to that. No push after PASS is exempt.
 - **Claude cloud follow-up to the same session:** `claude -p "<fix-round prompt>" --cloud <session-id>`, where the prompt is cloud-epic-workflow's fix-round template (brief header with repo, ref, SHA and path first, then the allowlist and numbered gaps). Follow-ups run headless.
 - **zsh refspecs:** write `${VAR}:refs/...`, never `$VAR:`, because `:r` and `:s` are zsh modifiers that mangle the ref.
 - **Repo search on macOS hosts:** do not assume `rg` is installed on `PATH`; `git grep -nE` is always available inside git repositories.
@@ -23,7 +23,7 @@ These are dated, perishable notes for the cloud-epic-workflow skill. Recheck eac
 - PR watchers expire after about 30 minutes. Re-arm them with a 5-minute lookback.
 - Antigravity (Neon) QA: steering a run mid-turn ended it. Relaunch a fresh thread instead of steering.
 - **Local QA threads must be fresh `delegate_task` runs:** T3 Code's orchestration contract forbids reusing local delegates via `t3_thread_send`; always start a fresh QA `delegate_task` with a numbered Prior Findings Checklist on rounds 2+.
-- **T3 server restarts stop background daemons (Dec 8, 2026):** a server restart stops parent-started background tasks (such as a local dev server). Re-verify port reachability before assuming a daemon survived, and instruct QA to report `BLOCKED: dev server unreachable` rather than silently skipping browser QA.
+- **T3 server restarts stop background daemons (Dec 8, 2026):** a server restart stops background tasks, which is why QA now starts, uses and stops its own dev server in one turn and the parent never starts one. If the server dies mid-run, QA reports `BLOCKED: dev server unreachable` rather than silently skipping browser QA.
 
 ## Providers (Dec 2026)
 

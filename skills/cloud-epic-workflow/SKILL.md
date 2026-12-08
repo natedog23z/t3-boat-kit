@@ -62,7 +62,14 @@ Plan review for [epic-<slug>]: review the epic plan (brief section 5) once again
 ```text
 Brief: <owner>/<repo> ref <ref> sha <brief-sha> path <brief-path>
 Read all of it before anything else, fetching that ref from that repository: git fetch https://github.com/<owner>/<repo> <ref> && git show <brief-sha>:<brief-path> (or gh api "repos/<owner>/<repo>/contents/<brief-path>?ref=<brief-sha>" -H "Accept: application/vnd.github.raw"). If this prompt contradicts the brief, stop with BLOCKED:.
-Build [slice-<name>] (brief section 5): base <40-char-sha>, branch <branch>, allowlist <paths>, required checks <checks>. Check out <branch> at the base (fetch it first if it already exists on origin) and confirm git rev-parse HEAD == <base> before editing; on a mismatch stop with BLOCKED:. Edit only allowlisted files. Run the required checks to completion, push, and end with DONE: or BLOCKED: plus base=<sha> head=<sha> branch=<name>, deviations, out-of-scope edits and checks not run.
+Build [slice-<name>] (brief section 5): base <40-char-sha>, branch <branch>, allowlist <paths>, required checks <checks>. Check out <branch> at the base (fetch it first if it already exists on origin) and confirm git rev-parse HEAD == <base> before editing; on a mismatch stop with BLOCKED:. Edit only allowlisted files. If the change touches boot or runtime paths, run a runtime smoke (start the app at the head, exercise one main path, stop it) and list it as a check. Run the required checks to completion on the exact head you push, push, and end with this handoff. Every SHA is 40 chars; the parent rejects the handoff if any check SHA differs from head=.
+DONE: <one-line summary>   (or BLOCKED: <question + options>)
+base=<sha> head=<sha> branch=<name> PR <url | none>
+checks:
+1. <check or command>: <pass | fail> @ <sha it ran on>
+not run: <check: reason | none>
+deviations: <none | list>
+out-of-scope edits: <none | list>
 ```
 
 **Fix-round prompt:**
@@ -70,7 +77,16 @@ Build [slice-<name>] (brief section 5): base <40-char-sha>, branch <branch>, all
 ```text
 Brief: <owner>/<repo> ref <ref> sha <brief-sha> path <brief-path>
 Read all of it before anything else, fetching that ref from that repository: git fetch https://github.com/<owner>/<repo> <ref> && git show <brief-sha>:<brief-path> (or gh api "repos/<owner>/<repo>/contents/<brief-path>?ref=<brief-sha>" -H "Accept: application/vnd.github.raw"). If this prompt contradicts the brief, stop with BLOCKED:.
-Fix round <N> for [slice-<name>] on PR #<n>, head <40-char-sha>, branch <branch>. Allowlist: <paths>. Fix only these numbered blocker/major gaps: <gap list with repro steps>. Already tried: <none | summary>. Confirm git rev-parse HEAD == <head> before editing and edit only allowlisted files. End with DONE: or BLOCKED: plus base=<sha> head=<sha> branch=<name>.
+Fix round <N> for [slice-<name>] on PR #<n>, head <40-char-sha>, branch <branch>. Allowlist: <paths>. Allowlist widened on the record: <gap N: paths | none>. Fix only these numbered blocker/major gaps: <gap list with repro steps>. Already tried: <none | summary>. Confirm git rev-parse HEAD == <head> before editing and edit only allowlisted files. For each gap, add a test that fails before your fix and passes after it, or say why no test can. If a fix touches boot or runtime paths, run a runtime smoke and list it as a check. Never defer a listed gap to an issue; if its fix needs a file outside the allowlist, stop with BLOCKED: naming the files. Run the required checks on the exact head you push and end with this handoff. Every SHA is 40 chars; the parent rejects the handoff if any check SHA differs from head=.
+DONE: <one-line summary>   (or BLOCKED: <question + options>)
+base=<sha> head=<sha> branch=<name> PR <url>
+checks:
+1. <check or command>: <pass | fail> @ <sha it ran on>
+not run: <check: reason | none>
+gaps:
+1. <gap N>: test <name> fails @ <pre-fix sha>, passes @ <head sha> | no test: <reason>
+deviations: <none | list>
+out-of-scope edits: <none | list>
 ```
 
 **QA prompt:**
@@ -78,7 +94,15 @@ Fix round <N> for [slice-<name>] on PR #<n>, head <40-char-sha>, branch <branch>
 ```text
 Brief: <owner>/<repo> ref <ref> sha <brief-sha> path <brief-path>
 Read all of it before anything else, fetching that ref from that repository: git fetch https://github.com/<owner>/<repo> <ref> && git show <brief-sha>:<brief-path> (or gh api "repos/<owner>/<repo>/contents/<brief-path>?ref=<brief-sha>" -H "Accept: application/vnd.github.raw"). If this prompt contradicts the brief, stop with BLOCKED:.
-QA round <N> for [slice-<name>] on PR #<n> at <40-char-head-sha>, time box 20 minutes. In an isolated worktree run git fetch origin <pr-branch> && git checkout <head-sha> and confirm git rev-parse HEAD equals it. Test the slice's acceptance criteria and proof (brief section 5) with the severity scale in brief section 2. <Round 2+: Prior Findings Checklist, each item VERIFIED FIXED with proof or STILL OPEN.> Post a PR comment starting QA PASS: or QA FAIL: with the tested SHA, coverage and numbered gaps with repro steps. End the turn.
+QA round <N> for [slice-<name>] on PR #<n> at <40-char-head-sha>, time box 20 minutes. In an isolated worktree run git fetch origin <pr-branch> && git checkout <head-sha> and confirm git rev-parse HEAD equals it. Test the slice's acceptance criteria and proof (brief section 5) with the severity scale in brief section 2. <Round 2+: Prior Findings Checklist, each item VERIFIED FIXED with proof or STILL OPEN; for each fix, also probe its neighbours: the same code path with nearby inputs, its other callers, and the states next to the one it fixed.> <Browser QA: start the app's dev server yourself in this worktree on a free port, confirm it answers HTTP, test against http://127.0.0.1:<port>, and stop it before you end this turn; if it will not start or dies, report BLOCKED: dev server unreachable.> Post the verdict below as a PR comment and end the turn. It is text only: QA FAIL if any gap is a blocker or major. Screenshots are optional and stay on this machine; never commit, push or upload them (no gists, no outside pages).
+QA PASS: <40-char-sha>   (or QA FAIL: <40-char-sha>)
+Covered: <each acceptance criterion, proof and check, with its result>
+Neighbours probed: <per fixed gap, what was probed | n/a>
+Negative probe: <the rule or test broken on purpose and how it failed | n/a>
+Prior findings: <N. VERIFIED FIXED: proof | N. STILL OPEN | n/a>
+Gaps:
+1. [blocker | major | minor | nit] <title>. Repro: <steps>. Actual: <what happens>. Target: <what should>. Files: <paths, marked outside allowlist when they are>
+Not verified: <required checks or criteria QA could not verify | none>
 ```
 
 ## Launch the builder
@@ -89,7 +113,7 @@ Start each builder from the builder prompt template (brief header first) and kee
 - The exact base SHA and target branch name (`epic/<slug>` for sequential slices or `epic/<slug>-<slice>` for parallel slices). Require the builder to fetch/checkout that branch and assert `git rev-parse HEAD == <expected-base-sha>` before editing, stopping with `BLOCKED:` on any mismatch.
 - The slice tag for the PR title (or commit/handoff note when targeting the epic branch).
 - Any test hooks or automated invariant checks QA needs to reach and verify relevant states.
-- A PR comment (or final handoff message when pushing a per-slice branch) starting `DONE:` or `BLOCKED:` with `base=<sha> head=<sha> branch=<name>`. Report deviations, out-of-scope edits, and checks not run.
+- A PR comment (or final handoff message when pushing a per-slice branch) in the builder prompt template's handoff format: `DONE:` or `BLOCKED:`, `base=<sha> head=<sha> branch=<name>`, each check with the SHA it ran on, checks not run, deviations, and out-of-scope edits.
 - If blocked on a question or decision, post `BLOCKED: <question>` and end the turn instead of waiting for an answer.
 - Run its checks to completion before ending the turn. Never leave background commands running at turn end. A builder on a remote environment runs only the fast checks described below.
 - Never start databases or containers (no Docker, no local database servers). Tests that need them run in CI.
@@ -122,8 +146,8 @@ When the builder runs on a remote environment linked to the parent's machine, su
 Small disposable VMs are slow at full production builds, and CI already builds every push. So the remote builder does not run the full build or wait for CI:
 
 - The builder writes the change and runs fast checks scoped to the packages it touched: typecheck, lint, and unit tests. It skips full production builds, such as `next build`, and full-repo typechecks. It never starts databases or containers; tests that need them run in CI.
-- It commits, pushes the branch (opening the draft PR on slice 1 if needed; using `env -u GITHUB_TOKEN` if Boat's env injects a stale token causing `401`), posts `DONE:` with the head SHA and the checks it ran and skipped, and ends its turn. It never waits on CI.
-- When the builder's result wakes the parent, the parent verifies the push on the remote and parks the builder's VM (see the VM lifecycle above), arms `watch_pull_request` as a backup wake, and watches the required checks on that exact head. On red, it sends the failing check's log to a builder as a fix round (using the fix-round prompt template). On green (with at least one passing check), check whether the PR qualifies for an explicit `docs-only-qa-exemption` in the target repo's `AGENTS.md` `## Merge rules` (every changed file matches the exemption, none touches `AGENTS.md`, `CLAUDE.md`, or agent config/skills dirs, no stricter manager-bot rule applies, and no unresolved `QA FAIL` exists on that exact head SHA): if exempt, skip QA, destroy the remote environment, and proceed to the ready-to-merge gate; otherwise start the fresh QA round on that SHA.
+- It commits, pushes the branch (opening the draft PR on slice 1 if needed; using `env -u GITHUB_TOKEN` if Boat's env injects a stale token causing `401`), posts `DONE:` with the head SHA, each check it ran with the SHA it ran on, and the checks it skipped, and ends its turn. It never waits on CI.
+- When the builder's result wakes the parent, the parent verifies the push on the remote and parks the builder's VM (see the VM lifecycle above), arms `watch_pull_request` as a backup wake, and watches the required checks on that exact head. On red, it sends the failing check's log to a builder as a fix round (using the fix-round prompt template). On green (with at least one passing check), check whether the PR qualifies for an explicit `docs-only-qa-exemption` in the target repo's `AGENTS.md` `## Merge rules` (every changed file matches the exemption, none touches `AGENTS.md`, `CLAUDE.md`, or agent config/skills dirs, no stricter manager-bot rule applies, no unresolved `QA FAIL` exists on that exact head SHA, and the PR never had a QA verdict (no `QA PASS` or `QA FAIL` on any head; once a PR has one, every later head needs its own `QA PASS`)): if exempt, skip QA, destroy the remote environment, and proceed to the ready-to-merge gate; otherwise start the fresh QA round on that SHA.
 - Leave the builder's VM parked while CI and QA run. A red check or a QA FAIL resumes it for the fix round; the final QA verdict (or a verified `docs-only-qa-exemption`) destroys it.
 - A child blocked on a question or approval may not wake the parent. If the handoff hasn't arrived by the PR alarm, inspect the child's pending request through the remote environment (`t3_pending_request`), then answer it or restart.
 
@@ -131,10 +155,13 @@ Small disposable VMs are slow at full production builds, and CI already builds e
 
 - Fetch the branch and confirm the expected base is an ancestor of the actual head. Resolve stale bases before QA.
 - Check `git diff --name-only <base>..<head>` mechanically against the slice allowlist and run `git diff --check`. Resolve deviations before QA and tell QA about any accepted change in scope.
+- **Check SHAs:** every check in the `DONE:` handoff names the SHA it ran on. If any SHA differs from `head=` or from the branch head on the remote, reject the handoff: do not start QA, and send it back with the fix-round prompt to rerun those checks on the head. A check with no SHA counts as not run. A QA verdict likewise counts only for the SHA it names.
+- **Fixed gaps:** after a fix round, each fixed blocker or major has a `gaps:` line naming a test that failed before the fix and passes on the head, or saying why no test can. Send back a handoff that lacks one.
 - For parallel slices targeting per-slice branches, integrate verified branches onto `epic/<slug>` and push to the draft epic PR before starting slice QA.
-- Build and smoke-test the slice integrated with current `main`; for a remote builder that pushed without a full build, green required checks on the head cover the build, and QA covers the smoke test.
+- Build and smoke-test the slice integrated with current `main`; for a remote builder that pushed without a full build, green required checks on the head cover the build; the runtime smoke rule below covers a boot or runtime change on the integrated head, and QA covers the rest.
 - When `main` advances through disjoint changes, test the merge result without rewriting the branch.
 - When a known overlapping sibling is due to merge first, wait for it. Reconcile the slice with current `main`, rebuild, and publish the updated head before starting QA. Use `--force-with-lease` if rewriting a branch.
+- **Runtime smoke before QA:** if the diff touches boot or runtime paths (entry points, server or start scripts, config, environment or dependencies read at startup, build config, migrations run at boot), require a passing runtime smoke whose SHA equals the exact head about to enter QA before you spend a QA round: start the app, exercise one main path, stop it. A smoke on any other SHA counts as not run, so repeat it whenever integration onto `epic/<slug>`, a sync merge or a reconciliation changes the head. A remote builder that cannot run one, or whose smoke ran on a per-slice head, leaves it to you; run it in a local worktree at the QA head, start to stop in one turn.
 
 ## Run independent QA
 
@@ -143,10 +170,11 @@ Start a **fresh QA thread for every round** using a new `delegate_task` (never `
 - The exact SHA under test, acceptance criteria, expected proof, required environments or form factors, and a time box (20 minutes is a good starting point).
 - The agreed severity scale (see below). On round 2 or later, pass a numbered **Prior Findings Checklist** from the previous round and require QA to mark every item `VERIFIED FIXED` (with proof) or `STILL OPEN`.
 - The build and test hooks or seeded states needed for deep coverage. Use direct access to those states when a full scripted run would consume the time box.
-- For browser QA: run against a **local dev server on the host at the exact QA'd SHA** (not Vercel preview by default, which adds auth-bypass friction and bot-comment wake noise). Start the dev server on a free ephemeral port, verify HTTP readiness, pass `http://127.0.0.1:<port>` to QA, and **unconditionally kill the dev server PID as your first action on wake**. Instruct QA to report `BLOCKED: dev server unreachable` if the port is down (for example after a server restart) rather than silently skipping browser QA.
-- A PR comment starting `QA PASS:` or `QA FAIL:` with the tested SHA and coverage. For each failure, give a numbered gap with repro steps, actual behavior, and target. Report any required check that could not be verified.
-- For visual criteria, run the automated checks, and when the browser safe-list or final-pass rule below calls for a browser pass, score each reference against its checklist. Pass requires successful checks, every score at least 8/10, and zero major gaps. Include device or performance checks here when the builder could not run them.
-- If evidence commits are authorized, make them after the verdict and write only to the evidence directory agreed for the slice. Put QA evidence in PR comments, not commits, unless evidence commits were explicitly agreed.
+- For browser QA: QA runs against a **local dev server in its own worktree at the exact QA'd SHA** (not Vercel preview by default, which adds auth-bypass friction and bot-comment wake noise). **QA starts, uses and stops its own dev server in one turn**: it starts the server on a free port, confirms HTTP readiness, tests against `http://127.0.0.1:<port>`, and stops it before ending its turn. The parent never starts a dev server for QA. QA reports `BLOCKED: dev server unreachable` if the server will not start or dies, rather than silently skipping browser QA.
+- On rounds 2 and 3, QA probes the neighbours of each fix (the same code path with nearby inputs, its other callers, the states next to the one fixed), not only the repro steps.
+- The verdict, posted as a PR comment in the QA prompt template's text format: `QA PASS:` or `QA FAIL:` with the tested 40-char SHA, what was covered, and numbered gaps, each with severity, repro steps, actual behavior, target and files. Report any required check that could not be verified.
+- For visual criteria, run the automated checks, and when the browser safe-list or final-pass rule below calls for a browser pass, score each reference against its checklist and write the scores into the verdict. Pass requires successful checks, every score at least 8/10, and zero major gaps. Include device or performance checks here when the builder could not run them.
+- The verdict is text. Screenshots are optional and stay on the QA machine: QA never commits or pushes to the PR branch and never uploads anything to gists or outside pages.
 
 ### Severity scale, browser rule, negative probes, and round cap
 
@@ -155,12 +183,14 @@ Default severity scale (confirmed in the run brief before launch):
 - **Minor or nit:** everything else, including adversarial or far-fetched edge cases in best-effort static checks such as lint rules and static tests. Minors never fail a round; they become follow-up issues.
 
 Scope each QA round to the change:
-- **Browser safe-list rule:** skip browser QA on a slice round ONLY if every changed file in the diff since the last passing browser SHA is on the safe list (`docs`, `tests`, `lint and CI config`, `scripts`); otherwise run browser QA on the local dev server.
+- **Browser safe-list rule:** skip browser QA on a slice round ONLY if every changed file in the diff since the last passing browser SHA is on the safe list (`docs`, `tests`, `lint and CI config`, `scripts`); otherwise QA runs browser QA on its own local dev server.
 - **Rounds 2 and 3:** scope to the diff since the last tested SHA — recheck every item on the Prior Findings Checklist plus one main-path smoke check (code-only if no UI/runtime files changed since the last passing browser round).
 - **Mandatory negative probe:** any slice or PR that adds a new rule, lint, or test MUST demonstrate it failing on a deliberately broken input in the QA verdict.
-- **Whole-epic final pass:** before marking an epic PR ready to merge, run one final whole-epic QA pass **always including browser QA** on the local dev server at the final SHA—unless the entire PR qualifies for an explicit `docs-only-qa-exemption` in `AGENTS.md` (green CI with at least one check, no stricter manager-bot rule, no `AGENTS.md`/`CLAUDE.md`/agent config or skills changes, and no unresolved `QA FAIL` on that head SHA).
+- **Whole-epic final pass:** before marking an epic PR ready to merge, run one final whole-epic QA pass **always including browser QA** on QA's own local dev server at the final SHA—unless the entire PR qualifies for an explicit `docs-only-qa-exemption` in `AGENTS.md` (green CI with at least one check, no stricter manager-bot rule, no `AGENTS.md`/`CLAUDE.md`/agent config or skills changes, no unresolved `QA FAIL` on that head SHA, and the PR never had a QA verdict (no `QA PASS` or `QA FAIL` on any head; once a PR has one, every later head needs its own `QA PASS`)).
 
-**Round cap:** at most **3 QA rounds** per slice/PR. After round 3, file every open minor (or non-blocking heuristic finding) as a GitHub issue linked from the PR, and treat QA as passing if no blocker remains. If a real blocker is still open, destroy every Boat VM immediately, post `STATUS [<tag>] blocked: <reason>; needs <decision>`, and escalate — never merge over a blocker.
+**Allowlist widening:** a QA blocker or major whose fix needs a file outside the slice allowlist widens the allowlist on the record; it is never deferred to a follow-up issue. Add the paths to the slice in the brief (section 5), commit and push the brief, check each new entry against every running slice's and every other running epic's allowlist with the brief's directory-aware overlap rule, not plain `comm -12`: two entries overlap when they are equal or one sits under the other's entry ending in `/` (`entriesOverlap` in `scripts/preflight.mjs`, the same `/` rule as the manager's queue selection; for other epics, rerun `scripts/preflight.mjs` with the widened brief and read its `allowlist-overlap` finding). On overlap, wait for that slice or epic, post `STATUS [<tag>] qa: allowlist widened for gap <N>: <paths>`, and pass the new allowlist and brief SHA in the fix-round prompt. Only minors and nits become follow-up issues.
+
+**Round cap:** at most **3 QA rounds** per slice/PR. After round 3, file every open minor or nit (or non-blocking heuristic finding) as a GitHub issue linked from the PR. QA passes only through a `QA PASS` verdict on the head. If a blocker or major is still open, the verdict stays `QA FAIL`: destroy every Boat VM immediately, post `STATUS [<tag>] blocked: <reason>; needs <decision>`, and escalate — never merge over a blocker or major, and never file one as an issue.
 
 If the PR head changes during QA, restart on the new head after verifying it. Leave active QA runs unsteered. When the repo has no PR checks, state that plainly in the verdict and rely on QA's own build and tests. Once the final verdict is in (or a qualifying `docs-only-qa-exemption` applies) and no fix round is pending, destroy every remote environment the slice used and confirm `boat_sandbox_list` is empty.
 
@@ -173,13 +203,13 @@ If the PR head changes during QA, restart on the new head after verifying it. Le
 
 ## Fix and merge
 
-- On QA FAIL, fix round 1 goes back to the same builder session with the fix-round prompt template: the brief header, the slice allowlist and only the numbered blocking/major gaps. For a remote builder, first resume its parked VM (`boat_sandbox_resume`; use the `environmentId` and `projectId` it returns), send the gaps with `t3_thread_send` from the parent that delegated it, then confirm the reply carries a `taskId` and `started` or `queued` delivery. If `taskId` is missing, the send fails, or the builder's last run failed/was interrupted, delegate a fresh builder pinned to the current PR head with the gaps.
+- On QA FAIL, fix round 1 goes back to the same builder session with the fix-round prompt template: the brief header, the slice allowlist (widened on the record if a gap needs it, see **Allowlist widening**) and only the numbered blocking/major gaps; each fixed gap comes back with a test that failed before the fix, or the reason none can. For a remote builder, first resume its parked VM (`boat_sandbox_resume`; use the `environmentId` and `projectId` it returns), send the gaps with `t3_thread_send` from the parent that delegated it, then confirm the reply carries a `taskId` and `started` or `queued` delivery. If `taskId` is missing, the send fails, or the builder's last run failed/was interrupted, delegate a fresh builder pinned to the current PR head with the gaps.
 - From fix round 2 on, or when a gap repeats, delegate a fresh builder (on the resumed VM) pinned to the current PR head with the fix-round prompt template (brief header, allowlist, outstanding gaps, what was tried) so it doesn't anchor on a flawed first approach.
 - Verify the updated handoff and run fresh QA scoped as above. Stop at the round cap. Escalate earlier when a round closes no gaps and shows no measurable improvement.
-- **Ready-to-merge gate:** for a draft epic PR, mark it ready for review (`gh pr ready`), confirm all required CI checks pass on the final non-draft head SHA, confirm either whole-epic browser QA passed on that exact SHA or the entire PR qualifies under an explicit `docs-only-qa-exemption` in `AGENTS.md` `## Merge rules` (green CI with at least one check, no stricter manager-bot rule, no `AGENTS.md`/`CLAUDE.md`/agent config or skills changes, and no unresolved `QA FAIL` on that head SHA; if `AGENTS.md` defines no exemption, `QA PASS` on the exact head SHA stays mandatory), and destroy all Boat VMs.
+- **Ready-to-merge gate:** for a draft epic PR, mark it ready for review (`gh pr ready`), confirm all required CI checks pass on the final non-draft head SHA, confirm either whole-epic browser QA passed on that exact SHA or the entire PR qualifies under an explicit `docs-only-qa-exemption` in `AGENTS.md` `## Merge rules` (green CI with at least one check, no stricter manager-bot rule, no `AGENTS.md`/`CLAUDE.md`/agent config or skills changes, no unresolved `QA FAIL` on that head SHA, and the PR never had a QA verdict (no `QA PASS` or `QA FAIL` on any head; once a PR has one, every later head needs its own `QA PASS`); if `AGENTS.md` defines no exemption, `QA PASS` on the exact head SHA stays mandatory), and destroy all Boat VMs.
 - Before merging, recheck required checks and integration against current `main`. If new overlap changes the integration, reconcile it and run QA again; if `main` moved only through disjoint changes, QA rechecks only the sync diff (see **Single writer** below).
 - Squash-merge when authorized (within the human's verbatim Launch/conversation grant and repo ceilings), pinned to the QA'd SHA (or the verified head SHA under an explicit `docs-only-qa-exemption`): `gh pr merge <n> --squash --match-head-commit <verified-sha>`. Otherwise post `STATUS [<tag>] ready-to-merge: PR #N, head <40-char-sha>, <url>, <summary>` and end the turn.
-- For evidence added after PASS, confirm the tested SHA is an ancestor of the new head and every changed path is inside the agreed evidence directory. Use the verified evidence head for the merge guard. Any other head change requires fresh QA.
+- The merge is pinned to the head named in the `QA PASS` line. Any head change after PASS, whatever it touches, needs a fresh QA round on the new head before merging; there is no exception for files added after the verdict, and the `docs-only-qa-exemption` never applies to a PR that already has a QA verdict.
 
 ## Manager after merge and multi-epic queues
 
@@ -198,7 +228,7 @@ For an audit or hardening epic, the first slice commits a findings doc (for exam
 - Immediately before an approved deploy, recheck the account and plan tier. If either changed, get a new decision.
 - Deploy the approved revision from a clean scratch worktree (or verify the post-merge Vercel commit status on the merge SHA for git-linked deploys). Verify the live response, intended access, and relevant headers.
 - End each epic with a concise findings/retro summary and friction log—recording surprises (what happened, cause if known, workaround) in the repo's workflow notes—so recurring lessons can be proposed as kit PRs.
-- Clean up merged branches, QA worktrees, and any dev servers you created where repo rules allow. Preserve unmerged evidence and worktrees owned by other threads.
+- Clean up merged branches and QA worktrees where repo rules allow, and confirm QA left no dev server running. Preserve unmerged work and worktrees owned by other threads.
 
 ## Provider quirks and repo-canonical updates
 

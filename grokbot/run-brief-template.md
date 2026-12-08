@@ -20,7 +20,7 @@ Each target repository defines its standing merge ceiling in its own `AGENTS.md`
 3. If `## Merge rules` is missing or unparseable, default to `owner-only` and state that on the launch card.
 4. If `AGENTS.md` and the manager bot's instructions disagree, apply the **stricter** rule and state the discrepancy on the launch card.
 5. Never pre-fill anything looser from a previous run.
-6. If `docs-only-qa-exemption` is omitted, set to `none`, unparseable, or disallowed by a stricter manager-bot rule, `QA PASS` on the exact current head SHA stays mandatory for all PRs. Even when enabled, `AGENTS.md`, `CLAUDE.md`, and agent config/skills dirs always require `QA PASS`, a PR with zero CI checks still wakes `"NO CI, owner decides"`, and any unresolved `QA FAIL` on the current head SHA always blocks ready-to-merge and merging.
+6. If `docs-only-qa-exemption` is omitted, set to `none`, unparseable, or disallowed by a stricter manager-bot rule, `QA PASS` on the exact current head SHA stays mandatory for all PRs. Even when enabled, `AGENTS.md`, `CLAUDE.md`, and agent config/skills dirs always require `QA PASS`, a PR with zero CI checks still wakes `"NO CI, owner decides"`, and any unresolved `QA FAIL` on the current head SHA always blocks ready-to-merge and merging. The exemption applies only to a PR that never had a QA verdict: once a PR has a `QA PASS` or `QA FAIL` on any head, every later head needs its own `QA PASS`.
 
 ---
 
@@ -89,9 +89,9 @@ On block, post the printed `STATUS [<epic-id>] blocked: preflight ...` line and 
 
 - **Scope:** `<whole-roadmap-in-order | next-epic-only | chosen-epics>`
 - **PR shape:** `<one-pr-per-epic (draft PR at slice 1; risky slices own PR) | one-pr-per-slice>`
-- **QA bar:** `<default severity scale (blocker/major fail; minor/nit -> follow-up issues), max <N> rounds, negative probe required for new rules/tests>`
+- **QA bar:** `<default severity scale (blocker/major fail; minor/nit -> follow-up issues), max <N> rounds, negative probe required for new rules/tests>`. A blocker or major needing a file outside the allowlist widens the allowlist on the record (section 5), never a follow-up issue, after a directory-aware overlap check against running work (section 3's rule, not plain `comm -12`); at the round cap an open blocker or major keeps `QA FAIL` and escalates; each fixed gap adds a test that failed before the fix or says why it cannot. The verdict is text (`QA PASS`/`QA FAIL`, 40-char SHA, coverage, numbered gaps with repro steps); screenshots stay on the QA machine and nothing is uploaded to gists or outside pages. The merge is pinned to the QA'd head; any head change after PASS needs fresh QA.
 - **QA thread mode:** Fresh `delegate_task` per round with numbered Prior Findings Checklist on rounds 2+
-- **Browser QA:** `<safe-list (docs, tests, lint/CI config, scripts) + mandatory final whole-epic browser pass | every-round | final-pass-only>` against a **local dev server** started at the exact QA'd SHA (unconditional PID kill on wake)
+- **Browser QA:** `<safe-list (docs, tests, lint/CI config, scripts) + mandatory final whole-epic browser pass | every-round | final-pass-only>` against a **local dev server that QA starts, uses and stops in its own turn** at the exact QA'd SHA (the parent never starts it)
 - **Boat VM limits (from preset / override):** size=`<vmSize>`, maxConcurrentVms=`<N>`, overnightVmCeiling=`<N>`, ttlCeilingMinutes=`<N>`, aiProxy=`<enabled-if-plan-includes-it | not-applicable>` (the kit assumes Boat's $20 plan: 100 concurrent, 12 starts/min, 60/h, 200/day)
 - **VM lifecycle:** park a builder's VM once the builder has settled and its push is verified, resume it for a fix round, destroy it at the final verdict. A parked VM does not count toward maxConcurrentVms.
 - **Models (role: provider/model):** planReview=`<provider/model>`, builder=`<provider/model>`, qa=`<provider/model>`. The parent updates this line, commits and pushes the brief whenever a role's model changes, before the next delegate.
