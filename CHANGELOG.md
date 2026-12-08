@@ -2,6 +2,14 @@
 
 All notable changes to `t3-boat-kit` are recorded here using dated release tags (for example `v2026.12.1`).
 
+## 2026.12.3 (2026-12-08)
+
+Restored generic preflight, planning, and visual-QA criteria and tightened relay routine guards:
+
+- **Skills (`cloud-epic-workflow`, `local-epic-workflow`):** Restored active git-host account and deploy target/plan-tier preflight check (`cloud-epic-workflow`), measurable reference/invariant acceptance criteria guidance (both skills), and full visual-QA checklist scoring (≥ 8/10, zero major gaps, plus device/performance checks when the builder could not run them) integrated with the browser safe-list and final-pass rules.
+- **Relay routine (`grokbot/relay-routine.md`):** Added three merge-rule-neutral guards: (a) never send `READY TO MERGE` unless `QA PASS` is recorded on the exact current head SHA, (b) wake with `"NO CI, owner decides"` when a PR has zero CI checks instead of treating it as green, and (c) keep watching follow-up and docs PRs opened by an epic after the main epic PR merges.
+- **Release pin:** Stamped `versions.json` to `2026.12.3` (keeping `t3boat` `v0.1.0-nate.1` / `483b470c` and `t3-relay` `v0.1.0` / `05697bb4`).
+
 ## 2026.12.2 (2026-12-08)
 
 Overnight multi-epic workflow defaults, launch presets, and Dec 8 retro backport:

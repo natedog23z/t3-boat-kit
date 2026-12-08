@@ -16,10 +16,12 @@ Use the cloud workflow to offload builds from a busy machine or to run parallel 
 
 ## Preflight and plan
 
-- **Split preflight:** before launch, the manager bot verifies live T3 threads/links, open PRs, `origin/<default>` SHA, and roadmap readability, and settles all owner decisions in the run brief. At epic start, the parent verifies `gh auth status` (one active account), checks model availability via `orchestrator_capabilities` (never `t3_environment_read`), checks local `boat_doctor` / `boat_sandbox_list`, and reads repo docs and runbooks from `origin/<default>` rather than a possibly stale local checkout.
+- **Split preflight:** before launch, the manager bot verifies live T3 threads/links, open PRs, `origin/<default>` SHA, and roadmap readability, and settles all owner decisions in the run brief. At epic start, the parent checks model availability via `orchestrator_capabilities` (never `t3_environment_read`), checks local `boat_doctor` / `boat_sandbox_list`, and reads repo docs and runbooks from `origin/<default>` rather than a possibly stale local checkout.
+- Check the active git-host account. For a planned deploy, verify the target account and plan tier and record them with the deploy decision.
 - Smoke-test a cloud provider's checkout and branch push when its repo access, environment, or launch path is unproven. Resolve human-only setup, such as repo grants or workspace trust, before launching slices.
 - Confirm that PRs run a meaningful build or test check. If one is missing, include it in authorized setup work.
-- Follow repo rules for setup changes. Assign each independently shippable slice testable acceptance criteria, the expected proof, and a file allowlist (including lockfiles and shared docs). Put distinct files or separate insertion points for shared code on the approved base before launching parallel builders.
+- Follow repo rules for setup changes. Assign each independently shippable slice the expected proof and a file allowlist (including lockfiles and shared docs). Put distinct files or separate insertion points for shared code on the approved base before launching parallel builders.
+- Write testable acceptance criteria. Measure targets against references where applicable and identify invariants worth automating.
 - **Prefer simple, deterministic checks:** allowlists over denylists, conservative rules over clever analyzers. Clever heuristics invite endless QA edge cases.
 - **Disjoint parallel allowlists (checked mechanically):** keep parallel slices' file allowlists strictly disjoint, including lockfiles and shared docs. Check pairwise overlap mechanically (for example `comm -12` on sorted allowlists) before launching parallel builders.
 - **Plan review gate:** run one independent plan review against a concise checklist (testable acceptance criteria, disjoint parallel allowlists, migration/data risk, real proof). Fix flagged items; ask the reviewer for a re-look only if it raised a blocker.
@@ -88,7 +90,7 @@ Start a **fresh QA thread for every round** using a new `delegate_task` (never `
 - The build and test hooks or seeded states needed for deep coverage.
 - For browser QA: run against a **local dev server on the host at the exact QA'd SHA** (not Vercel preview by default, which adds auth-bypass friction and bot-comment wake noise). Start the dev server on a free ephemeral port, verify HTTP readiness, pass `http://127.0.0.1:<port>` to QA, and **unconditionally kill the dev server PID as your first action on wake**. Instruct QA to report `BLOCKED: dev server unreachable` if the port is down (for example after a server restart) rather than silently skipping browser QA.
 - A PR comment starting `QA PASS:` or `QA FAIL:` with the tested SHA and coverage. For each failure, give a numbered gap with repro steps, actual behavior, and target. Report any required check that could not be verified.
-- For visual criteria, run automated checks and score each reference against its checklist (pass requires successful checks, every score ≥ 8/10, zero major gaps).
+- For visual criteria, run the automated checks, and when the browser safe-list or final-pass rule below calls for a browser pass, score each reference against its checklist. Pass requires successful checks, every score at least 8/10, and zero major gaps. Include device or performance checks here when the builder could not run them.
 - Put QA evidence in PR comments, not commits, unless evidence commits were explicitly agreed.
 
 ### Severity scale, browser rule, negative probes, and round cap
