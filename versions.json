@@ -1,5 +1,5 @@
 {
-  "release": "unreleased",
+  "release": "2026.12.1",
   "minVersions": {
     "node": "23.6.0",
     "t3": "0.1.14",
@@ -8,12 +8,12 @@
   "repos": {
     "t3boat": {
       "repo": "natedog23z/t3boat",
-      "tag": "unreleased",
+      "tag": "v0.1.0-nate.1",
       "sha": "483b470c39c8ef0ed517eabdbe9d65b481f4f35c"
     },
     "t3Relay": {
       "repo": "natedog23z/t3-relay",
-      "tag": "unreleased",
+      "tag": "v0.1.0",
       "sha": "05697bb42e9042b12043b51f88519431c4130a5d"
     }
   }

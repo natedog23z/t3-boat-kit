@@ -9,13 +9,13 @@ Single source of truth for the **Grok Bot → T3 Code → Boat** coding workflow
 3. Once CI is green, a **fresh QA thread** on your Mac tests the exact PR commit.
 4. `t3-relay` forwards important T3 milestones to your Grok Bot's webhook routine, which filters out routine noise and only pings you when something needs your attention.
 
-## Install (for a non-developer)
+## Install (for a first-time subscriber)
 
-Open Codex (with browser/computer-use enabled) or Claude Code on the Mac where T3 Code runs and paste:
+Read [START-HERE.md](./START-HERE.md) first (2 minutes — prerequisites, time estimate, which steps need your hands, and the exact 3-step order), then open Codex (with browser/computer-use enabled) or Claude Code on the Mac where T3 Code runs and paste:
 
 > Read `https://github.com/natedog23z/t3-boat-kit/blob/<RELEASE_TAG>/SETUP.md` and set this workflow up on my Mac. Stop and tell me in one clear line whenever a step needs me, and follow every LOOK-AWAY secret rule.
 
-Replace `<RELEASE_TAG>` with the latest dated release tag in [CHANGELOG.md](./CHANGELOG.md).
+Replace `<RELEASE_TAG>` with the latest dated release tag in [CHANGELOG.md](./CHANGELOG.md) (for example `v2026.12.1`).
 
 ## Update
 
@@ -41,6 +41,7 @@ This repository is canonical for **both** `skills/` and `grokbot/`. Do not edit 
 
 ## Layout
 
+- [START-HERE.md](./START-HERE.md) — First-time subscriber overview (prerequisites, 3-step order, human-only steps, pilot feedback checklist)
 - [SETUP.md](./SETUP.md) — Agent-first setup runbook with `LOOK-AWAY` secret rules
 - [UPDATE.md](./UPDATE.md) — Safe update runbook with active-work gate, diff review, and expiry checks
 - [GROKBOT_SYNC.md](./GROKBOT_SYNC.md) — SHA-pinned Grok Bot sync for skills and routines across every bot
