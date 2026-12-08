@@ -64,7 +64,7 @@ Start a **fresh QA thread for every round** using a new `delegate_task` (never `
 - **Negative probe:** any PR adding a new rule, lint, or test must prove it fails on a deliberately broken input in the QA verdict.
 - The build and test hooks, local services, or seeded states needed for deep coverage.
 - A PR comment starting `QA PASS:` or `QA FAIL:` with the tested SHA and coverage. For each failure, give a numbered gap with repro steps, actual behavior, and target. Report any required check that could not be verified.
-- For visual criteria (when a round runs browser QA per the safe-list or final-pass rule above), run the automated checks and score each reference against its checklist. Pass requires successful checks, every score at least 8/10, and zero major gaps. Include device or performance checks here when the builder could not run them.
+- For visual criteria, run the automated checks, and when the browser safe-list or final-pass rule above calls for a browser pass, score each reference against its checklist. Pass requires successful checks, every score at least 8/10, and zero major gaps. Include device or performance checks here when the builder could not run them.
 
 If the PR head changes during QA, restart on the new head after verifying it. Leave active QA runs unsteered.
 Stop QA's dev servers when the verdict is in; leave shared services running.

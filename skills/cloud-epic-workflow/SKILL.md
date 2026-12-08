@@ -90,7 +90,7 @@ Start a **fresh QA thread for every round** using a new `delegate_task` (never `
 - The build and test hooks or seeded states needed for deep coverage.
 - For browser QA: run against a **local dev server on the host at the exact QA'd SHA** (not Vercel preview by default, which adds auth-bypass friction and bot-comment wake noise). Start the dev server on a free ephemeral port, verify HTTP readiness, pass `http://127.0.0.1:<port>` to QA, and **unconditionally kill the dev server PID as your first action on wake**. Instruct QA to report `BLOCKED: dev server unreachable` if the port is down (for example after a server restart) rather than silently skipping browser QA.
 - A PR comment starting `QA PASS:` or `QA FAIL:` with the tested SHA and coverage. For each failure, give a numbered gap with repro steps, actual behavior, and target. Report any required check that could not be verified.
-- For visual criteria (when a round runs browser QA per the safe-list or final-pass rule below), run the automated checks and score each reference against its checklist. Pass requires successful checks, every score at least 8/10, and zero major gaps. Include device or performance checks here when the builder could not run them.
+- For visual criteria, run the automated checks, and when the browser safe-list or final-pass rule below calls for a browser pass, score each reference against its checklist. Pass requires successful checks, every score at least 8/10, and zero major gaps. Include device or performance checks here when the builder could not run them.
 - Put QA evidence in PR comments, not commits, unless evidence commits were explicitly agreed.
 
 ### Severity scale, browser rule, negative probes, and round cap
