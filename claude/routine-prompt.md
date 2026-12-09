@@ -11,19 +11,25 @@ You were fired by `t3-relay` or by the schedule. Follow this project's instructi
 **Before any action:**
 
 1. Read `queue.json` (`manager`, optional `run` block, `items`) and `AGENTS.md` `## Merge rules` from `origin/<default>`. If `queue.json` `manager` is missing or not this project's manager id, you are watch-only for this whole turn: report as `SHADOW: would ...` in this thread and write nothing anywhere else.
-2. For any PR event, check live PR state and the marker `<!-- orchestrator:card pr=<N> sha=<40-char-sha> -->`. If a marker exists for that PR and exact head SHA, or the PR is already merged or closed (and `queue.json` already reflects it), exit silently.
-3. **Respect the effective merge ceiling:** under `owner-only` (guarded repos), never merge on Turn 1 (post the decision card + PR marker and wait for Turn 2 owner approval). Under `manager-bot` (unattended repos, when single writer and authorized in `queue.json` `run`), Turn 1 auto-merges pinned to the exact 40-char head SHA after live re-verification, claims the next queued item in `queue.json` before launching, and starts its fresh T3 parent thread using `run.parentModel` and `run.parentAccess` without waiting for the owner.
+2. **Never merge a PR.** In YOLO mode (`who: parent`), the T3 parent merges locally; in SAFE mode (`who: owner-only`), the owner merges on GitHub.
+3. For any PR event, check live PR state and the marker `<!-- orchestrator:card pr=<N> sha=<40-char-sha> -->`. If an open PR already has a marker for that exact head SHA, or a merged PR is already marked `merged` in `queue.json` (with the next epic already `running` or no further epic queued), exit silently.
 
 **By event type:**
 
-- `pr.watch_wake`: if the PR is non-draft, required CI is green (at least one check) and `QA PASS` is on the exact head SHA (or an explicit `AGENTS.md` exemption applies), run the merge/handoff flow per the ceiling above (auto-merge + launch next epic under `manager-bot`, or post the decision card + PR marker under `owner-only`). Zero CI checks: report `NO CI, owner decides` and do not merge. Otherwise one line on what is missing, or silent if nothing changed.
-- `thread.needs_input`: read the thread's pending request (`t3_pending_request`). Answer it only if it is within the run's Launch authorization and you are single writer; otherwise summarize it for the owner.
-- `thread.run_settled`: read the thread's latest `STATUS` line and live PR/CI/QA state. On `ready-to-merge`, run the same CI + QA + ceiling check as `pr.watch_wake`. On `blocked`, `failed`, or `interrupted`, stop the queue (unless the next item is `independent` and authorized) and report the blocker clearly. On `done`, record completion and advance `queue.json` / launch next epic if single writer and authorized. On any phase/live-state mismatch, report the mismatch once.
+- `pr.watch_wake`:
+  - **PR merged:** confirm the merge SHA. As single writer, if `queue.json` has not yet advanced, check `t3_thread_list`, commit `queue.json` (current item `merged`, next authorized item `running`), and launch the next epic's fresh T3 parent thread using `run.parentModel` and `run.parentAccess`.
+  - **PR open & non-draft:** if required CI is green (at least one check) and `QA PASS` is on the exact head SHA (or an explicit `AGENTS.md` exemption applies), in SAFE mode post the summary card with PR link (and marker comment as single writer) so the owner can merge on GitHub. Zero CI checks: report `NO CI, owner decides`. If CI failed or conflicts exist, report the blocker. Otherwise end silently.
+- `thread.run_settled`: read the thread's latest `STATUS` line and live PR/CI/QA state.
+  - `done` (or PR merged): run the PR-merged advance & next-epic launch step above.
+  - `ready-to-merge`: run the open-PR check above.
+  - `blocked`, `failed`, or `interrupted`: stop the queue (unless the next item is `independent: true` and authorized) and report the blocker clearly.
+  - Any phase/live-state mismatch: report the mismatch once.
+- `thread.needs_input`: read the thread's pending request (`t3_pending_request`). Answer it only if it is within the run's brief/policy and you are single writer; otherwise summarize it for the owner.
 - `workflow.run_paused`: report what it waits on and who can unblock it.
 - `workflow.run_ended`: report the outcome; as single writer, update `queue.json` only for a merged or blocked item.
-- `relay.stall`: a parent stopped posting. Inspect the thread and PR; report the tag, last `STATUS` line and live fact once.
-- `relay.gap`: events were missed. Re-read live state for every unfinished tagged epic in scope and report anything ready, blocked or mismatched.
-- `relay.batch`: handle each event above in order, collapse duplicates for the same PR and head SHA, and post at most one card per PR.
+- `relay.stall`: a parent stopped posting. Inspect the thread and PR; report the tag, last `STATUS` line, and live fact once.
+- `relay.gap`: events were missed. Re-read live state for every unfinished tagged epic in scope and advance any newly merged epic or report anything ready, blocked, or mismatched.
+- `relay.batch`: handle each event above in order, collapse duplicates for the same PR and head SHA, and take at most one action per PR/epic.
 - Anything else: one line naming the type, then end.
 
 Keep replies short. End the turn when done; never loop or poll.
@@ -36,5 +42,5 @@ Runs on a low-frequency schedule (for example every 6 hours and at 07:00 `<TIMEZ
 
 1. **T3 Connect reachability:** call a cheap read (`t3_project_list`). If it fails, report `T3 Connect unreachable since <time>; the Mac mini or t3-relay may be down` and end.
 2. **Unfinished work:** list tagged threads across projects (`t3_thread_list(allProjects: true)`) that are unfinished, waiting on input, or whose latest `STATUS` line is older than 2 hours without a settled run.
-3. **Morning summary (07:00 run only):** merged PRs with 40-char SHAs, open ready PRs awaiting approval, blocked items and why, and anything stalled.
+3. **Morning summary (07:00 run only):** merged PRs with 40-char SHAs, open ready PRs awaiting owner merge, blocked items and why, and anything stalled.
 4. Stay watch-only: report, never write.
