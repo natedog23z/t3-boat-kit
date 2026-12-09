@@ -6,7 +6,7 @@
 //
 //   node scripts/preflight.mjs \
 //     --brief brief.md            run brief; reads section 0, the Models and fallbackModel lines and the Preflight inputs block
-//     --queue queue.json          the target repo's queue.json
+//     --queue queue.json          the target repo's queue.json (optional `manager`: the single writer, a non-empty string)
 //     --agents AGENTS.md          the target repo's AGENTS.md, or the literal `none` when the repo has none
 //     --models models.txt         available models, one `provider/model` per line (or a JSON array of strings)
 //     --protection <file>         branch protection / ruleset JSON for the default branch, or the literal `unavailable`;
@@ -290,6 +290,10 @@ function runPreflight(opts) {
   const brief = parseBrief(readText(opts.brief, "--brief"));
   const queue = readJson(opts.queue, "--queue");
   if (!queue || !Array.isArray(queue.items)) throw new InputError(`--queue ${opts.queue} has no items array`);
+  // Optional single-writer field: absent means the repo's usual manager; present must name one.
+  if ("manager" in queue && (typeof queue.manager !== "string" || queue.manager.trim() === "")) {
+    add("fix", "queue-manager-invalid", `queue.json manager is ${JSON.stringify(queue.manager)}; it must be a non-empty string naming the single writer (for example "grok" or "claude"), or be left out`);
+  }
   const tree = makeTree(readText(opts.tree, "--tree"));
   const agentsText = opts.agents === "none" ? null : readText(opts.agents, "--agents");
   const modelsText = readText(opts.models, "--models").trim();

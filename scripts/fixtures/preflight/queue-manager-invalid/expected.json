@@ -1,0 +1,11 @@
+{
+  "row": "queue.json manager is present but blank",
+  "result": "fix",
+  "exitCode": 3,
+  "codes": [
+    "queue-manager-invalid"
+  ],
+  "messageIncludes": [
+    "queue.json manager is \"  \""
+  ]
+}

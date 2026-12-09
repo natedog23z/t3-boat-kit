@@ -1,0 +1,7 @@
+{
+  "row": "queue.json names a single writer (\"manager\": \"claude\")",
+  "result": "ok",
+  "exitCode": 0,
+  "codes": [],
+  "messageIncludes": []
+}

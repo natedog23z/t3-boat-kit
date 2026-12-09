@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "repo": "example-owner/example-repo",
+  "manager": "  ",
+  "items": [
+    {
+      "id": "epic-search-core",
+      "title": "Search core",
+      "depends_on": [],
+      "migration": false,
+      "allowlist": [
+        "src/search/index.ts"
+      ],
+      "needs_human": false,
+      "status": "merged",
+      "pr": 3,
+      "merged_sha": "1111111111111111111111111111111111111111"
+    },
+    {
+      "id": "epic-search-filters",
+      "title": "Search filters",
+      "depends_on": [
+        "epic-search-core"
+      ],
+      "migration": false,
+      "allowlist": [
+        "src/search/",
+        "docs/search.md",
+        "test/search/filters.test.ts"
+      ],
+      "needs_human": false,
+      "status": "running",
+      "pr": null,
+      "merged_sha": null
+    },
+    {
+      "id": "epic-billing-export",
+      "title": "Billing export",
+      "depends_on": [],
+      "migration": true,
+      "allowlist": [
+        "db/migrations/",
+        "src/billing/"
+      ],
+      "needs_human": false,
+      "status": "running",
+      "pr": null,
+      "merged_sha": null
+    },
+    {
+      "id": "epic-searchbar-ui",
+      "title": "Search bar UI",
+      "depends_on": [],
+      "migration": false,
+      "allowlist": [
+        "src/searchbar/",
+        "docs/search-ui.md"
+      ],
+      "needs_human": false,
+      "status": "blocked",
+      "pr": 7,
+      "merged_sha": null
+    },
+    {
+      "id": "epic-search-ranking",
+      "title": "Search ranking",
+      "depends_on": [
+        "epic-search-filters"
+      ],
+      "migration": false,
+      "allowlist": [
+        "src/search/"
+      ],
+      "needs_human": false,
+      "status": "queued",
+      "pr": null,
+      "merged_sha": null
+    }
+  ]
+}

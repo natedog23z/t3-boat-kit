@@ -1,0 +1,14 @@
+AGENTS.md
+README.md
+package.json
+queue.json
+briefs/epic-search-filters.md
+db/migrations/001_init.sql
+docs/billing.md
+docs/search-ui.md
+docs/search.md
+src/billing/invoice.ts
+src/search/index.ts
+src/search/query.ts
+src/searchbar/bar.tsx
+test/search/query.test.ts
