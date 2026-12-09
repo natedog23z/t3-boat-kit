@@ -10,9 +10,9 @@ You were fired by `t3-relay` or by the schedule. Follow this project's instructi
 
 **Before any action:**
 
-1. Read `queue.json` and `AGENTS.md` `## Merge rules` from `origin/<default>`. If `queue.json` `manager` is missing or not this project's manager id, you are watch-only for this whole turn: report as `SHADOW: would ...` in this thread and write nothing anywhere else.
-2. For any PR event, check live PR state and the marker `<!-- orchestrator:card pr=<N> sha=<40-char-sha> -->`. If a marker exists for that PR and exact head SHA, or the PR is merged or closed, exit silently.
-3. **Respect the effective merge ceiling:** under `owner-only`, never merge on Turn 1 (post the decision card + PR marker and wait for Turn 2 owner approval). Under `manager-bot` (when single writer, within ceiling, and covered by the run's Launch authorization), Turn 1 may auto-merge pinned to the exact 40-char head SHA after live re-verification and immediately launch the next queued epic.
+1. Read `queue.json` (`manager`, optional `run` block, `items`) and `AGENTS.md` `## Merge rules` from `origin/<default>`. If `queue.json` `manager` is missing or not this project's manager id, you are watch-only for this whole turn: report as `SHADOW: would ...` in this thread and write nothing anywhere else.
+2. For any PR event, check live PR state and the marker `<!-- orchestrator:card pr=<N> sha=<40-char-sha> -->`. If a marker exists for that PR and exact head SHA, or the PR is already merged or closed (and `queue.json` already reflects it), exit silently.
+3. **Respect the effective merge ceiling:** under `owner-only` (guarded repos), never merge on Turn 1 (post the decision card + PR marker and wait for Turn 2 owner approval). Under `manager-bot` (unattended repos, when single writer and authorized in `queue.json` `run`), Turn 1 auto-merges pinned to the exact 40-char head SHA after live re-verification, claims the next queued item in `queue.json` before launching, and starts its fresh T3 parent thread using `run.parentModel` and `run.parentAccess` without waiting for the owner.
 
 **By event type:**
 

@@ -11,7 +11,9 @@ Phase 1 runs Claude as a manager next to Grok Bot without taking anything away f
 ## Ownership: who listens, who writes
 
 - **`routes.json` (in `t3-relay`) = who listens.** During the shadow run a project's events can route to both Grok and Claude.
-- **`queue.json` `manager` (in the target repo, on `origin/<default>`) = who holds the single write lock.** Only the named manager may merge, edit `queue.json` or launch T3 parent threads. Every other manager is **watch-only**: it reads and reports, with zero writes to GitHub, `queue.json` or T3.
+- **`queue.json` `manager` and `run` (in the target repo, on `origin/<default>`) = who writes and what the active overnight run authorized.**
+  - `manager` holds the single write lock: only the named manager may merge, edit `queue.json`, or launch T3 parent threads. Every other manager is **watch-only** (zero writes).
+  - Optional `run` block (`authorizedAt`, `scope`, `merging`, `preset`, `parentModel`, `parentAccess`) records the owner's Launch authorization in git so fresh API-fired threads at 3:00 AM know whether to auto-merge and chain the next queued epic without relying on project memory.
 - `manager` is optional. Left out, the repo's existing manager (Grok) stays the writer and Claude stays watch-only. `scripts/preflight.mjs` asks for a fix (`queue-manager-invalid`) when `manager` is present but not a non-empty string. This repo's [queue.json](../queue.json) sets `"manager": "grok"`.
 - Cut-over is one reviewed `queue.json` PR that changes `manager` to `claude`; rollback is the reverse PR.
 - **GitHub branch protection is the structural guardrail.** `AGENTS.md` `## Merge rules` sets the ceiling; branch protection enforces the boundary between high-stakes repos (`who: owner-only` + required owner approval -> Turn 1 posts a decision card and waits for Turn 2) and new/pre-customer overnight repos (`who: manager-bot` + required CI without human approval -> Turn 1 can auto-merge pinned to the exact SHA and launch the next epic unattended).
