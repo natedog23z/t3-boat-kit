@@ -29,7 +29,7 @@ If an open PR already has that marker for the exact head SHA, or a merged PR is 
 
 Strictness order: `owner-only` > `manager-bot` > `parent`; a missing or unparseable section means `owner-only`. GitHub branch protection backs these rules; never try to bypass it.
 
-- **YOLO mode (`who: parent` and `run.mode !== "safe"`, CI-only branch protection):** `run-epic` plans, reviews, builds on Boat, runs Codex QA (max 3 rounds), squash-merges pinned to the exact 40-char head SHA when CI is green, and emits `workflow.run_ended` (`outcome: "merged"`).
+- **YOLO mode (`who: parent` and `run.mode !== "safe"`, CI-only branch protection):** `run-epic` plans, reviews, builds on Boat, runs Codex QA (max 3 rounds), squash-merges pinned to the exact 40-char head SHA when CI is green, and emits `workflow.run_ended` (`outcome: "merged"`). If Round 3 finishes with **0 blockers** and only remaining `major`s, `run-epic` automatically files those as GitHub follow-up issues (`followUpIssues`) and merges once CI is green (`outcome: "merged"`, `qaPassed: false`) — this is **expected YOLO behavior, not a bug or blocker**.
 - **SAFE mode (`owner-only`, `manager-bot`, missing, or `run.mode === "safe"`, branch protection requiring owner approval):** `run-epic` stops after CI passes, posts `ready-to-merge` on the PR, and emits `workflow.run_ended` (`outcome: "ready-for-owner"` or `"needs-owner-review"`). The owner merges on GitHub.
 
 ## Launching epics via `run-epic`
@@ -51,7 +51,7 @@ Models (Neon Medium planner → Opus 5.5 plan review & Boat builder → Codex QA
 ## Event handoff & queue chaining
 
 1. **On `workflow.run_ended` for `run-epic`:** inspect the run via **Workflow runs** (`list` / `show`):
-   - `outcome === "merged"` (YOLO): confirm the merge SHA, save `queue.json` via `save-queue` (marking the item `merged` with `mergeSha` and, if `run.scope` covers the next queued item, marking that next item `running`), then start `run-epic` for that next item with its `idempotencyKey`. If the queue is drained, clear `run` via `save-queue` and post a concise summary.
+   - `outcome === "merged"` (YOLO): confirm the merge SHA. Even if `qaPassed === false` after 3 QA rounds (0 blockers, remaining `major`s filed in `followUpIssues`), treat it as a normal YOLO merge — do NOT pause the queue. Save `queue.json` via `save-queue` (marking the item `merged` with `mergeSha` and, if `run.scope` covers the next queued item, marking that next item `running`), then start `run-epic` for that next item with its `idempotencyKey`. In your reply, list any filed `followUpIssues` plus the next epic's `slug`, `runId`, and a 2–3 line summary of the `goal` passed. If the queue is drained, clear `run` via `save-queue` and post a concise summary.
    - `outcome === "ready-for-owner"` or `"needs-owner-review"` (SAFE): post a concise summary card with the clickable PR link, head SHA, CI, QA status, and any follow-up issues (plus the PR marker comment as single writer) so the owner can merge on GitHub.
    - Stopped / failed (for example unresolved QA blocker or red CI): mark the item `blocked` via `save-queue`, stop the queue (unless the next item is `independent: true` and authorized), and report the exact blocker clearly.
 2. **On `pr.watch_wake` (SAFE owner merge on GitHub):** confirm the PR is merged and record `merged_sha`. If `queue.json` on `t3-state` still shows that item `running`, save `queue.json` via `save-queue` (marking it `merged` and claiming the next authorized item `running`), then start `run-epic` for the next item.

@@ -19,7 +19,7 @@ You were fired by `t3-relay` or by the schedule. Follow this project's instructi
 
 - `workflow.run_ended`: inspect recent runs via **Workflow runs** (`list` / `show`).
   - `save-queue` run ended: exit silently unless it failed.
-  - `run-epic` with `outcome === "merged"`: confirm the merge SHA, save `queue.json` on `t3-state` via `save-queue` (current `merged`, next authorized `running`), and start `run-epic` for the next epic with `idempotencyKey: "<repo>:<bare-slug>"`.
+  - `run-epic` with `outcome === "merged"`: confirm the merge SHA. In YOLO mode, `outcome === "merged"` with `qaPassed === false` after 3 QA rounds (0 blockers, remaining `major`s filed in `followUpIssues`) is expected behavior — never pause the queue for it. Save `queue.json` on `t3-state` via `save-queue` (current `merged`, next authorized `running`), and start `run-epic` for the next epic with `idempotencyKey: "<repo>:<bare-slug>"`. In your reply, list any `followUpIssues` filed and include the next epic's `slug`, `runId`, and a 2–3 line summary of the `goal` you passed.
   - `run-epic` with `outcome === "ready-for-owner"` or `"needs-owner-review"`: post the summary card with clickable PR link, head SHA, CI/QA status, and follow-up issues (plus PR marker comment as single writer) so the owner can merge on GitHub.
   - `run-epic` stopped or failed: mark the item `blocked` on `t3-state` via `save-queue`, pause the queue (unless the next item is `independent: true` and authorized), and report the exact reason.
 - `workflow.run_paused`: inspect the paused step via **Workflow runs** and report what it waits on and who can unblock it.
