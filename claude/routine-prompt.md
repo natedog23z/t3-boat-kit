@@ -10,26 +10,27 @@ You were fired by `t3-relay` or by the schedule. Follow this project's instructi
 
 **Before any action:**
 
-1. Read `queue.json` (`manager`, optional `run` block, `items`) and `AGENTS.md` `## Merge rules` from `origin/<default>`. If `queue.json` `manager` is missing or not this project's manager id, you are watch-only for this whole turn: report as `SHADOW: would ...` in this thread and write nothing anywhere else.
-2. **Never merge a PR.** In YOLO mode (`who: parent`), the T3 parent merges locally; in SAFE mode (`who: owner-only`), the owner merges on GitHub.
-3. For any PR event, check live PR state and the marker `<!-- orchestrator:card pr=<N> sha=<40-char-sha> -->`. If an open PR already has a marker for that exact head SHA, or a merged PR is already marked `merged` in `queue.json` (with the next epic already `running` or no further epic queued), exit silently.
+1. Read `AGENTS.md` `## Merge rules` from `origin/<default>`, and read `queue.json` from branch **`t3-state`** (fall back to `origin/<default>` only if `t3-state` does not exist yet).
+2. If `queue.json` `manager` is missing or not this project's manager id, you are watch-only for this whole turn: report as `SHADOW: would ...` in this thread and write nothing anywhere else.
+3. **Never merge a PR** and **never open a PR to `main` for `queue.json`**. Write `queue.json` only through T3 **Workflow runs** (`workflow: "save-queue"` on `t3-state`), and launch epics only through T3 **Workflow runs** (`workflow: "run-epic"`).
+4. Check live state first. If an open SAFE PR already has `<!-- orchestrator:card pr=<N> sha=<40-char-sha> -->` for the exact head SHA, or a merged PR is already marked `merged` in `queue.json` on `t3-state` (with the next epic already `running` or no further epic queued), exit silently.
 
 **By event type:**
 
+- `workflow.run_ended`: inspect recent runs via **Workflow runs** (`list` / `show`).
+  - `save-queue` run ended: exit silently unless it failed.
+  - `run-epic` with `outcome === "merged"`: confirm the merge SHA, save `queue.json` on `t3-state` via `save-queue` (current `merged`, next authorized `running`), and start `run-epic` for the next epic with `idempotencyKey: "<repo>:<bare-slug>"`.
+  - `run-epic` with `outcome === "ready-for-owner"` or `"needs-owner-review"`: post the summary card with clickable PR link, head SHA, CI/QA status, and follow-up issues (plus PR marker comment as single writer) so the owner can merge on GitHub.
+  - `run-epic` stopped or failed: mark the item `blocked` on `t3-state` via `save-queue`, pause the queue (unless the next item is `independent: true` and authorized), and report the exact reason.
+- `workflow.run_paused`: inspect the paused step via **Workflow runs** and report what it waits on and who can unblock it.
 - `pr.watch_wake`:
-  - **PR merged:** confirm the merge SHA. As single writer, if `queue.json` has not yet advanced, check `t3_thread_list`, commit `queue.json` (current item `merged`, next authorized item `running`), and launch the next epic's fresh T3 parent thread using `run.parentModel` and `run.parentAccess`.
-  - **PR open & non-draft:** if required CI is green (at least one check) and `QA PASS` is on the exact head SHA (or an explicit `AGENTS.md` exemption applies), in SAFE mode post the summary card with PR link (and marker comment as single writer) so the owner can merge on GitHub. Zero CI checks: report `NO CI, owner decides`. If CI failed or conflicts exist, report the blocker. Otherwise end silently.
-- `thread.run_settled`: read the thread's latest `STATUS` line and live PR/CI/QA state.
-  - `done` (or PR merged): run the PR-merged advance & next-epic launch step above.
-  - `ready-to-merge`: run the open-PR check above.
-  - `blocked`, `failed`, or `interrupted`: stop the queue (unless the next item is `independent: true` and authorized) and report the blocker clearly.
-  - Any phase/live-state mismatch: report the mismatch once.
-- `thread.needs_input`: read the thread's pending request (`t3_pending_request`). Answer it only if it is within the run's brief/policy and you are single writer; otherwise summarize it for the owner.
-- `workflow.run_paused`: report what it waits on and who can unblock it.
-- `workflow.run_ended`: report the outcome; as single writer, update `queue.json` only for a merged or blocked item.
-- `relay.stall`: a parent stopped posting. Inspect the thread and PR; report the tag, last `STATUS` line, and live fact once.
-- `relay.gap`: events were missed. Re-read live state for every unfinished tagged epic in scope and advance any newly merged epic or report anything ready, blocked, or mismatched.
-- `relay.batch`: handle each event above in order, collapse duplicates for the same PR and head SHA, and take at most one action per PR/epic.
+  - **PR merged:** confirm the merge SHA. If `queue.json` on `t3-state` still shows that item `running`, check **Workflow runs** (`list`) to confirm the next epic isn't already running, save `queue.json` via `save-queue` (current `merged`, next authorized `running`), and start `run-epic` for the next epic.
+  - **PR open & non-draft:** if CI is green and `QA PASS` is on the exact head SHA (and not already handled by a `run-epic` `workflow.run_ended`), in SAFE mode post the summary card with PR link and marker comment. If CI failed or conflicts exist, report the blocker. Otherwise end silently.
+- `thread.run_settled`: ignore hidden internal `run-epic` steps that are still part of an active workflow run (check **Workflow runs** `list`). For standalone threads, handle `done`, `ready-to-merge`, `blocked`, `failed`, or `interrupted` per the rules above.
+- `thread.needs_input`: read the thread's pending request (`t3_pending_request`). Answer it only if covered by the brief/policy and you are single writer; otherwise summarize it for the owner.
+- `relay.stall`: inspect active workflow runs and tagged threads; report the stalled item and live fact once.
+- `relay.gap`: re-read `queue.json` on `t3-state`, active workflow runs, and open PRs; advance any newly merged epic or report anything ready, blocked, or stalled.
+- `relay.batch`: handle each event above in order, collapse duplicates for the same PR/epic, and take at most one action per PR/epic.
 - Anything else: one line naming the type, then end.
 
 Keep replies short. End the turn when done; never loop or poll.
@@ -41,6 +42,6 @@ Keep replies short. End the turn when done; never loop or poll.
 Runs on a low-frequency schedule (for example every 6 hours and at 07:00 `<TIMEZONE>`) as a dead-man's switch for when the Mac mini or `t3-relay` is down.
 
 1. **T3 Connect reachability:** call a cheap read (`t3_project_list`). If it fails, report `T3 Connect unreachable since <time>; the Mac mini or t3-relay may be down` and end.
-2. **Unfinished work:** list tagged threads across projects (`t3_thread_list(allProjects: true)`) that are unfinished, waiting on input, or whose latest `STATUS` line is older than 2 hours without a settled run.
-3. **Morning summary (07:00 run only):** merged PRs with 40-char SHAs, open ready PRs awaiting owner merge, blocked items and why, and anything stalled.
+2. **Unfinished work:** inspect active/paused **Workflow runs** (`list`) and unfinished tagged threads (`t3_thread_list(allProjects: true)`).
+3. **Morning summary (07:00 run only):** merged PRs with 40-char SHAs, open ready PRs awaiting owner merge, blocked items and why, and anything paused or stalled.
 4. Stay watch-only: report, never write.
