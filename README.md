@@ -35,7 +35,7 @@ Updates refuse to run while any Boat sandbox or active T3 epic thread is running
 
 Each target repository can declare its standing merge ceiling in `AGENTS.md` (read from `origin/<default>` at preflight by the manager bot) with one `## Merge rules` section. The template is the **Appendix** at the end of this README, shown without a code fence: paste it into `AGENTS.md` **without a code fence** (no ```` ``` ```` lines around it), once, with one value per key. A heading inside a code fence, a second heading or an unknown key makes the parent's preflight script warn, and the strictest reading applies.
 
-If `## Merge rules` is missing or disagrees with the manager bot's ceiling, the manager bot defaults to the stricter rule (missing section = `owner-only`), notes it on the launch card, and never pre-fills anything looser from a previous run. If `docs-only-qa-exemption` is omitted or `none`, `QA PASS` on the exact head SHA remains mandatory for all PRs.
+If `## Merge rules` is missing or disagrees with the manager bot's ceiling, the manager bot defaults to the stricter rule (missing section = `owner-only`), notes it on the launch card, and never pre-fills anything looser from a previous run. If `docs-only-qa-exemption` is omitted or `none`, `QA PASS` on the exact head SHA remains mandatory for all PRs, except a PR whose only changed file is the repo-root `queue.json` when `status-only-qa-exemption` is explicitly enabled. Both exemptions apply only to a PR that never had a QA verdict, and an unresolved `QA FAIL` on the current head always blocks.
 
 ## Recommended topology
 
@@ -76,3 +76,4 @@ Copy everything from the `## Merge rules` line below to the end of this file int
 - conditions: green required CI + QA PASS on exact 40-char head SHA, pinned squash merge
 - deploy-on-merge: yes | no
 - docs-only-qa-exemption: none | green CI only (at least one check) when every changed file is *.md or under docs/, excluding AGENTS.md, CLAUDE.md, and agent config/skills dirs (which always require QA PASS)
+- status-only-qa-exemption: none | green CI only (at least one check) when the only changed file is the repo-root `queue.json`

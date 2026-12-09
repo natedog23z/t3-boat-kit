@@ -24,7 +24,7 @@ import fs from "node:fs";
 
 const LEVELS = ["ok", "warn", "fix", "block"];
 const EXIT = { ok: 0, warn: 0, block: 1, fix: 3 };
-const MERGE_RULE_KEYS = ["who", "conditions", "deploy-on-merge", "docs-only-qa-exemption"];
+const MERGE_RULE_KEYS = ["who", "conditions", "deploy-on-merge", "docs-only-qa-exemption", "status-only-qa-exemption"];
 const MERGE_RULE_REQUIRED = ["who", "conditions", "deploy-on-merge"];
 const WHO_VALUES = ["owner-only", "manager-bot", "parent"];
 

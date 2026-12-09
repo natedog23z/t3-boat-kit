@@ -18,6 +18,7 @@ The runner passes `brief.md`, `queue.json`, `AGENTS.md`, `models.txt`, `tree.txt
 | `allowlist-path-missing` | An allowlist path does not exist and is not marked new | fix `allowlist-path-missing`, exit 3 |
 | `branch-pattern` | The branch name breaks `branchPattern` | fix `branch-pattern`, exit 3 |
 | `merge-rules-unknown-key` | `## Merge rules` has an unknown key | warn `merge-rules-unknown-key`, exit 0 |
+| `merge-rules-status-only-key` | `## Merge rules` has the optional `status-only-qa-exemption` key | ok, no findings, exit 0 |
 | `merge-rules-in-fence` | `## Merge rules` is inside a code fence | warn `merge-rules-in-fence`, exit 0 |
 | `merge-rules-two-headings` | `## Merge rules` appears twice | warn `merge-rules-duplicate`, exit 0 |
 | `ci-not-required` | CI is not a required check (branch not protected, no rulesets) | warn `ci-not-required`, exit 0 |
