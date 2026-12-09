@@ -24,3 +24,5 @@ The runner passes `brief.md`, `queue.json`, `AGENTS.md`, `models.txt`, `tree.txt
 | `ci-not-required` | CI is not a required check (branch not protected, no rulesets) | warn `ci-not-required`, exit 0 |
 | `protection-unavailable` | Branch-protection data unavailable (`--protection unavailable`) | warn `protection-unavailable`, exit 0 |
 | `protection-forbidden` | Branch-protection data unavailable (API refused) | warn `protection-unavailable`, exit 0 |
+| `queue-manager-set` | `queue.json` names its single writer (`"manager": "claude"`) | ok, no findings, exit 0 |
+| `queue-manager-invalid` | `queue.json` has a blank `manager` | fix `queue-manager-invalid`, exit 3 |
