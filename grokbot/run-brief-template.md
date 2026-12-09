@@ -12,7 +12,7 @@ After the owner clicks **Launch** on the launch card, the manager bot fills out 
 
 ## Target repo `AGENTS.md` merge rules contract (read from `origin/<default>`)
 
-Each target repository defines its standing merge ceiling in its own `AGENTS.md` with one parseable `## Merge rules` section: the template is the **Appendix** at the end of this file, shown without a code fence. Paste it into `AGENTS.md` **without a code fence** (no ```` ``` ```` lines around it), once, keeping only the keys `who`, `conditions`, `deploy-on-merge` and `docs-only-qa-exemption`, with one value picked for each. `scripts/preflight.mjs` warns when the heading sits inside a code fence, appears twice, or has an unknown key; the strictest reading applies until it is fixed.
+Each target repository defines its standing merge ceiling in its own `AGENTS.md` with one parseable `## Merge rules` section: the template is the **Appendix** at the end of this file, shown without a code fence. Paste it into `AGENTS.md` **without a code fence** (no ```` ``` ```` lines around it), once, keeping only the keys `who`, `conditions`, `deploy-on-merge`, `docs-only-qa-exemption` and `status-only-qa-exemption`, with one value picked for each (the two exemption keys are optional; omitting one means `none`). `scripts/preflight.mjs` warns when the heading sits inside a code fence, appears twice, or has an unknown key; the strictest reading applies until it is fixed.
 
 **Preflight resolution rules (strictness order: `owner-only` > `manager-bot` > `parent`):**
 1. Read `AGENTS.md` from `origin/<default>` (never a possibly stale local checkout).
@@ -21,6 +21,7 @@ Each target repository defines its standing merge ceiling in its own `AGENTS.md`
 4. If `AGENTS.md` and the manager bot's instructions disagree, apply the **stricter** rule and state the discrepancy on the launch card.
 5. Never pre-fill anything looser from a previous run.
 6. If `docs-only-qa-exemption` is omitted, set to `none`, unparseable, or disallowed by a stricter manager-bot rule, `QA PASS` on the exact current head SHA stays mandatory for all PRs. Even when enabled, `AGENTS.md`, `CLAUDE.md`, and agent config/skills dirs always require `QA PASS`, a PR with zero CI checks still wakes `"NO CI, owner decides"`, and any unresolved `QA FAIL` on the current head SHA always blocks ready-to-merge and merging. The exemption applies only to a PR that never had a QA verdict: once a PR has a `QA PASS` or `QA FAIL` on any head, every later head needs its own `QA PASS`.
+7. Optional `status-only-qa-exemption`: when it is explicitly enabled (not omitted, not `none`) and no stricter manager-bot rule disallows it, a PR whose only changed file is the repo-root `queue.json` (the manager bot's queue file) needs green CI only (at least one check) and no `QA PASS`. The same limits as rule 6 apply: a PR with zero CI checks still wakes `"NO CI, owner decides"`, any unresolved `QA FAIL` on the current head SHA always blocks, and it applies only to a PR that never had a QA verdict. Any other changed file in the PR ends the exemption.
 
 ---
 
@@ -182,3 +183,4 @@ Copy everything from the `## Merge rules` line below to the end of this file int
 - conditions: green required CI + QA PASS on exact 40-char head SHA, pinned squash merge
 - deploy-on-merge: yes | no
 - docs-only-qa-exemption: none | green CI only (at least one check) when every changed file is *.md or under docs/, excluding AGENTS.md, CLAUDE.md, and agent config/skills dirs (which always require QA PASS)
+- status-only-qa-exemption: none | green CI only (at least one check) when the only changed file is the repo-root `queue.json`

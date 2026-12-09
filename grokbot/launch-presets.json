@@ -5,7 +5,7 @@
     "sourceOfTruth": "target-repo-agents-md",
     "agentsMdHeading": "## Merge rules",
     "requiredFields": ["who", "conditions", "deploy-on-merge"],
-    "optionalFields": ["docs-only-qa-exemption"],
+    "optionalFields": ["docs-only-qa-exemption", "status-only-qa-exemption"],
     "missingDocsExemptionDefault": "none",
     "allowedWho": ["owner-only", "manager-bot", "parent"],
     "strictnessOrder": ["owner-only", "manager-bot", "parent"],
