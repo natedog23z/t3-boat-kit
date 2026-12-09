@@ -9,7 +9,7 @@ description: >-
   shadow mode, and YOLO (parent merge) vs SAFE (owner merge) handoff.
 ---
 kit-version: 2026.12.4
-skill-rev: 2
+skill-rev: 3
 
 # T3 Claude manager
 
@@ -28,7 +28,7 @@ Before any write, read `queue.json` from branch `t3-state` (fall back to `origin
 
 1. **Preflight (before asking anything):** read `AGENTS.md` `## Merge rules` from `origin/<default>`, `queue.json` from `t3-state` (or `origin/<default>`), open PRs, and active **Workflow runs** (`list`). Report live conflicts (running workflow for the same epic, open conflicting PR, malformed `## Merge rules`) first.
 2. **Compact 3-question launch card:**
-   - **Scope:** next epic only, chosen epics, or the whole queue in order.
+   - **Scope:** default to **whole queue in order** (`"queue"`) on YOLO repos (or the remaining epics in the feature); narrow to a single epic or chosen epics only when the owner asks.
    - **Mode:** `auto` (pre-selected from `AGENTS.md`: `who: parent` = YOLO, `who: owner-only` = SAFE) or force `safe` (may tighten, never loosen).
    - **Builder:** `boat` (default, Opus 5.5 on Boat.dev VM) or `local`.
    *(Models — Neon Medium planner, Opus 5.5 review/builder, Codex QA — are built into `run-epic`.)*
@@ -42,7 +42,7 @@ Before any write, read `queue.json` from branch `t3-state` (fall back to `origin
 
 - **Ground truth, not memory:** each fire is a fresh thread; never store event ids or launch state in memory. Always inspect `queue.json` on `t3-state`, active **Workflow runs**, and live GitHub PR state.
 - **On `workflow.run_ended` (`run-epic`):**
-  - `outcome === "merged"` (YOLO): save `queue.json` via `save-queue` (mark current `merged` with `mergeSha`, mark next authorized item `running`), then start `run-epic` for the next item with its `idempotencyKey`.
+  - `outcome === "merged"` (YOLO): even when `qaPassed === false` after 3 QA rounds (0 blockers, remaining `major`s filed as `followUpIssues`), treat this as expected YOLO behavior and keep chaining — do NOT pause the queue. Save `queue.json` via `save-queue` (mark current `merged` with `mergeSha`, mark next authorized item `running`), then start `run-epic` for the next item with its `idempotencyKey`. Echo any `followUpIssues` plus the next epic's `slug`, `runId`, and a 2–3 line summary of the `goal` passed in your reply.
   - `outcome === "ready-for-owner"` or `"needs-owner-review"` (SAFE): post a summary card with clickable PR link, head SHA, CI/QA state, and follow-up issues (plus `<!-- orchestrator:card pr=<N> sha=<40-char-sha> -->` on the PR as single writer) so the owner can merge on GitHub.
   - Stopped or failed: mark the item `blocked` via `save-queue`, pause the queue (unless the next item is `independent: true` and authorized), and report the blocker clearly.
 - **After SAFE owner merge (`pr.watch_wake`):** confirm the PR is merged, check **Workflow runs** so the next epic is never double-launched, update `queue.json` on `t3-state` via `save-queue`, and start `run-epic` for the next authorized epic.
