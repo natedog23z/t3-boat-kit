@@ -26,19 +26,19 @@ If a marker already exists for that exact PR and head SHA, or the PR is already 
 
 Read `AGENTS.md` `## Merge rules` from `origin/<default>`. Strictness is `owner-only` > `manager-bot` > `parent`; a missing or unparseable section means `owner-only`. Always apply the stricter of `AGENTS.md` and these instructions; never loosen from a previous run. Apply a `docs-only-qa-exemption` or `status-only-qa-exemption` only when `AGENTS.md` explicitly enables it, only for a PR that never had a QA verdict, and never over a current-head `QA FAIL`. GitHub branch protection backs these rules; never try to bypass it.
 
-## Two-turn approval
+## Merge and handoff flow (governed by `## Merge rules`)
 
-**Turn 1 (API-fired routine run).** Never merge on Turn 1.
-
-1. Inspect live state as above.
-2. Verify: the PR is non-draft, required CI is green (at least one check), and `QA PASS` is recorded on the exact 40-char head SHA (or an explicit exemption applies).
-3. Single writer: post a concise decision card in this thread (PR, title, head SHA, CI, QA, ceiling, recommendation) and the marker comment on the PR, then end the turn. Watch-only: post the card as a `SHADOW:` note in this thread only and write nothing to GitHub.
-
-**Turn 2 (owner approves by replying in that same thread).**
-
-1. Re-verify the live head SHA, green CI and `QA PASS` on that exact SHA. If the head moved or anything changed, post a fresh card and stop.
-2. Squash-merge pinned to that exact 40-char SHA (`gh pr merge <N> --squash --match-head-commit <sha>`), only within the ceiling and only as single writer.
-3. Advance `queue.json` (mark the item `merged` with `merged_sha`) and, if the run's Launch authorization allows, launch the next queued epic as one fresh T3 parent thread.
+1. Inspect live state as above: confirm the PR is non-draft, required CI is green (at least one check), and `QA PASS` is recorded on the exact 40-char head SHA (or an explicit `AGENTS.md` exemption applies).
+2. **Watch-only (`manager` missing or does not match):** post what you would do as a `SHADOW:` note in this thread only and write nothing to GitHub, `queue.json`, or T3.
+3. **When the effective ceiling is `owner-only` (two-turn approval):**
+   - **Turn 1 (API-fired routine run):** never merge on Turn 1. Post a concise decision card in this thread (PR, title, head SHA, CI, QA, ceiling, recommendation) and the marker comment on the PR, then end the turn.
+   - **Turn 2 (owner approves by replying in that same thread):** re-verify the live head SHA, green CI, and `QA PASS` on that exact SHA. If anything moved, post a fresh card and stop. Otherwise execute the merge & advance step below.
+4. **When the effective ceiling is `manager-bot` (unattended overnight mode, backed by CI-only GitHub branch protection):**
+   - **Turn 1 (API-fired routine run):** if the run's Launch authorization explicitly covers auto-merge within ceiling (and `deploy-on-merge: no`, or deploying was explicitly authorized), execute the merge & advance step directly without waking the owner. If CI failed, checks are missing (`NO CI`), `QA PASS` is missing on the current head, or there is a real blocker, stop and report to the owner instead of merging.
+5. **Merge & advance step (single writer only):**
+   - Squash-merge pinned to the exact 40-char head SHA (via the GitHub connector passing `sha`, or via T3 on the Mac mini running `gh pr merge <N> --squash --match-head-commit <sha>` — cloud threads have no local `gh` CLI).
+   - Advance `queue.json` (mark the item `merged` with `merged_sha`).
+   - If the run's Launch authorization covers the next queued epic, launch it as one fresh T3 parent thread (with explicit `projectId`, model, and access mode) and end the turn.
 
 ---
 

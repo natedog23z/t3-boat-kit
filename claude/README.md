@@ -14,7 +14,7 @@ Phase 1 runs Claude as a manager next to Grok Bot without taking anything away f
 - **`queue.json` `manager` (in the target repo, on `origin/<default>`) = who holds the single write lock.** Only the named manager may merge, edit `queue.json` or launch T3 parent threads. Every other manager is **watch-only**: it reads and reports, with zero writes to GitHub, `queue.json` or T3.
 - `manager` is optional. Left out, the repo's existing manager (Grok) stays the writer and Claude stays watch-only. `scripts/preflight.mjs` asks for a fix (`queue-manager-invalid`) when `manager` is present but not a non-empty string. This repo's [queue.json](../queue.json) sets `"manager": "grok"`.
 - Cut-over is one reviewed `queue.json` PR that changes `manager` to `claude`; rollback is the reverse PR.
-- **GitHub branch protection is the structural guardrail.** `AGENTS.md` `## Merge rules` sets the ceiling; branch protection requiring owner approval makes a bad merge impossible even if a prompt is wrong.
+- **GitHub branch protection is the structural guardrail.** `AGENTS.md` `## Merge rules` sets the ceiling; branch protection enforces the boundary between high-stakes repos (`who: owner-only` + required owner approval -> Turn 1 posts a decision card and waits for Turn 2) and new/pre-customer overnight repos (`who: manager-bot` + required CI without human approval -> Turn 1 can auto-merge pinned to the exact SHA and launch the next epic unattended).
 
 ## Project mapping
 
@@ -28,15 +28,16 @@ Phase 1 runs Claude as a manager next to Grok Bot without taking anything away f
 3. **`t3-relay` route:** add a `claude-routine` target in `routes.json` for the project, pointing at the task's fire URL and naming the Keychain item. Keep the Grok target during the shadow run.
 4. **Skill:** upload [skill/SKILL.md](./skill/SKILL.md) as a Claude skill. Its `kit-version` line must match `versions.json` `release`; re-upload after each kit release.
 5. **Model pin:** pin the scheduled task's model (for example Sonnet for routine triage) so relay fires do not spend the Max plan's 5-hour and weekly quota on the largest model. Interactive launches can use a larger model.
-6. **Branch protection:** on each target repo's default branch, require a pull request, the CI checks, and owner approval. Confirm with `gh api repos/<GITHUB_OWNER>/<REPO_NAME>/branches/<default>/protection`.
+6. **Branch protection:** on each target repo's default branch, require a pull request and the required CI checks; also require owner approval on customer/high-stakes (`who: owner-only`) repos. Confirm with `gh api repos/<GITHUB_OWNER>/<REPO_NAME>/branches/<default>/protection`.
 
 ## Spike 5 and Spike 6 checklist (shadow mode)
 
 Record each result with the date and the 40-char head SHA involved.
 
-- [ ] **Two-turn approval on iOS:** a fire produces the Turn 1 decision card; approving from the Claude iOS app resumes the same thread (Turn 2), which re-verifies and stops at the merge tool confirmation without merging (watch-only).
-- [ ] **Merge tool confirmation:** the merge tool asks for confirmation and the card shows the exact SHA it is pinned to.
-- [ ] **Project coordinator off:** with the project coordinator turned off, each fire starts a fresh thread and idempotency holds (a repeat fire for the same PR and head SHA exits silently).
-- [ ] **Supervised vs Full-access launch:** launching a T3 parent from the skill shows the access mode the owner chose; a Supervised launch asks before tool use, a Full-access launch does not.
-- [ ] **Quota:** over at least three days of shadow fires, record the share of the 5-hour and weekly Max quota used per fire and per day, by model.
-- [ ] **No writes:** while `manager` is `grok`, Claude made no GitHub comment, merge, `queue.json` edit or T3 launch.
+- [ ] **Two-turn approval on iOS (`who: owner-only`):** a fire produces the Turn 1 decision card; approving from the Claude iOS app resumes the same thread (Turn 2) with write connectors intact and re-verifies the head SHA.
+- [ ] **Cloud merge & queue write path:** confirm which tool executes the SHA-pinned squash merge and `queue.json` update from a cloud thread (GitHub connector with `sha`, or delegating to T3 on the Mac mini — cloud threads have no local `gh` CLI).
+- [ ] **Unattended overnight chaining (`who: manager-bot`):** on a throwaway repo with CI-only branch protection and `manager: "claude"`, confirm Turn 1 auto-merges pinned to the exact 40-char SHA, updates `queue.json`, and launches the next epic's fresh parent thread without human input.
+- [ ] **Project coordinator off:** cloud scheduled tasks skip runs while the project coordinator setting is off; confirm what `POST /routines/<id>/fire` returns (`200` + silent skip vs `4xx`) so we know whether `t3-relay` can detect it.
+- [ ] **Supervised vs Full-access launch:** confirm whether Supervised T3 Connect access can launch the Full-access overnight parent thread without a prompt on the Mac.
+- [ ] **Quota:** over at least one real epic in shadow mode, record total API fires and the share of the 5-hour rolling and weekly Max quota used (with the scheduled task pinned to Sonnet).
+- [ ] **No writes in shadow mode:** while `manager` is `grok`, Claude made no GitHub comment, merge, `queue.json` edit or T3 launch.
