@@ -90,6 +90,7 @@ This repository is canonical for `workflows/`, `claude/`, `skills/` and `grokbot
   - [skills/cloud-epic-workflow/SKILL.md](./skills/cloud-epic-workflow/SKILL.md) — Cloud Boat epic orchestration
   - [skills/cloud-epic-quirks/SKILL.md](./skills/cloud-epic-quirks/SKILL.md) — Dated provider commands and known quirks
   - [skills/local-epic-workflow/SKILL.md](./skills/local-epic-workflow/SKILL.md) — Local worktree epic orchestration
+  - [skills/mac-browser-computer-use/SKILL.md](./skills/mac-browser-computer-use/SKILL.md) — Background browser (`OpenCode browse`) and native macOS computer use (`cua-driver`) setup, routing rules and zero-focus-steal verification
 - `scripts/` — Tools the workflow runs:
   - [scripts/sync.mjs](./scripts/sync.mjs) — Installs workflows and skills locally behind an active-work gate, reports companion-repo drift and, with `--all`, updates drifted companion repos with tests and rollback (`--dry-run`, `--if-idle`, `--channel`, `--ref`, `--all`, `--no-restart`, `--check-only`, `--json`; `node scripts/sync.mjs --help`)
   - [scripts/install-sync-agent.sh](./scripts/install-sync-agent.sh) — Optional macOS LaunchAgent: `sync.mjs --channel stable --all --if-idle` daily at 05:00 (`--channel`, `--hour`, `--minute`, `--label`, `--dry-run`, `--uninstall`)
