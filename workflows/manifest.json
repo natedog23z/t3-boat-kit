@@ -1,0 +1,111 @@
+{
+  "schemaVersion": 1,
+  "minT3Version": "0.1.15",
+  "installDir": "~/.t3/workflows",
+  "workflows": [
+    {
+      "name": "run-epic",
+      "version": 3,
+      "file": "workflows/run-epic.ts",
+      "description": "Runs one epic end to end: Plan v1 (planner) -> plan review (reviewer) -> Plan v2 (planner) -> build on a Boat VM or local worktree with a Draft PR (builder) -> independent QA (max 3 rounds, prior-findings checklist, browser QA when touchesUi) -> automatic follow-up GitHub issues -> mark ready -> CI wait -> SAFE owner handoff or YOLO check-behind, update-branch and pinned squash-merge. onEnd deletes every recorded Boat VM.",
+      "concurrency": 4,
+      "input": {
+        "project": { "type": "string", "required": true, "description": "T3 project id, absolute repo path, project title, or repo slug; resolved in preflight against registered T3 projects and the git origin remote of input.repo." },
+        "repo": { "type": "string", "required": true, "description": "GitHub owner/repo, for example \"owner/repo\"." },
+        "slug": { "type": "string", "required": true, "description": "Bare epic slug for branch epic/<slug> and thread/PR tags; a leading \"epic-\" is stripped." },
+        "title": { "type": "string", "required": true, "description": "Human-readable epic title." },
+        "goal": { "type": "string", "required": true, "description": "Concrete goal, scope and acceptance criteria." },
+        "baseBranch": { "type": "string", "required": false, "default": null, "description": "Base branch override; defaults to the repo's GitHub default branch." },
+        "mode": { "type": "string", "enum": ["auto", "safe"], "required": false, "default": "auto", "description": "\"safe\" forces owner handoff; never loosens AGENTS.md Merge rules." },
+        "qaModel": { "type": "string", "required": false, "default": null, "description": "Per-run QA model id override. Ids starting with \"claude-\" run on claudeAgent (effort high); any other id runs on codex (reasoningEffort medium)." },
+        "builderMode": { "type": "string", "enum": ["boat", "local"], "required": false, "default": "boat", "description": "Where the builder codes: a boat.dev VM or a local worktree." }
+      },
+      "output": {
+        "outcome": { "type": "string", "enum": ["merged", "ready-for-owner", "needs-owner-review"] },
+        "mode": { "type": "string", "enum": ["yolo", "safe"] },
+        "repo": { "type": "string" },
+        "slug": { "type": "string" },
+        "prNumber": { "type": "number" },
+        "prUrl": { "type": "string" },
+        "headSha": { "type": "string" },
+        "mergeSha": { "type": "string", "nullable": true },
+        "qaRounds": { "type": "number" },
+        "qaPassed": { "type": "boolean" },
+        "followUpIssues": { "type": "array", "items": "string" }
+      },
+      "outcomes": {
+        "merged": "YOLO mode: CI green and pinned squash-merge done (mergeSha set).",
+        "ready-for-owner": "SAFE mode: QA PASS and CI green; owner merges on GitHub.",
+        "needs-owner-review": "SAFE mode: CI green but majors remained after the last QA round; owner decides."
+      },
+      "modelConfig": {
+        "file": "~/.config/t3-workflow/local.json",
+        "failOpen": true,
+        "defaultProfile": "multi-model",
+        "keys": {
+          "modelProfile": "One of the modelProfiles names.",
+          "models": "Either a profile name, or an object with optional planner, builder and qa entries ({ instanceId, model, options?: [{ id, value }] }) that override the profile. The reviewer always uses the builder model."
+        },
+        "precedence": ["input.qaModel (QA only)", "local.json models.<role>", "local.json modelProfile", "multi-model"]
+      },
+      "modelProfiles": {
+        "multi-model": {
+          "planner": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "medium" }] },
+          "builder": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "high" }] },
+          "reviewer": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "high" }] },
+          "qa": { "instanceId": "codex", "model": "gpt-6.2-sol", "options": [{ "id": "reasoningEffort", "value": "medium" }] }
+        },
+        "claude-codex": {
+          "planner": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "medium" }] },
+          "builder": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "high" }] },
+          "reviewer": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "high" }] },
+          "qa": { "instanceId": "codex", "model": "gpt-6.2-sol", "options": [{ "id": "reasoningEffort", "value": "medium" }] }
+        },
+        "claude-only": {
+          "planner": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "medium" }] },
+          "builder": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "high" }] },
+          "reviewer": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "high" }] },
+          "qa": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "high" }] }
+        }
+      },
+      "behavior": {
+        "maxQaRounds": 3,
+        "bareSlugRule": "Pass a bare slug without a leading \"epic-\"; the workflow strips one if present. Start runs with idempotencyKey \"<owner/repo>:<bare-slug>\".",
+        "mergeMode": "Preflight reads the base branch's AGENTS.md \"## Merge rules\" who: value. who: parent -> YOLO (unless input.mode is \"safe\"); any other value or a missing section -> SAFE.",
+        "yoloRound3MajorFollowUpMerge": "In YOLO mode, if the last QA round ends with 0 blockers and only majors open, those majors are filed as follow-up GitHub issues and the PR merges once CI is green (outcome \"merged\", qaPassed false). This is expected behavior, not a failure.",
+        "blockersStop": "Any blocker open after the last QA round stops the run; it never merges or hands off over a blocker.",
+        "followUps": "Every minor or nit (and pre-existing baseline issue) QA reports is filed as a GitHub issue titled \"[epic-<slug>] follow-up (<severity>): <title>\".",
+        "pinnedMerge": "YOLO merges with gh pr merge --squash --delete-branch --match-head-commit <exact head SHA>, after a check-behind step that updates a clean BEHIND branch and waits for CI again; DIRTY stops the run.",
+        "vmCleanup": "onEnd runs boat delete --yes --no-update <id> for every recorded sandbox id, whatever the outcome."
+      }
+    },
+    {
+      "name": "save-queue",
+      "version": 1,
+      "file": "workflows/save-queue.ts",
+      "description": "Writes queue.json to a state branch (default t3-state) of a GitHub repo through the gh API, creating the branch as an orphan commit with queue.json and a vercel.json that disables deploys on that branch.",
+      "concurrency": 1,
+      "input": {
+        "repo": { "type": "string", "required": true, "description": "GitHub owner/repo, for example \"owner/repo\"." },
+        "queueJson": { "type": "string", "required": true, "description": "Full queue.json text; must parse as a JSON object with an items array and an optional non-empty string manager." },
+        "message": { "type": "string", "required": false, "default": "chore: update queue.json on <branch>", "description": "Commit message." },
+        "branch": { "type": "string", "required": false, "default": "t3-state", "description": "State branch to write." }
+      },
+      "output": {
+        "repo": { "type": "string" },
+        "branch": { "type": "string" },
+        "commitSha": { "type": "string" },
+        "createdBranch": { "type": "boolean" },
+        "itemCount": { "type": "number" },
+        "manager": { "type": "string", "nullable": true }
+      },
+      "safety": [
+        "Refuses main, master and the repo's default branch.",
+        "Validates repo and branch names before any API call.",
+        "Rejects queueJson that is not an object with an items array, or whose manager is not a non-empty string.",
+        "A new state branch is an orphan commit (no shared history with the default branch) holding only queue.json and vercel.json.",
+        "Updates an existing branch through the contents API with the current blob SHA, so a concurrent write fails instead of clobbering."
+      ]
+    }
+  ]
+}
