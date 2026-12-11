@@ -310,7 +310,7 @@ Record today's `YYYY-MM-DD` as `"t3TokenIssuedAt"` in `local.json`. Leave `GROKB
 **4e. Wire the routine into `t3-relay`** *(human, `LOOK-AWAY`)*. Ask the human to run this in their own Terminal, replacing `<repo-slug>` with a short lowercase name for the repo and `<FIRE_URL>` with the routine's fire URL, then pasting the one-time token at the hidden prompt:
 
 ```bash
-cd ~/t3-workflow/repos/t3-relay && ./scripts/add-target.sh --adapter claude-routine claude-<repo-slug> '<FIRE_URL>' t3-relay-claude-<repo-slug> && pbcopy < /dev/null
+cd ~/t3-workflow/repos/t3-relay && ./scripts/add-target.sh --adapter claude-routine --filter workflow claude-<repo-slug> '<FIRE_URL>' t3-relay-claude-<repo-slug> && pbcopy < /dev/null
 ```
 
 Remind the human to press `Cmd+K` once it prints `Stored secret in Keychain service: t3-relay-claude-<repo-slug>`. Verify presence only:
@@ -319,7 +319,7 @@ Remind the human to press `Cmd+K` once it prints `Stored secret in Keychain serv
 security find-generic-password -s t3-relay-claude-<repo-slug> >/dev/null && echo "routine token ok"
 ```
 
-Then set the target's filter to `"workflow"` (only workflow transitions, PR wakes and relay health events reach Claude; standalone thread noise does not) and route the test repo's project to it. The pinned `add-target.sh` accepts only `--adapter`, so set these fields in `routes.json` (no secrets in it; back it up first). *(If your `add-target.sh` usage line lists `--filter`, pass `--filter workflow` instead.)*
+`--filter workflow` keeps only workflow transitions, PR wakes and relay health events reaching Claude (dropping standalone thread noise). Now route the test repo's project to that target in `routes.json` (no secrets in it; back it up first):
 
 ```bash
 cp ~/.config/t3-relay/routes.json ~/.config/t3-relay/routes.json.bak
@@ -410,11 +410,11 @@ The deployment reaches your team's Vercel Board as the **project** through its O
 **5c. Wire `t3-relay` to the board** *(human, `LOOK-AWAY`)*: paste the clipboard value from 5b at the hidden prompt:
 
 ```bash
-cd ~/t3-workflow/repos/t3-relay && ./scripts/add-target.sh board https://<your-board-domain>/api/t3-relay t3-relay-board && pbcopy < /dev/null
+cd ~/t3-workflow/repos/t3-relay && ./scripts/add-target.sh --enrich board https://<your-board-domain>/api/t3-relay t3-relay-board && pbcopy < /dev/null
 security find-generic-password -s t3-relay-board >/dev/null && echo "board keychain ok"
 ```
 
-Press `Cmd+K` afterward. Then turn on enrichment and route every project to the board. `"enrich": true` makes the relay attach workflow step, model and Boat runtime metadata and sync active workflow runs to the board every 5 seconds. The pinned `add-target.sh` has no `--enrich` flag (pass `--enrich` only if your usage line lists it), and re-running it for `board` drops `enrich`, so set it again after any re-run:
+Press `Cmd+K` afterward. `--enrich` writes `"enrich": true` on the `board` target, which makes the relay attach workflow step, model and Boat runtime metadata and sync active workflow runs to the board every 5 seconds. Now append `"board"` to every project route and make `"board"` the fallback default:
 
 ```bash
 cp ~/.config/t3-relay/routes.json ~/.config/t3-relay/routes.json.bak
