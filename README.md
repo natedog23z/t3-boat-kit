@@ -4,22 +4,7 @@ Single source of truth for the **Claude Projects → T3 Code Workflows → Boat.
 
 ## How it works
 
-```text
- You (desktop, laptop or iPhone)
-   │  "start the queue in <feature>"            ┌──────────────────────────────┐
-   ▼                                            │ t3-kit-mcp (hosted, read-only)│
- Claude Project (per repo) ── kit_get_skill ───▶│ skills, prompts, contracts    │
-   │  T3 Connect MCP connector                  └──────────────────────────────┘
-   ▼
- T3 Code on your always-on Mac
-   ├─ workflow save-queue → queue.json on the unprotected t3-state branch
-   └─ workflow run-epic   → plan → review → build on a Boat.dev VM → Draft PR → QA → CI
-                             → YOLO pinned squash-merge, or SAFE owner handoff
-   │
-   ▼ t3-relay (LaunchAgent on the same Mac)
-   ├─ Claude routine fire URL (filter "workflow") → fresh Claude thread chains the next epic
-   └─ t3-board on Vercel (enrich: true)           → Mission Control PWA on your phone
-```
+![T3 Boat Kit workflow: Claude Projects start the save-queue and run-epic T3 workflows on an always-on Mac through T3 Connect; run-epic plans with Neon, builds with Opus 5.5 on a Boat.dev VM, runs Neon bookend QA, then merges (YOLO) or hands off (SAFE); t3-relay wakes Claude and feeds t3-board](./docs/workflow-flowchart.svg)
 
 1. You ask your repo's **Claude Project** to start an epic or a whole queue. Claude shows a 3-question Launch Card (Scope, Mode, Builder) and waits for an explicit **Launch**.
 2. Claude writes `queue.json` to the repo's unprotected `t3-state` branch through the T3 workflow **`save-queue`** (no PR, no CI, no deploy), then starts the T3 workflow **`run-epic`** on your Mac through the T3 Connect connector.
