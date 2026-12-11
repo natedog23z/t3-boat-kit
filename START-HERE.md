@@ -1,81 +1,72 @@
 # Start Here (First-Time Setup)
 
-Welcome! This short guide walks you through getting the **Grok Bot → T3 Code → Boat** workflow running on your Mac in three steps.
+Welcome! This 2-minute guide gets the **Claude Projects → T3 Code Workflows → Boat.dev** workflow running on your Mac, with **Vercel Board (`t3-board`)** as your phone dashboard and **`t3-kit-mcp`** keeping Claude's skills current.
 
-**Estimated time:** ~45–60 minutes total (about 25–35 min for Mac + T3 + Boat setup, 10–15 min for `t3-relay` + Grok Bot connection, and 10 min for Grok Bot sync + a tiny test epic).
+**Estimated time:** ~45–60 minutes total (about 25–30 min for Mac tools, T3 Code, Boat and `t3boat`; 10–15 min for Claude Projects, `t3-kit-mcp`, `t3-relay` and `t3-board`; 10–15 min for the 4-rung dry run).
 
 ---
 
 ## Prerequisites (Use Your Own Accounts)
 
-Before you start, make sure you have:
-- A Mac that can stay on (macOS with admin access if Homebrew or Xcode tools aren't installed yet).
-- **Codex** (preferred, with computer-use enabled) or **Claude Code** on that Mac to run the setup runbook with you.
+- **A Mac that stays on**: an always-on Mac mini (recommended) or your primary Mac kept awake, with macOS admin access if Homebrew or Xcode tools are not installed yet. Overnight runs live here.
+- **Claude Code or Codex** on that Mac to drive the setup runbook with you (Codex needs computer-use for app dialogs).
 - Your own **GitHub** account.
-- Your own **[boat.dev](https://boat.dev)** account (free trial or paid plan — renting cloud VMs costs money; your agent asks before spending). The kit assumes Boat's **$20 plan** and its limits: **100 concurrent sandboxes, 12 starts a minute, 60 an hour, 200 a day**. It does not check your plan; on a smaller plan (such as the free trial) expect more `blocked: capacity; retry-at <time>` waits.
-- A **Claude** subscription or Anthropic API key for builders *(if using Boat's free trial or $20 plan without Boat's AI proxy, plan on a separate Anthropic API key with a monthly spending cap)*.
-- Optional: **Google Antigravity** (Neon) if you want Neon as project lead/QA; Claude works fine for every role.
-- Your own **Grok Bot** account (start with one chief-of-staff bot; you can add per-project manager bots later).
+- Your own **[boat.dev](https://boat.dev)** account (free trial or paid plan; renting cloud VMs costs money and your agent asks before any spend). The kit assumes Boat's **$20 plan** and its limits: **100 concurrent sandboxes, 12 starts a minute, 60 an hour, 200 a day**. On a smaller plan (such as the free trial) expect more `blocked: capacity; retry-at <time>` waits.
+- **Claude Max** (for Claude Projects, Project Coordinator and API-triggered scheduled routines).
+- **AI providers signed in inside T3 Code**: **Claude + Codex + Antigravity** for the default `multi-model` profile (Neon plans, Opus 5.5 reviews and builds, Codex runs QA). No Antigravity? Set `"modelProfile": "claude-codex"`, or `"claude-only"` with no Codex, in `~/.config/t3-workflow/local.json`.
+- A **Vercel** account (free Hobby works) to host your `t3-board` Mission Control PWA, and optionally your own `t3-kit-mcp`.
+- **T3 Code ≥ 0.1.15** (installed during setup).
 
 ---
 
 ## Exact Order (3 Steps)
 
-### 1. Run `SETUP.md` on your Mac (~35–45 min)
+### 1. Run `SETUP.md` on your Mac (~30 min)
 
-Open Codex (preferred) or Claude Code on the Mac where T3 Code runs and paste:
+Clone or open this repo on the always-on Mac, start Claude Code (or Codex) there, and paste:
 
-> Read `https://github.com/natedog23z/t3-boat-kit/blob/v2026.12.1/SETUP.md` and set this workflow up on my Mac. Stop and tell me in one clear line whenever a step needs me, and follow every LOOK-AWAY secret rule.
+> Read `https://github.com/natedog23z/t3-boat-kit/blob/<RELEASE_TAG>/SETUP.md` and set this workflow up on my Mac. Stop and tell me in one clear line whenever a step needs me, and follow every LOOK-AWAY secret rule.
 
-Your agent handles the installs, tests, and config files, and pauses whenever a step needs your hands. At Step 3 it prints the exact **40-character commit SHA** of `t3-boat-kit` — keep that SHA handy for Step 2 below.
+Use the latest release tag from [CHANGELOG.md](./CHANGELOG.md) (for example `v2026.12.4`). Your agent installs the tools, writes `~/.config/t3-workflow/local.json`, installs the `run-epic` and `save-queue` workflows with `scripts/sync.mjs`, and sets up Boat and `t3boat` (SETUP pillars 1–2).
 
-### 2. Sync your Grok Bot (~5 min)
+### 2. Set up Claude Projects, `t3-kit-mcp` and Vercel Board (~15 min)
 
-Once `SETUP.md` finishes, send this one line to your chief-of-staff Grok Bot (using the 40-char SHA from `SETUP.md` Step 3):
+Your agent continues with SETUP pillars 3–5 and hands you a short click checklist for Claude.ai:
+- Add the **T3 Connect** connector (one per always-on T3 host) and the **`t3-kit-mcp`** connector, and set their tool permissions.
+- Create the **Chief of Staff** project and your first **per-repo manager project**, plus its API-triggered scheduled routine (pinned to **Sonnet**).
+- Wire `t3-relay` to the routine and to your **`t3-board`** deployment, then add the board to your phone's Home Screen.
 
-> Follow `GROKBOT_SYNC.md` from `natedog23z/t3-boat-kit` commit `<40-char-sha>`.
+### 3. Run the 4-Rung Dry Run (~10–15 min)
 
-Review the short diff summary and approve it so Grok Bot imports the shared skills (`cloud-epic-workflow`, `cloud-epic-quirks`, `local-epic-workflow`), confirms its relay webhook routine matches `grokbot/relay-routine.md`, and records your installed version.
-
-*(Optional but recommended during Step 11 of `SETUP.md`: also ask Grok Bot to create the weekly read-only update check from `grokbot/update-check-routine.md`, and add dedicated per-project manager bots later via `grokbot/manager-bot.md`.)*
-
-### 3. Run one tiny test epic (~10 min)
-
-Pick a small test repository you own (already added to Boat in `SETUP.md` Step 8) and ask your Grok Bot:
-
-> Run a tiny test epic on `<your-github-user>/<test-repo>`: add one short note line to `README.md`. Merge rule: stop and ask before merging. Small VMs only.
-
-Confirm the full loop works end to end:
-1. Grok Bot launches a T3 Code parent thread on your Mac.
-2. The parent rents one `small` Boat VM, a Claude builder opens a PR, CI runs, and fresh Mac QA checks the PR commit.
-3. The parent destroys the Boat VM (`boat_sandbox_list` empty) and posts `ready-to-merge`.
-4. `t3-relay` rings your Grok Bot's webhook routine, and Grok Bot pings you `READY TO MERGE`.
+SETUP pillar 6 climbs a staged ladder so nothing costs money until the last rung:
+1. **$0** local health (`run-mcp.sh doctor`, workflows installed, `t3-relay` running, board `/api/health`).
+2. **$0** Claude → `save-queue` writes a test `queue.json` to `t3-state` (zero PRs, zero CI).
+3. **$0** `t3-relay` → Claude routine fire + a test card on the board.
+4. **1 `small` VM, only after your explicit "yes"**: one tiny `run-epic` (`mode: "safe"`) on a test repo, from plan to Draft PR, QA, CI, VM destroyed and Claude waking with the PR card.
 
 ---
 
-## Which Steps Need Your Hands
+## Which Steps Need Your Hands (`LOOK-AWAY`)
 
-Your agent handles the terminal work; you only step in for sign-ins, spending decisions, and secrets (**never paste a secret key, token, or webhook secret into chat** — those happen under `LOOK-AWAY` in your own browser or Terminal):
+Your agent does the terminal work. You step in for sign-ins, spending, OAuth grants and secrets (**never paste a key, token, fire URL or webhook secret into chat**; those go into hidden prompts in your own Terminal or browser):
 
-- **Step 0 (Codex only):** Toggle Screen Recording & Accessibility in macOS Privacy & Security.
-- **Step 1:** Click Install for Xcode Command Line Tools or type your Mac password if Homebrew isn't installed yet.
-- **Step 2:** Sign in to GitHub (`gh auth login --web`).
-- **Step 3:** Answer 3 quick questions (Boat trial vs paid, Neon optional?, default bot name).
-- **Step 4:** Install/open T3 Code, sign in to your T3 account, turn on *Settings → Labs → Linked environments*, and sign in your AI provider(s).
-- **Step 5 & 6 (`LOOK-AWAY`):** Create/choose your Boat plan, connect Boat's GitHub App, sign in AI (or enter a spending-capped Anthropic key), and paste your Boat CI API key into the hidden macOS Keychain prompt (`Cmd+K` afterward).
-- **Step 8:** Say explicit "yes" before renting the 1 small smoke-test VM.
-- **Step 9 (`LOOK-AWAY`):** Ask Grok Bot to create its relay webhook routine, then copy the sidebar URL + secret into `./scripts/add-target.sh` at the hidden prompt (`Cmd+K` afterward).
-- **Step 10 (`LOOK-AWAY`):** Turn on T3 Connect (keeping per-device approval ON) and approve the Grok Bot → T3 OAuth connector screen after reviewing the scope notice.
-- **Step 11:** Approve the `GROKBOT_SYNC.md` diff summary in Grok Bot.
+- **Pillar 1:** Xcode Command Line Tools / Homebrew password; `gh auth login --web`; install T3 Code, sign in, enable **Settings → Labs → Workflows** and **Linked environments**, sign in Claude, Codex and Antigravity; approve `t3 up --connect`.
+- **Pillar 2 (`LOOK-AWAY`):** choose your Boat plan, run `boat onboard`, install Boat's GitHub App, sign in AI (or enter a spending-capped Anthropic key), and paste the Boat CI API key into the hidden Keychain prompt.
+- **Pillar 3 (`LOOK-AWAY`):** add the T3 Connect and `t3-kit-mcp` connectors in Claude.ai, approve the OAuth screen and set tool permissions.
+- **Pillar 4 (`LOOK-AWAY`):** create the Claude Projects and scheduled routine, then paste the routine's fire URL and one-time token into `t3-relay`'s hidden prompt.
+- **Pillar 5 (`LOOK-AWAY`):** `vercel login`, set the board's secret and passcode, and add the board to your Home Screen.
+- **Pillar 6:** say an explicit **"yes"** before the single `small` VM in Rung 4.
 
 ---
 
 ## Pilot Feedback Checklist (Please Send Back)
 
-After you finish (or if you hit a snag along the way), send back quick notes on these 5 points — **never include API keys, tokens, or webhook URLs**:
+After you finish (or when you hit a snag), send quick notes on these 5 points. **Never include API keys, tokens, fire URLs or webhook URLs.**
 
-- [ ] **Where you got stuck or hesitated:** which step number and what happened?
-- [ ] **Unclear steps or prompts:** anything confusing, wordy, or missing a click?
-- [ ] **Errors seen:** exact non-secret error text or screenshot (redact any tokens/URLs).
-- [ ] **Time per section:** roughly how many minutes for (a) Mac + T3 + Boat, (b) Relay + Grok Connect, and (c) Grok Sync + test epic?
-- [ ] **`LOOK-AWAY` / OAuth comfort:** did any secret handoff or the T3 Connect OAuth screen feel unclear or surprise you?
+- [ ] **Where you got stuck or hesitated:** which pillar or rung, and what happened?
+- [ ] **Unclear steps or prompts:** anything confusing, wordy, or missing a click (especially in the Claude.ai checklist)?
+- [ ] **Errors seen:** exact non-secret error text or a redacted screenshot.
+- [ ] **Time per section:** roughly how many minutes for (a) Mac + T3 + Boat, (b) Claude Projects + `t3-kit-mcp` + Board, and (c) the 4-rung dry run?
+- [ ] **`LOOK-AWAY` / OAuth comfort:** did any secret handoff, connector permission or OAuth screen feel unclear or surprising?
+
+*Already running the Grok Bot orchestrator? It still works: see [GROKBOT_SYNC.md](./GROKBOT_SYNC.md) and `grokbot/`. It is now the legacy, optional path.*

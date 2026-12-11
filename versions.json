@@ -2,7 +2,7 @@
   "release": "2026.12.4",
   "minVersions": {
     "node": "23.6.0",
-    "t3": "0.1.14",
+    "t3": "0.1.15",
     "bun": "1.1.0"
   },
   "repos": {
@@ -14,7 +14,12 @@
     "t3Relay": {
       "repo": "natedog23z/t3-relay",
       "tag": "unreleased",
-      "sha": "03ebd4681421526e6b21c5e2c3fb4e74246e9639"
+      "sha": "f63479f71ca1ac15e1a41555795f7e6917dcc415"
+    },
+    "t3Board": {
+      "repo": "natedog23z/t3-board",
+      "tag": "unreleased",
+      "sha": "458f2f74650388f695fc18f17b3c109174f17348"
     }
   }
 }
