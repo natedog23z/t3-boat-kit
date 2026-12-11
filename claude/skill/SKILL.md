@@ -9,7 +9,7 @@ description: >-
   shadow mode, and YOLO (parent merge) vs SAFE (owner merge) handoff.
 ---
 kit-version: 2026.12.4
-skill-rev: 4
+skill-rev: 5
 
 # T3 Claude manager
 
@@ -20,7 +20,7 @@ Report `kit-version` and `skill-rev` when asked; if `kit-version` differs from `
 **Three core rules:**
 1. **Claude never merges PRs.** `AGENTS.md` `## Merge rules` (`who:`) on `origin/<default>` decides the mode: **`who: parent` = YOLO** (`run-epic` merges locally on the Mac after green CI + QA); **`who: owner-only` or missing = SAFE** (owner merges on GitHub).
 2. **`queue.json` lives on branch `t3-state`, written via T3 workflow `save-queue`.** Never open a PR to `main` for `queue.json` — `t3-state` is an unprotected orphan branch so queue updates take ~1 second with zero PRs, zero CI runs, and zero deploys.
-3. **Launch epics via T3 workflow `run-epic`** (not `t3_thread_launch`). The workflow runs Plan v1/v2 (planner) → Plan Review + Boat.dev Build + Draft PR (reviewer/builder) → QA (max 3 rounds) → follow-up issues + CI wait → YOLO pinned squash-merge or SAFE handoff. Models come from the Mac's `local.json` profile (default `multi-model`: Antigravity Neon planner, Claude Opus 5.5 reviewer/builder, Codex QA; or `claude-codex` / `claude-only`).
+3. **Launch epics via T3 workflow `run-epic`** (not `t3_thread_launch`). The workflow runs Plan v1/v2 (planner) → Plan Review + Boat.dev Build + Draft PR (reviewer/builder) → bookend Review/QA (max 3 rounds) → follow-up issues + CI wait → YOLO pinned squash-merge or SAFE handoff. Models come from the Mac's `local.json` profile (default `multi-model`: Antigravity Neon planner & bookend QA, Claude Opus 5.5 reviewer/builder; or `claude-codex` / `claude-only`).
 
 ## Single writer first
 

@@ -5,7 +5,7 @@ Claude is the primary outer-loop orchestrator for the kit, reachable from deskto
 **Core rules:**
 - **Claude never merges PRs.** `run-epic` merges on the Mac (**YOLO**, `who: parent`) or the owner merges on GitHub (**SAFE**, `who: owner-only`). Keep the T3 Connect **`Merge pull request`** tool on **Needs approval** (or blocked).
 - **Policy stays on the protected default branch; mutable queue state lives on `t3-state`.** `AGENTS.md` changes only through reviewed PRs. `queue.json` lives on an unprotected orphan `t3-state` branch written by the T3 workflow `save-queue`: zero queue PRs, zero CI runs, zero deploys.
-- **Epics run through the T3 workflow `run-epic`**: Plan v1 (planner) → plan review (reviewer) → Plan v2 → build on a Boat VM or local worktree with a Draft PR (builder) → independent QA (max 3 rounds) → follow-up issues → CI wait → YOLO pinned squash-merge or SAFE owner handoff. Models come from the `local.json` profile (`multi-model` by default: Antigravity Neon planner, Claude Opus 5.5 reviewer/builder, Codex QA; or `claude-codex` / `claude-only`).
+- **Epics run through the T3 workflow `run-epic`**: Plan v1 (planner) → plan review (reviewer) → Plan v2 → build on a Boat VM or local worktree with a Draft PR (builder) → bookend review/QA (max 3 rounds, focused on the shipped feature and real blockers) → follow-up issues → CI wait → YOLO pinned squash-merge or SAFE owner handoff. Models come from the `local.json` profile (`multi-model` by default: Antigravity Neon planner & QA, Claude Opus 5.5 reviewer/builder; or `claude-codex` / `claude-only`).
 
 | File | What it is |
 |---|---|
