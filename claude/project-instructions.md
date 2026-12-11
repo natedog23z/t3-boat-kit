@@ -75,8 +75,9 @@ Always launch epics through T3 **Workflow runs** (`start`), never `t3_thread_lau
   - `goal`: `"<concrete goal, scope, and acceptance criteria>"`
   - `mode`: `"auto"` (from `AGENTS.md`) or `"safe"`
   - `builderMode`: `"boat"` (default) or `"local"`
+  - `qaModel`: `"gemini-4-neon"` (default Neon bookend) or `"gpt-6.3-astra"` (Astra 6.3 via Codex), saved on `run.qaModel` and forwarded to every chained epic
 
-Models come from the Mac's `~/.config/t3-workflow/local.json` profile (`multi-model` by default: Antigravity Neon planner & bookend QA → Claude Opus 5.5 plan review & builder; or `claude-codex` / `claude-only`). Pass the optional `qaModel` input only when the owner asks for a different QA model for one run.
+Planner and builder models come from the Mac's `~/.config/t3-workflow/local.json` profile (`multi-model` by default: Antigravity Neon planner & bookend QA → Claude Opus 5.5 plan review & builder; or `claude-codex` / `claude-only`). The Launch Card asks whether the owner wants Neon (`"gemini-4-neon"`, default) or Astra 6.3 (`"gpt-6.3-astra"`) for code review/QA and passes `qaModel` on every run in the queue.
 
 ## Event handoff & queue chaining
 
