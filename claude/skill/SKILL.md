@@ -9,13 +9,13 @@ description: >-
   shadow mode, and YOLO (parent merge) vs SAFE (owner merge) handoff.
 ---
 kit-version: 2026.12.4
-skill-rev: 5
+skill-rev: 6
 
 # T3 Claude manager
 
 Report `kit-version` and `skill-rev` when asked; if `kit-version` differs from `versions.json` `release` on the kit's `origin/main`, say this skill is stale.
 
-**Served live by `t3-kit-mcp`.** Projects with the `t3-kit-mcp` connector load this skill with `kit_get_skill("t3-claude-manager")` on every thread, so it updates with each kit release (`stable` channel) or push (`?channel=main`). Upload it manually only for projects that do not use `t3-kit-mcp`, and re-upload when `skill-rev` changes. If a `run-epic` or `save-queue` input, output or outcome looks different from what is written here, call `kit_get_workflow_contract("run-epic")` (or `"save-queue"`) and follow the contract; use `kit_check_updates` to see whether the kit or the Mac's installed workflows are behind.
+**Served live by `t3-kit-mcp`.** Projects with the `t3-kit-mcp` connector load this skill with `kit_get_skill("t3-claude-manager")` on every thread, so it updates with each kit release (`stable` channel) or push (`?channel=main`). Upload it manually only for projects that do not use `t3-kit-mcp`, and re-upload when `skill-rev` changes. If a `run-epic` or `save-queue` input, output or outcome looks different from what is written here, call `kit_get_workflow_contract("run-epic")` (or `"save-queue"`) and follow the contract; use `kit_check_updates` to see whether the kit (`installedRef` tag or SHA vs `latestRef`), the Mac's installed workflows or the companion repos (`installedRepos` vs `latestRepos` for `t3boat`, `t3-relay`, `t3-board`) are behind. Its `changedAreas` names what moved; the fix is one command on the Mac: `node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --channel stable --all` (installs workflows and skills, then moves each drifted companion repo to its pin with tests and rollback).
 
 **Three core rules:**
 1. **Claude never merges PRs.** `AGENTS.md` `## Merge rules` (`who:`) on `origin/<default>` decides the mode: **`who: parent` = YOLO** (`run-epic` merges locally on the Mac after green CI + QA); **`who: owner-only` or missing = SAFE** (owner merges on GitHub).

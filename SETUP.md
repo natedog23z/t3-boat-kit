@@ -146,6 +146,26 @@ ls -l ~/.t3/workflows/run-epic.ts ~/.t3/workflows/save-queue.ts   # both present
 
 `t3 workflow list` lists workflow **runs**, so it stays empty until the first run. The workflows themselves are proven in Rung 2 (`save-queue`) and Rung 4 (`run-epic`).
 
+**1h. Stay in sync automatically:**
+
+- **Notification:** the Chief of Staff's 07:00 daily routine (Pillar 4) calls `kit_check_updates` and, only when a new `v*` tag, companion repo pin or workflow version ships, posts a 3-line **Kit update available** note with what changed and the one-line update command:
+  ```bash
+  /opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --channel stable --all
+  ```
+  `--all` also moves `t3boat`, `t3-relay` and `t3-board` to their `versions.json` pins once Pillars 2, 4 and 5 have cloned them (tests run first, a failure rolls back, a dirty checkout is skipped). `--check-only --json` shows what is installed without changing anything.
+- **Optional hands-off sync:** ask the human first, then install a LaunchAgent that runs `sync.mjs --channel stable --all --if-idle` daily at 05:00 and quietly skips any day an epic or Boat VM is active (logs: `~/Library/Logs/t3-kit-sync.log`):
+  ```bash
+  ~/t3-workflow/repos/t3-boat-kit/scripts/install-sync-agent.sh --dry-run   # preview the plist
+  ~/t3-workflow/repos/t3-boat-kit/scripts/install-sync-agent.sh             # install (--uninstall removes it)
+  ```
+
+**1i. Optional (recommended): Background browser & native macOS computer use (`browse` + `cua-driver`):**
+
+For logged-in Chrome work (Vercel/GitHub/1Password/Passkeys) and native macOS apps without stealing window focus, follow [skills/mac-browser-computer-use/SKILL.md](./skills/mac-browser-computer-use/SKILL.md) (already symlinked into `~/.agents/skills`, `~/.claude/skills` and `~/.codex/skills` by 1g, and served live by `t3-kit-mcp` via `kit_get_skill("mac-browser-computer-use")`):
+1. Install OpenCode `browse` (`curl -fsSL https://opencode.ai/browse/install | bash && ~/.local/bin/browse install -y`), have the human pair the Chrome Web Store extension (`mfnicocicmmlkpjnaffgihfjhdgjkdjg`) once over ECDH, confirm `~/.local/bin/browse status --json` shows `"connected": true`, and register `browse` centrally in T3 Code (`t3_mcp_server_update` with `command: <expanded $HOME>/.local/bin/browse`, `args: ["mcp"]`). Remind the human to turn Chrome remote debugging OFF if it was previously enabled.
+2. Install `cua-driver` (`/bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)"`) and start it in embedded background mode (`--embedded --no-permissions-gate --no-overlay`) so it inherits Accessibility and Screen Recording grants with zero overlay.
+3. Run the zero-focus-steal verification in [skills/mac-browser-computer-use/SKILL.md](./skills/mac-browser-computer-use/SKILL.md) (background HN tab via `browse execute` + read-only `cua-driver call get_window_state`, confirming System Events frontmost app never changes).
+
 ---
 
 ### Pillar 2: Boat.dev & `t3boat` MCP

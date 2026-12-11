@@ -18,7 +18,7 @@ Claude is the primary outer-loop orchestrator for the kit, reachable from deskto
 [`t3-kit-mcp`](../mcp/README.md) is a hosted, read-only MCP server built from this repo's `mcp/` folder. Add it to Claude as a custom connector and every project reads the kit live:
 
 - `kit_get_skill("t3-claude-manager")` returns the current skill, so the Slim MCP Bootstrap project instructions never need re-pasting and the skill never needs re-uploading.
-- `kit_get_prompt` returns `project-instructions`, `routine-prompt` and `claude-readme`; `kit_get_workflow_contract("run-epic")` returns the workflow's input schema, outcomes and model profiles from [workflows/manifest.json](../workflows/manifest.json); `kit_check_updates` compares installed versions with the latest; `kit_catalog` lists everything.
+- `kit_get_prompt` returns `project-instructions`, `routine-prompt` and `claude-readme`; `kit_get_workflow_contract("run-epic")` returns the workflow's input schema, outcomes and model profiles from [workflows/manifest.json](../workflows/manifest.json); `kit_check_updates` compares the installed kit tag/SHA, workflow versions and companion repo SHAs (`t3boat`, `t3-relay`, `t3-board`) with the latest and returns `changedAreas` plus a one-line `syncCommand`; `kit_catalog` lists everything.
 - `https://<kit-mcp-host>/mcp` serves the **`stable`** channel (newest `v*` release tag; recommended). `https://<kit-mcp-host>/mcp?channel=main` serves live `main` for kit maintainers.
 
 Without `t3-kit-mcp`, use the **Standalone** instructions and upload [skill/SKILL.md](./skill/SKILL.md) by hand; re-upload whenever its `skill-rev` changes.
@@ -26,6 +26,8 @@ Without `t3-kit-mcp`, use the **Standalone** instructions and upload [skill/SKIL
 ## Workflows on the Mac: `workflows/` + `scripts/sync.mjs`
 
 `run-epic` ([run-epic.ts](../workflows/run-epic.ts), v3) and `save-queue` ([save-queue.ts](../workflows/save-queue.ts), v1) live in this repo. `node scripts/sync.mjs` installs them into `~/.t3/workflows/` (T3 hot-reloads that folder; turn on **Settings → Labs → Workflows**) and links the shared skills, refusing to run while a Boat sandbox or workflow run is active. Claude starts both through the T3 Connect **`Workflow runs`** tool.
+
+**Staying in sync is one command:** `node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --channel stable --all` (or `--ref <40-char-sha> --all`) moves the kit to the newest release, syncs workflows and skills, and moves each drifted companion repo to its `versions.json` pin (install + tests, rollback on failure, `t3-relay` restart). `--check-only --json` reports what is installed without changing anything. The Chief of Staff's 07:00 check tells you when an update is out; for hands-off updates, `scripts/install-sync-agent.sh` installs an optional LaunchAgent that runs `sync.mjs --channel stable --all --if-idle` daily at 05:00 and skips any day an epic or Boat VM is active.
 
 ## YOLO vs SAFE mode (decided per repo in `AGENTS.md`)
 
@@ -48,7 +50,7 @@ The Launch Card can tighten a YOLO repo to SAFE (`mode: "safe"`) for one run, ne
 
 ## Projects
 
-- **Chief of Staff project:** watch-only fallback for unrouted events and cross-repo questions, plus a scheduled health check every 6 hours and at 07:00 (pinned to **Sonnet**) that acts as a dead-man's switch when the Mac or `t3-relay` is down and can call `kit_check_updates` to flag a stale install. It never holds a repo's write lock.
+- **Chief of Staff project:** watch-only fallback for unrouted events and cross-repo questions, plus a scheduled health check every 6 hours and at 07:00 (pinned to **Sonnet**) that acts as a dead-man's switch when the Mac or `t3-relay` is down and, once a day at 07:00, calls `kit_check_updates` and posts a 3-line **Kit update available** note (what changed + the one-line `sync.mjs --channel stable --all` command) only when a new tag, companion repo pin or workflow version is out. It never holds a repo's write lock.
 - **One manager project per repo:** the Slim MCP Bootstrap (or Standalone) instructions from [project-instructions.md](./project-instructions.md), the T3 Connect, GitHub and `t3-kit-mcp` connectors, **Project Coordinator ON**, and one API-triggered scheduled routine created from inside a project thread with [routine-prompt.md](./routine-prompt.md), pinned to **Sonnet** so routine wakes do not burn the Max plan's 5-hour and weekly quota.
 
 ## `t3-board` Mission Control

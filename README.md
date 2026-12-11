@@ -40,11 +40,13 @@ Replace `<RELEASE_TAG>` with the latest dated release tag in [CHANGELOG.md](./CH
 ## Update
 
 - **Claude skill and prompts:** automatic through `t3-kit-mcp` (`stable` follows release tags, `?channel=main` follows `main`).
-- **Local workflows, skills and companion repos:** tell your coding agent:
+- **Local workflows, skills and companion repos:** one command on the Mac:
 
-  > Follow `~/t3-workflow/repos/t3-boat-kit/UPDATE.md` to update my workflow kit to `<40-char-commit-sha>`.
+  ```bash
+  /opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --channel stable --all
+  ```
 
-  `scripts/sync.mjs` refuses to run while a Boat sandbox or a T3 workflow run is active, and updates never overwrite your local config or Keychain secrets. See [UPDATE.md](./UPDATE.md).
+  (or `--ref <40-char-sha> --all` to pin an exact commit). It moves the kit to the newest release tag, installs workflows and skills, and moves `t3boat`, `t3-relay` and `t3-board` to their `versions.json` pins (install + tests, rollback on failure, `t3-relay` restart; dirty checkouts are skipped). It refuses to run while a Boat sandbox or a T3 workflow run is active, and never overwrites your local config or Keychain secrets. The Chief of Staff's 07:00 check tells you when an update ships; [scripts/install-sync-agent.sh](./scripts/install-sync-agent.sh) optionally runs the sync daily at 05:00 when nothing is active. Or tell your coding agent: *"Follow `~/t3-workflow/repos/t3-boat-kit/UPDATE.md` to update my workflow kit to `<40-char-commit-sha>`."* See [UPDATE.md](./UPDATE.md).
 
 ## Customization
 
@@ -88,8 +90,10 @@ This repository is canonical for `workflows/`, `claude/`, `skills/` and `grokbot
   - [skills/cloud-epic-workflow/SKILL.md](./skills/cloud-epic-workflow/SKILL.md) — Cloud Boat epic orchestration
   - [skills/cloud-epic-quirks/SKILL.md](./skills/cloud-epic-quirks/SKILL.md) — Dated provider commands and known quirks
   - [skills/local-epic-workflow/SKILL.md](./skills/local-epic-workflow/SKILL.md) — Local worktree epic orchestration
+  - [skills/mac-browser-computer-use/SKILL.md](./skills/mac-browser-computer-use/SKILL.md) — Background browser (`OpenCode browse`) and native macOS computer use (`cua-driver`) setup, routing rules and zero-focus-steal verification
 - `scripts/` — Tools the workflow runs:
-  - [scripts/sync.mjs](./scripts/sync.mjs) — Installs workflows and skills locally behind an active-work gate and reports companion-repo drift (`--dry-run`, `--if-idle`, `--channel`, `--ref`, `--json`; `node scripts/sync.mjs --help`)
+  - [scripts/sync.mjs](./scripts/sync.mjs) — Installs workflows and skills locally behind an active-work gate, reports companion-repo drift and, with `--all`, updates drifted companion repos with tests and rollback (`--dry-run`, `--if-idle`, `--channel`, `--ref`, `--all`, `--no-restart`, `--check-only`, `--json`; `node scripts/sync.mjs --help`)
+  - [scripts/install-sync-agent.sh](./scripts/install-sync-agent.sh) — Optional macOS LaunchAgent: `sync.mjs --channel stable --all --if-idle` daily at 05:00 (`--channel`, `--hour`, `--minute`, `--label`, `--dry-run`, `--uninstall`)
   - [scripts/fixtures/sync/](./scripts/fixtures/sync/run.mjs) — Sync fixtures; CI runs them with `node scripts/fixtures/sync/run.mjs`
   - [scripts/preflight.mjs](./scripts/preflight.mjs) — Epic preflight (Node ≥ 23.6, no dependencies): blocks on an allowlist overlap with a running epic, a second migration in flight or an unavailable model; asks for a brief fix on a missing allowlist path or a branch that breaks `branchPattern`; warns on malformed `## Merge rules`, CI not required, or unavailable branch-protection data. Inputs and usage: [run brief section 1](./grokbot/run-brief-template.md) and `node scripts/preflight.mjs --help`.
   - [scripts/fixtures/preflight/](./scripts/fixtures/preflight/README.md) — One fixture per finding with its expected result; CI runs them with `node scripts/fixtures/preflight/run.mjs`

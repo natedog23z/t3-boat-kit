@@ -257,6 +257,9 @@ test("8. usage errors exit 2", (expect) => {
   expect(sync(home, ["--skip-git", "--channel", "main"]).code === 2, "--skip-git with --channel accepted");
   expect(sync(home, ["--ref", "-x"]).code === 2, "bad --ref accepted");
   expect(sync(home, ["--bogus"]).code === 2, "unknown flag accepted");
+  expect(sync(home, ["--check-only", "--all"]).code === 2, "--check-only with --all accepted");
+  expect(sync(home, ["--check-only", "--channel", "stable"]).code === 2, "--check-only with --channel accepted");
+  expect(sync(home, ["--no-restart"]).code === 2, "--no-restart without --all accepted");
   expect(Object.keys(snapshot(home)).length === 0, "usage error wrote files");
 });
 
@@ -365,6 +368,7 @@ test("12. CI hygiene rules pass on workflows/ and the sync files", (expect) => {
   const files = [
     ...fs.readdirSync(path.join(repo, "workflows")).map((f) => path.join("workflows", f)),
     path.join("scripts", "sync.mjs"),
+    path.join("scripts", "install-sync-agent.sh"),
     ...fs.readdirSync(here).map((f) => path.join("scripts", "fixtures", "sync", f)),
   ];
   for (const rel of files) {
@@ -374,6 +378,194 @@ test("12. CI hygiene rules pass on workflows/ and the sync files", (expect) => {
   }
   expect((fs.statSync(script).mode & 0o111) !== 0, "scripts/sync.mjs is not executable");
   expect(fs.readFileSync(script, "utf8").startsWith("#!/usr/bin/env node\n"), "sync.mjs shebang");
+});
+
+// ---------- Companion repos (--all) and --check-only ----------
+
+const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
+function gitc(cwd, ...args) {
+  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", env: GIT_ENV });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+// A home with companion repos cloned from local origins and detached at an old commit, and a small kit
+// (a git repo tagged v9.9.9) whose versions.json pins each repo to the origin's newer commit.
+function companionFixture(dirs = ["t3boat", "t3-relay"]) {
+  const id = ++counter;
+  const home = path.join(tmpRoot, `home-${id}`);
+  fs.mkdirSync(home);
+  const repos = {};
+  for (const dir of dirs) {
+    const origin = path.join(tmpRoot, `origin-${dir}-${id}`);
+    fs.mkdirSync(origin);
+    gitc(origin, "init", "-q", "-b", "main");
+    fs.writeFileSync(path.join(origin, "app.txt"), "v1\n");
+    gitc(origin, "add", "-A");
+    gitc(origin, "commit", "-qm", "v1");
+    const old = gitc(origin, "rev-parse", "HEAD");
+    fs.writeFileSync(path.join(origin, "app.txt"), "v2\n");
+    gitc(origin, "commit", "-qam", "v2");
+    const pinned = gitc(origin, "rev-parse", "HEAD");
+    const clone = path.join(home, "t3-workflow", "repos", dir);
+    fs.mkdirSync(path.dirname(clone), { recursive: true });
+    gitc(tmpRoot, "clone", "-q", origin, clone);
+    gitc(clone, "checkout", "-q", "--detach", old);
+    repos[dir] = { path: clone, old, pinned };
+  }
+  const kit = path.join(tmpRoot, `kit-${id}`);
+  fs.mkdirSync(path.join(kit, "workflows"), { recursive: true });
+  fs.mkdirSync(path.join(kit, "skills", "demo-skill"), { recursive: true });
+  fs.writeFileSync(path.join(kit, "skills", "demo-skill", "SKILL.md"), "---\nname: demo-skill\n---\n");
+  fs.writeFileSync(path.join(kit, "workflows", "demo.ts"), 'workflow("demo", { version: 2 });\n');
+  const camel = { t3boat: "t3boat", "t3-relay": "t3Relay", "t3-board": "t3Board" };
+  const pins = Object.fromEntries(Object.entries(repos).map(([dir, r]) => [camel[dir], { repo: `owner/${dir}`, sha: r.pinned }]));
+  fs.writeFileSync(path.join(kit, "versions.json"), JSON.stringify({ release: "9.9.9", repos: pins }));
+  gitc(kit, "init", "-q", "-b", "main");
+  gitc(kit, "add", "-A");
+  gitc(kit, "commit", "-qm", "kit");
+  gitc(kit, "tag", "v9.9.9");
+  const plist = path.join(home, "Library", "LaunchAgents", "com.example.t3-relay.plist");
+  fs.mkdirSync(path.dirname(plist), { recursive: true });
+  fs.writeFileSync(plist, "<plist/>\n");
+  const testLog = path.join(tmpRoot, `test-hook-${id}.log`);
+  const restartLog = path.join(tmpRoot, `restart-${id}.log`);
+  const env = {
+    T3_KIT_SYNC_REPO_TEST_CMD: `echo "$1 $2 $3" >> "${testLog}"; [ "$1" != "$FAIL_REPO" ]`,
+    T3_KIT_SYNC_RESTART_CMD: `echo "$1" >> "${restartLog}"`,
+    FAIL_REPO: "",
+  };
+  const readLog = (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8").trim().split("\n").filter(Boolean) : []);
+  return { home, kit, repos, env, testLines: () => readLog(testLog), restartLines: () => readLog(restartLog) };
+}
+
+const head = (dir) => gitc(dir, "rev-parse", "HEAD");
+const driftOf = (r, repo) => r.json?.drift.find((d) => d.repo === repo);
+
+test("13. --all moves drifted companion repos to their pins, runs the test hook and restarts t3-relay", (expect) => {
+  const f = companionFixture();
+  const r = sync(f.home, ["--all"], f.env, f.kit);
+  expect(r.code === 0, `exit ${r.code}: ${r.stdout}${r.stderr}`);
+  for (const dir of ["t3boat", "t3-relay"]) {
+    expect(head(f.repos[dir].path) === f.repos[dir].pinned, `${dir} not at its pin`);
+    expect(driftOf(r, dir)?.status === "updated", `${dir} status ${driftOf(r, dir)?.status}`);
+  }
+  expect(driftOf(r, "t3-board")?.status === "not-installed", "t3-board should stay not-installed");
+  const lines = f.testLines();
+  expect(lines.includes(`t3boat ${f.repos.t3boat.old} ${f.repos.t3boat.pinned}`), `test hook args: ${lines}`);
+  expect(lines.includes(`t3-relay ${f.repos["t3-relay"].old} ${f.repos["t3-relay"].pinned}`), `test hook args: ${lines}`);
+  expect(JSON.stringify(f.restartLines()) === JSON.stringify(["com.example.t3-relay"]), `restarts: ${f.restartLines()}`);
+  expect(driftOf(r, "t3-relay")?.restart === "restarted", "t3-relay restart not reported");
+  expect(r.json?.nextActions.some((a) => a.includes("Toggle t3boat off/on")), "t3boat next action missing");
+
+  // A second run finds everything at its pin and does nothing; --no-restart never restarts.
+  const again = sync(f.home, ["--all", "--no-restart"], f.env, f.kit);
+  expect(again.code === 0, `second run exit ${again.code}`);
+  expect(driftOf(again, "t3-relay")?.status === "match", "second run should report match");
+  expect(f.testLines().length === 2 && f.restartLines().length === 1, "second run ran hooks again");
+});
+
+test("13b. --all --no-restart updates t3-relay without restarting it", (expect) => {
+  const f = companionFixture(["t3-relay"]);
+  const r = sync(f.home, ["--all", "--no-restart"], f.env, f.kit);
+  expect(r.code === 0, `exit ${r.code}`);
+  expect(head(f.repos["t3-relay"].path) === f.repos["t3-relay"].pinned, "t3-relay not updated");
+  expect(f.restartLines().length === 0, "restarted despite --no-restart");
+  expect(r.json?.nextActions.some((a) => a.includes("--no-restart")), "no restart reminder");
+});
+
+test("14. --all --dry-run changes no companion repo, runs no hook and restarts nothing", (expect) => {
+  const f = companionFixture();
+  const before = snapshot(f.home);
+  const r = sync(f.home, ["--all", "--dry-run"], f.env, f.kit);
+  expect(r.code === 0, `exit ${r.code}: ${r.stdout}${r.stderr}`);
+  for (const dir of ["t3boat", "t3-relay"]) {
+    expect(head(f.repos[dir].path) === f.repos[dir].old, `${dir} moved in a dry run`);
+    expect(driftOf(r, dir)?.status === "planned", `${dir} status ${driftOf(r, dir)?.status}`);
+  }
+  expect(driftOf(r, "t3-relay")?.actions.some((a) => a.startsWith("git checkout --quiet --detach")), "no planned checkout");
+  expect(f.testLines().length === 0 && f.restartLines().length === 0, "dry run ran a hook");
+  expect(JSON.stringify(snapshot(f.home)) === JSON.stringify(before), "dry run changed the home tree");
+});
+
+test("15. --all skips a dirty companion repo and keeps its edits", (expect) => {
+  const f = companionFixture();
+  const file = path.join(f.repos.t3boat.path, "app.txt");
+  fs.writeFileSync(file, "my local edit\n");
+  const r = sync(f.home, ["--all"], f.env, f.kit);
+  expect(r.code === 0, `exit ${r.code}: ${r.stdout}`);
+  expect(driftOf(r, "t3boat")?.status === "skipped-dirty", `t3boat status ${driftOf(r, "t3boat")?.status}`);
+  expect(head(f.repos.t3boat.path) === f.repos.t3boat.old, "dirty t3boat moved");
+  expect(fs.readFileSync(file, "utf8") === "my local edit\n", "local edit lost");
+  expect(r.json?.warnings.some((w) => w.startsWith("t3boat: skipped")), "no dirty warning");
+  expect(driftOf(r, "t3-relay")?.status === "updated", "clean t3-relay should still update");
+});
+
+test("16. --all rolls a companion repo back when its tests fail and exits 3", (expect) => {
+  const f = companionFixture();
+  const r = sync(f.home, ["--all"], { ...f.env, FAIL_REPO: "t3-relay" }, f.kit);
+  expect(r.code === 3, `exit ${r.code}, expected 3`);
+  expect(r.json?.result === "companion-failed", `result ${r.json?.result}`);
+  expect(driftOf(r, "t3-relay")?.status === "failed-rolled-back", `t3-relay status ${driftOf(r, "t3-relay")?.status}`);
+  expect(head(f.repos["t3-relay"].path) === f.repos["t3-relay"].old, "t3-relay not rolled back");
+  expect(f.restartLines().length === 0, "restarted a failed t3-relay");
+  expect(driftOf(r, "t3boat")?.status === "updated", "t3boat should still update");
+  expect(head(f.repos.t3boat.path) === f.repos.t3boat.pinned, "t3boat not at its pin");
+});
+
+test("17. --check-only --json reports kit, workflows and drift with zero writes, even with active work", (expect) => {
+  const f = companionFixture();
+  const installed = sync(f.home, [], {}, f.kit);
+  expect(installed.code === 0, `setup sync exit ${installed.code}`);
+  fs.writeFileSync(path.join(f.home, ".t3", "workflows", "demo.ts"), 'workflow("demo", { version: 1 });\n');
+  const before = { home: snapshot(f.home), kit: snapshot(f.kit) };
+  const r = sync(f.home, ["--check-only"], { ...f.env, MOCK_WF_RUNNING: JSON.stringify([{ runId: "r1" }]), MOCK_FAIL: "1" }, f.kit);
+  expect(r.code === 0, `exit ${r.code}: ${r.stdout}${r.stderr}`);
+  expect(r.json?.result === "check-only", `result ${r.json?.result}`);
+  expect(r.json?.kit?.sha === head(f.kit) && r.json?.kit?.tag === "v9.9.9" && r.json?.kit?.release === "9.9.9", `kit ${JSON.stringify(r.json?.kit)}`);
+  const wf = r.json?.workflows.find((w) => w.file === "demo.ts");
+  expect(wf?.status === "differs" && wf?.kitVersion === 2 && wf?.installedVersion === 1, `workflow ${JSON.stringify(wf)}`);
+  for (const dir of ["t3boat", "t3-relay"]) {
+    const d = driftOf(r, dir);
+    expect(d?.status === "needs-update" && d?.installed === f.repos[dir].old && d?.pinned === f.repos[dir].pinned, `${dir} drift ${JSON.stringify(d)}`);
+  }
+  expect(r.json?.gate === undefined, "check-only should not run the gate");
+  expect(JSON.stringify(snapshot(f.home)) === JSON.stringify(before.home), "check-only changed the home tree");
+  expect(JSON.stringify(snapshot(f.kit)) === JSON.stringify(before.kit), "check-only changed the kit");
+  expect(f.testLines().length === 0 && f.restartLines().length === 0, "check-only ran a hook");
+});
+
+test("18. install-sync-agent.sh --dry-run prints a valid daily plist and writes nothing", (expect) => {
+  const installer = path.join(repo, "scripts", "install-sync-agent.sh");
+  expect((fs.statSync(installer).mode & 0o111) !== 0, "install-sync-agent.sh is not executable");
+  const home = newHome();
+  const runInstaller = (...args) => spawnSync("bash", [installer, ...args], { encoding: "utf8", env: { ...process.env, HOME: home } });
+  const r = runInstaller("--dry-run");
+  expect(r.status === 0, `exit ${r.status}: ${r.stderr}`);
+  const xml = r.stdout;
+  // Well-formed: every element closes in order (no XML library needed, so this also runs on Linux CI).
+  const stack = [];
+  const body = xml.replace(/<\?xml[^>]*\?>/, "").replace(/<!DOCTYPE[^>]*>/, "");
+  for (const m of body.matchAll(/<(\/?)([A-Za-z]+)[^>]*?(\/?)>/g)) {
+    if (m[3]) continue;
+    if (m[1]) expect(stack.pop() === m[2], `unbalanced </${m[2]}>`);
+    else stack.push(m[2]);
+  }
+  expect(stack.length === 0, `unclosed elements: ${stack}`);
+  const lint = spawnSync("plutil", ["-lint", "-"], { input: xml, encoding: "utf8" });
+  if (!lint.error) expect(lint.status === 0, `plutil -lint: ${lint.stdout}${lint.stderr}`);
+  const strings = [...xml.matchAll(/<string>([^<]*)<\/string>/g)].map((m) => m[1]);
+  expect(strings.includes("com.t3workflow.t3-kit-sync"), "default label missing");
+  expect(strings.includes(path.join(repo, "scripts", "sync.mjs")), "sync.mjs path missing");
+  for (const arg of ["--channel", "stable", "--all", "--if-idle"]) expect(strings.includes(arg), `missing ${arg}`);
+  expect(/<key>StartCalendarInterval<\/key>\s*<dict>\s*<key>Hour<\/key>\s*<integer>5<\/integer>\s*<key>Minute<\/key>\s*<integer>0<\/integer>/.test(xml), "StartCalendarInterval 05:00 missing");
+  expect(strings.includes(path.join(home, "Library", "Logs", "t3-kit-sync.log")), "log path missing");
+  const custom = runInstaller("--dry-run", "--channel", "main", "--hour", "7", "--minute", "30", "--label", "com.example.kit-sync");
+  expect(custom.status === 0 && custom.stdout.includes("<string>main</string>") && custom.stdout.includes("<integer>7</integer>") && custom.stdout.includes("<integer>30</integer>") && custom.stdout.includes("<string>com.example.kit-sync</string>"), "custom flags not applied");
+  for (const bad of [["--hour", "24"], ["--minute", "60"], ["--channel", "beta"], ["--label", "a b"], ["--bogus"]]) {
+    expect(runInstaller("--dry-run", ...bad).status === 2, `${bad.join(" ")} accepted`);
+  }
+  expect(Object.keys(snapshot(home)).length === 0, "dry run wrote into HOME");
 });
 
 fs.rmSync(tmpRoot, { recursive: true, force: true });

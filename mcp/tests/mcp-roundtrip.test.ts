@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { startDevServer } from "../src/dev-server.js";
 import { LocalKitSource } from "../src/source.js";
-import { CLAUDE_SKILL, MANIFEST, connectClient, fullKit, textOf, writeKit } from "./helpers.js";
+import { CLAUDE_SKILL, MANIFEST, REPO_PINS, connectClient, fullKit, textOf, writeKit } from "./helpers.js";
 
 const resourceText = (r: { contents: object[] }) => String((r.contents[0] as { text?: unknown } | undefined)?.text ?? "");
 
@@ -164,6 +164,49 @@ describe("MCP round trip (local kit)", () => {
 
     const nothing = await client.callTool({ name: "kit_check_updates", arguments: {} });
     assert.equal((nothing.structuredContent as Record<string, unknown>).upToDate, null);
+  });
+
+  test("kit_check_updates tracks companion repos, the installed ref and changed areas", async () => {
+    const base = await client.callTool({ name: "kit_check_updates", arguments: {} });
+    const b = base.structuredContent as Record<string, unknown>;
+    assert.deepEqual(b.latestRepos, { t3boat: REPO_PINS.t3boat, t3Relay: REPO_PINS.t3Relay, t3Board: null });
+    assert.equal(b.refCurrent, null);
+    assert.deepEqual(b.outdatedRepos, []);
+    assert.deepEqual(b.changedAreas, []);
+    assert.equal(b.upToDate, null);
+    assert.match(String(b.syncCommand), /sync\.mjs .* --all \(or follow/);
+
+    const oldRelay = "e".repeat(40);
+    const drifted = await client.callTool({
+      name: "kit_check_updates",
+      arguments: {
+        installedRef: "local",
+        installedRepos: { t3boat: REPO_PINS.t3boat, t3Relay: oldRelay, t3Board: "f".repeat(40) },
+        workflowVersions: { "run-epic": 2 },
+      },
+    });
+    const d = drifted.structuredContent as Record<string, unknown>;
+    assert.equal(d.refCurrent, true, "installedRef equal to the served ref is current");
+    // t3Board has no valid pin, so it is never reported as outdated.
+    assert.deepEqual(d.outdatedRepos, [{ repo: "t3Relay", installed: oldRelay, latest: REPO_PINS.t3Relay }]);
+    assert.deepEqual(d.changedAreas, ["t3-relay", "run-epic", "save-queue"]);
+    assert.equal(d.upToDate, false);
+    assert.match(textOf(drifted), /outdated repos: t3-relay eeeeeeeeeeee→cccccccccccc/);
+    assert.match(String(d.syncCommand), /--all/);
+
+    const reposOnly = await client.callTool({
+      name: "kit_check_updates",
+      arguments: { installedRepos: { t3boat: REPO_PINS.t3boat, t3Relay: REPO_PINS.t3Relay } },
+    });
+    const r = reposOnly.structuredContent as Record<string, unknown>;
+    assert.equal(r.upToDate, true, "installedRepos alone is enough to compare");
+    assert.equal(r.syncCommand, null);
+
+    const otherRef = await client.callTool({ name: "kit_check_updates", arguments: { installedRef: "a".repeat(40) } });
+    const o = otherRef.structuredContent as Record<string, unknown>;
+    assert.equal(o.refCurrent, false);
+    assert.deepEqual(o.changedAreas, ["kit"]);
+    assert.equal(o.upToDate, false);
   });
 
   test("resources/list and resources/read serve every kit:// resource", async () => {
