@@ -76,7 +76,7 @@ Always launch epics through T3 **Workflow runs** (`start`), never `t3_thread_lau
   - `mode`: `"auto"` (from `AGENTS.md`) or `"safe"`
   - `builderMode`: `"boat"` (default) or `"local"`
 
-Models come from the Mac's `~/.config/t3-workflow/local.json` profile (`multi-model` by default: Antigravity Neon planner → Claude Opus 5.5 plan review & builder → Codex QA; or `claude-codex` / `claude-only`). Pass the optional `qaModel` input only when the owner asks for a different QA model for one run.
+Models come from the Mac's `~/.config/t3-workflow/local.json` profile (`multi-model` by default: Antigravity Neon planner & bookend QA → Claude Opus 5.5 plan review & builder; or `claude-codex` / `claude-only`). Pass the optional `qaModel` input only when the owner asks for a different QA model for one run.
 
 ## Event handoff & queue chaining
 

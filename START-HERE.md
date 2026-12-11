@@ -13,7 +13,7 @@ Welcome! This 2-minute guide gets the **Claude Projects → T3 Code Workflows �
 - Your own **GitHub** account.
 - Your own **[boat.dev](https://boat.dev)** account (free trial or paid plan; renting cloud VMs costs money and your agent asks before any spend). The kit assumes Boat's **$20 plan** and its limits: **100 concurrent sandboxes, 12 starts a minute, 60 an hour, 200 a day**. On a smaller plan (such as the free trial) expect more `blocked: capacity; retry-at <time>` waits.
 - **Claude Max** (for Claude Projects, Project Coordinator and API-triggered scheduled routines).
-- **AI providers signed in inside T3 Code**: **Claude + Codex + Antigravity** for the default `multi-model` profile (Neon plans, Opus 5.5 reviews and builds, Codex runs QA). No Antigravity? Set `"modelProfile": "claude-codex"`, or `"claude-only"` with no Codex, in `~/.config/t3-workflow/local.json`.
+- **AI providers signed in inside T3 Code**: **Claude + Antigravity** for the default `multi-model` profile (Neon plans and runs bookend review/QA; Opus 5.5 reviews the plan and builds). Prefer Codex for QA or have no Antigravity? Set `"modelProfile": "claude-codex"` (or `"claude-only"`) in `~/.config/t3-workflow/local.json`.
 - A **Vercel** account (free Hobby works) to host your `t3-board` Mission Control PWA, and optionally your own `t3-kit-mcp`.
 - **T3 Code ≥ 0.1.15** (installed during setup).
 
@@ -50,7 +50,7 @@ SETUP pillar 6 climbs a staged ladder so nothing costs money until the last rung
 
 Your agent does the terminal work. You step in for sign-ins, spending, OAuth grants and secrets (**never paste a key, token, fire URL or webhook secret into chat**; those go into hidden prompts in your own Terminal or browser):
 
-- **Pillar 1:** Xcode Command Line Tools / Homebrew password; `gh auth login --web`; install T3 Code, sign in, enable **Settings → Labs → Workflows** and **Linked environments**, sign in Claude, Codex and Antigravity; approve `t3 up --connect`.
+- **Pillar 1:** Xcode Command Line Tools / Homebrew password; `gh auth login --web`; install T3 Code, sign in, enable **Settings → Labs → Workflows** and **Linked environments**, sign in Claude and Antigravity (plus Codex if using `claude-codex`); approve `t3 up --connect`.
 - **Pillar 2 (`LOOK-AWAY`):** choose your Boat plan, run `boat onboard`, install Boat's GitHub App, sign in AI (or enter a spending-capped Anthropic key), and paste the Boat CI API key into the hidden Keychain prompt.
 - **Pillar 3 (`LOOK-AWAY`):** add the T3 Connect and `t3-kit-mcp` connectors in Claude.ai, approve the OAuth screen and set tool permissions.
 - **Pillar 4 (`LOOK-AWAY`):** create the Claude Projects and scheduled routine, then paste the routine's fire URL and one-time token into `t3-relay`'s hidden prompt.

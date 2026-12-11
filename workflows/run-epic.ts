@@ -21,7 +21,7 @@ const execFileAsync = promisify(execFile);
 const { workflow, step, agent, pullRequests, title, tags, subject, stop, store } = T3;
 
 const MAX_QA_ROUNDS = 3;
-const DEFAULT_QA_MODEL_ID = "gpt-6.2-sol";
+const DEFAULT_CODEX_QA_MODEL_ID = "gpt-6.2-sol";
 
 // ---------- Models ----------
 
@@ -39,6 +39,12 @@ interface ModelSet {
 
 type ModelProfile = "multi-model" | "claude-codex" | "claude-only";
 
+const neon = (modelId = "gemini-4-neon"): ModelSelection => ({
+  instanceId: "antigravity",
+  model: modelId,
+  options: [{ id: "thought_level", value: "medium" }],
+});
+
 const claude = (effort: "medium" | "high"): ModelSelection => ({
   instanceId: "claudeAgent",
   model: "claude-opus-5-5",
@@ -51,20 +57,22 @@ const codex = (modelId: string): ModelSelection => ({
   options: [{ id: "reasoningEffort", value: "medium" }],
 });
 
+function resolveQaOverride(modelId: string): ModelSelection {
+  if (modelId.startsWith("gemini-")) return neon(modelId);
+  if (modelId.startsWith("claude-")) return { ...claude("high"), model: modelId };
+  return codex(modelId);
+}
+
 const MODEL_PROFILES: Record<ModelProfile, ModelSet> = {
   "multi-model": {
-    planner: {
-      instanceId: "antigravity",
-      model: "gemini-4-neon",
-      options: [{ id: "thought_level", value: "medium" }],
-    },
+    planner: neon(),
     builder: claude("high"),
-    qa: codex(DEFAULT_QA_MODEL_ID),
+    qa: neon(),
   },
   "claude-codex": {
     planner: claude("medium"),
     builder: claude("high"),
-    qa: codex(DEFAULT_QA_MODEL_ID),
+    qa: codex(DEFAULT_CODEX_QA_MODEL_ID),
   },
   "claude-only": {
     planner: claude("medium"),
@@ -123,7 +131,7 @@ async function resolveModels(qaModelOverride: string | undefined): Promise<Model
   const builder = asModelSelection(overrides.builder) ?? base.builder;
   let qa = asModelSelection(overrides.qa) ?? base.qa;
   const qaId = qaModelOverride?.trim();
-  if (qaId) qa = qaId.startsWith("claude-") ? { ...claude("high"), model: qaId } : codex(qaId);
+  if (qaId) qa = resolveQaOverride(qaId);
   return { profile, planner, builder, qa };
 }
 
@@ -545,7 +553,7 @@ export default workflow(
     const fallback = MODEL_PROFILES["multi-model"];
     const plannerModel = pre.models?.planner ?? fallback.planner;
     const builderModel = pre.models?.builder ?? fallback.builder;
-    const qaModel = pre.models?.qa ?? codex(input.qaModel ?? DEFAULT_QA_MODEL_ID);
+    const qaModel = pre.models?.qa ?? (input.qaModel?.trim() ? resolveQaOverride(input.qaModel.trim()) : fallback.qa);
     const worktree = { type: "worktree", baseRef: `origin/${pre.baseBranch}`, startFromOrigin: true } as const;
 
     const plan1 = yield* agent("plan-v1", {
@@ -634,6 +642,7 @@ export default workflow(
       returns: BuildResult,
       brief: [
         `Build [${tag}] "${input.title}" in ${input.repo} from base ${pre.baseBranch} @ ${pre.baseSha} onto branch \`${branch}\`.`,
+        "Keep the implementation direct, readable, and proportionate to Plan v2 — no speculative abstractions, dead code, or over-engineered guards for unlikely edge cases.",
         "",
         "## Execution steps",
         ...builderInstructions,
@@ -691,16 +700,22 @@ export default workflow(
         timeout: "45 minutes",
         returns: QaVerdict,
         brief: [
-          `You are independent QA (round ${round} of ${MAX_QA_ROUNDS}) for [${tag}] PR #${prNumber} (${prUrl}) at exact head SHA \`${currentSha}\`.`,
+          `You are the bookend reviewer & QA (round ${round} of ${MAX_QA_ROUNDS}) for [${tag}] PR #${prNumber} (${prUrl}) at exact head SHA \`${currentSha}\`.`,
+          "Verify that the feature planned in Plan v2 actually works end to end as shipped, and catch real blockers or broken acceptance criteria — NOT contrived edge cases.",
           "",
           "## Setup",
           `1. Run \`git fetch origin ${branch} && git checkout ${currentSha}\` and confirm \`git rev-parse HEAD\` equals \`${currentSha}\`.`,
           "2. Do NOT edit or push repository files.",
           "",
-          "## Severity policy (real issues only — no nitpicks or weird contrived edge cases)",
-          "- `blocker`: build/typecheck broken, runtime crash / white screen, data loss, core feature completely broken.",
-          "- `major`: real user-facing bug or broken acceptance criterion introduced by this PR.",
-          "- `minor` / `nit`: follow-up polish only — put these in `followUps`, NEVER fail QA for them.",
+          "## Review & QA focus (shipped feature + real blockers only)",
+          "- Check the user-facing feature against Plan v2's goal and acceptance criteria, run required build/typecheck/tests, and verify the real code paths and runtime behavior.",
+          "- **Do NOT fail QA or request over-engineering** for theoretical or strange edge cases, unlikely race conditions, speculative future-proofing, or style preferences.",
+          "- If the PR works as intended with no real blockers or broken acceptance criteria, return `verdict: \"pass\"`. Keep `followUps` brief and only for genuinely worthwhile polish (no busywork).",
+          "",
+          "## Severity policy",
+          "- `blocker`: build/typecheck/tests broken, runtime crash / white screen, security or data-loss bug, or core shipped feature does not work.",
+          "- `major`: concrete, reproducible user-facing bug or broken acceptance criterion from Plan v2 introduced by this PR.",
+          "- `minor` / `nit`: optional polish or low-probability edge cases — put in `followUps` only if genuinely useful, NEVER fail QA for them.",
           `- Pre-existing baseline issues: if a finding reproduces identically on \`${pre.baseBranch}\` without this PR's changes, put it in \`followUps\` — NEVER fail QA for a pre-existing issue.`,
           "- Set `verdict: \"fail\"` ONLY if `blockers.length > 0 || majors.length > 0`. Otherwise `verdict: \"pass\"`.",
           "",

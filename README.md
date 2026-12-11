@@ -27,7 +27,7 @@ Single source of truth for the **Claude Projects → T3 Code Workflows → Boat.
 4. `t3-relay` forwards the workflow's end event to the project's Claude scheduled routine, which wakes a fresh thread to chain the next epic, and to **`t3-board`**, the Mission Control PWA that shows every stage live.
 5. **`t3-kit-mcp`** serves the latest Claude skill, prompts and workflow contracts to Claude (and optionally to T3 agents), so released kit changes reach your projects with no re-uploads.
 
-Default models come from the `multi-model` profile (Antigravity Neon planner, Claude Opus 5.5 reviewer and builder, Codex QA). Pick `claude-codex` or `claude-only` in `~/.config/t3-workflow/local.json` instead; see [workflows/manifest.json](./workflows/manifest.json).
+Default models come from the `multi-model` profile (Antigravity Neon planner & bookend review/QA, Claude Opus 5.5 reviewer and builder). Pick `claude-codex` or `claude-only` in `~/.config/t3-workflow/local.json` instead; see [workflows/manifest.json](./workflows/manifest.json).
 
 ## Install (for a first-time subscriber)
 

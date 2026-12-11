@@ -17,7 +17,7 @@ This runbook sets up an automated coding workflow driven from Claude:
 
 > Read `https://github.com/natedog23z/t3-boat-kit/blob/<RELEASE_TAG>/SETUP.md` and set this workflow up on my Mac. Stop and tell me in one clear line whenever a step needs me, and follow every LOOK-AWAY secret rule.
 
-**What you need (your own accounts only; never share credentials):** an always-on Mac (Mac mini recommended), GitHub, a [boat.dev](https://boat.dev) account, Claude Max, AI providers in T3 Code (Claude + Codex + Antigravity for the default `multi-model` profile; `claude-codex` and `claude-only` also work), and Vercel. See [START-HERE.md](./START-HERE.md).
+**What you need (your own accounts only; never share credentials):** an always-on Mac (Mac mini recommended), GitHub, a [boat.dev](https://boat.dev) account, Claude Max, AI providers in T3 Code (Claude + Antigravity for the default `multi-model` profile; `claude-codex` and `claude-only` also work), and Vercel. See [START-HERE.md](./START-HERE.md).
 
 ---
 
@@ -88,7 +88,7 @@ git rev-parse HEAD                             # record this 40-char SHA
 
 **1e. Create `~/.config/t3-workflow/local.json` (`0600`).** Ask the human three quick questions:
 1. Boat **free trial** (`true`) or **paid plan** (`false`)?
-2. Which model profile? **`multi-model`** (default: Antigravity Neon + Claude Opus 5.5 + Codex), **`claude-codex`** (no Antigravity), or **`claude-only`** (Claude for every role).
+2. Which model profile? **`multi-model`** (default: Antigravity Neon planner & bookend QA + Claude Opus 5.5 reviewer/builder), **`claude-codex`** (Claude planner/builder + Codex QA), or **`claude-only`** (Claude for every role).
 3. Your timezone (for example `America/Chicago`), used later in the Claude Project instructions.
 
 Write the non-secret config, **backing up and merging** so existing non-empty values are preserved:
@@ -127,7 +127,7 @@ chmod 600 ~/.config/t3-workflow/local.json
    "$T3_BIN" --version                         # MUST be >= 0.1.15
    ```
 3. Human enables **Settings → Labs → Workflows** and **Settings → Labs → Linked environments**.
-4. Human signs in the providers in **Settings → Providers**: **Claude**, **Codex** and **Antigravity** for `multi-model` (Claude + Codex for `claude-codex`; Claude only for `claude-only`).
+4. Human signs in the providers in **Settings → Providers**: **Claude** and **Antigravity** for `multi-model` (Claude + Codex for `claude-codex`; Claude only for `claude-only`).
 5. **T3 Connect:** confirm zero active T3 threads first (enabling Connect may restart T3 and stop running agent turns). Then either run `"$T3_BIN" up --connect` in Terminal (it asks before a restart), or have the human turn on **T3 Connect** in **Settings → Sharing & access**. Either way, keep **per-device approval ON**.
 
 **1g. Sync the kit's workflows and skills:**
