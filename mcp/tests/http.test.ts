@@ -103,7 +103,10 @@ describe("channel query routing", () => {
         assert.equal(data.latestRelease, "2026.12.5");
         assert.equal(data.latestRef, "v2026.12.5");
         assert.equal(data.latestSha, V5);
-        assert.equal(data.syncCommand, `Follow ~/t3-workflow/repos/t3-boat-kit/UPDATE.md to update to ${V5}`);
+        assert.equal(
+          data.syncCommand,
+          `node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --ref ${V5} (or follow ~/t3-workflow/repos/t3-boat-kit/UPDATE.md to update to ${V5})`,
+        );
 
         const main = await client.callTool({ name: "kit_check_updates", arguments: { installedRelease: "v2026.12.5", channel: "main" } });
         assert.equal((main.structuredContent as Record<string, unknown>).latestRelease, "2026.12.6");

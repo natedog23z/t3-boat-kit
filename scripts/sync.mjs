@@ -132,7 +132,13 @@ function parseJsonLoose(text) {
 }
 
 function findT3(home) {
-  const dirs = [...(process.env.PATH ?? "").split(path.delimiter), path.join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"];
+  const dirs = [
+    ...(process.env.PATH ?? "").split(path.delimiter),
+    path.join(home, ".t3", "bin"),
+    path.join(home, ".local", "bin"),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+  ];
   for (const dir of dirs) {
     if (!dir) continue;
     const candidate = path.join(dir, "t3");

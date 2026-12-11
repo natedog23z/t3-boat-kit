@@ -348,8 +348,15 @@ export function createKitServer(options: KitServerOptions): McpServer {
           ? releaseCurrent !== false && outdatedWorkflows.length === 0 && newWorkflows.length === 0
           : null;
         const target = resolved.sha ?? `<40-char SHA of ${resolved.ref}>`;
+        const syncFlag = resolved.sha
+          ? `--ref ${resolved.sha}`
+          : resolved.channel
+            ? `--channel ${resolved.channel}`
+            : `--ref ${resolved.ref}`;
         const syncCommand =
-          upToDate === true ? null : `Follow ~/t3-workflow/repos/t3-boat-kit/UPDATE.md to update to ${target}`;
+          upToDate === true
+            ? null
+            : `node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs ${syncFlag} (or follow ~/t3-workflow/repos/t3-boat-kit/UPDATE.md to update to ${target})`;
 
         const data = {
           upToDate,

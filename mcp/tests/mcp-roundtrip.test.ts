@@ -214,6 +214,8 @@ describe("MCP round trip against this repository's own checkout", () => {
       assert.match(data.release, /^(unreleased|\d{4}\.\d{2}\.\d+)$/);
       assert.ok(data.t3Skills.length >= 1, "at least one T3 skill");
       assert.ok(data.claudeSkills.length >= 1, "at least one Claude skill");
+      assert.ok(data.workflows.some((w: { name: string; version: number }) => w.name === "run-epic" && w.version === 3), "run-epic v3 present in real manifest");
+      assert.ok(data.workflows.some((w: { name: string; version: number }) => w.name === "save-queue" && w.version === 1), "save-queue v1 present in real manifest");
       for (const skill of [...data.claudeSkills, ...data.t3Skills]) {
         assert.ok(skill.name && skill.description, `${skill.path} has name and description`);
         const got = await client.callTool({ name: "kit_get_skill", arguments: { name: skill.name, surface: skill.surface } });
