@@ -21,7 +21,7 @@ const execFileAsync = promisify(execFile);
 const { workflow, step, agent, pullRequests, title, tags, subject, stop, store } = T3;
 
 const MAX_QA_ROUNDS = 3;
-const DEFAULT_CODEX_QA_MODEL_ID = "gpt-6.2-sol";
+const DEFAULT_CODEX_QA_MODEL_ID = "gpt-6.3-astra";
 
 // ---------- Models ----------
 

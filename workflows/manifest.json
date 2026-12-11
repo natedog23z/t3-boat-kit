@@ -17,7 +17,7 @@
         "goal": { "type": "string", "required": true, "description": "Concrete goal, scope and acceptance criteria." },
         "baseBranch": { "type": "string", "required": false, "default": null, "description": "Base branch override; defaults to the repo's GitHub default branch." },
         "mode": { "type": "string", "enum": ["auto", "safe"], "required": false, "default": "auto", "description": "\"safe\" forces owner handoff; never loosens AGENTS.md Merge rules." },
-        "qaModel": { "type": "string", "required": false, "default": null, "description": "Per-run QA model id override. Ids starting with \"gemini-\" run on antigravity (thought_level medium); \"claude-\" on claudeAgent (effort high); any other id on codex (reasoningEffort medium)." },
+        "qaModel": { "type": "string", "required": false, "default": null, "description": "Per-run QA model id override (for example \"gemini-4-neon\" or \"gpt-6.3-astra\"). Ids starting with \"gemini-\" run on antigravity (thought_level medium); \"claude-\" on claudeAgent (effort high); any other id on codex (reasoningEffort medium)." },
         "builderMode": { "type": "string", "enum": ["boat", "local"], "required": false, "default": "boat", "description": "Where the builder codes: a boat.dev VM or a local worktree." }
       },
       "output": {
@@ -59,7 +59,7 @@
           "planner": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "medium" }] },
           "builder": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "high" }] },
           "reviewer": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "high" }] },
-          "qa": { "instanceId": "codex", "model": "gpt-6.2-sol", "options": [{ "id": "reasoningEffort", "value": "medium" }] }
+          "qa": { "instanceId": "codex", "model": "gpt-6.3-astra", "options": [{ "id": "reasoningEffort", "value": "medium" }] }
         },
         "claude-only": {
           "planner": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "medium" }] },
