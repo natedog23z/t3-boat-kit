@@ -105,12 +105,31 @@ describe("channel query routing", () => {
         assert.equal(data.latestSha, V5);
         assert.equal(
           data.syncCommand,
-          `node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --ref ${V5} (or follow ~/t3-workflow/repos/t3-boat-kit/UPDATE.md to update to ${V5})`,
+          `node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --ref ${V5} --all (or follow ~/t3-workflow/repos/t3-boat-kit/UPDATE.md to update to ${V5})`,
         );
 
         const main = await client.callTool({ name: "kit_check_updates", arguments: { installedRelease: "v2026.12.5", channel: "main" } });
         assert.equal((main.structuredContent as Record<string, unknown>).latestRelease, "2026.12.6");
         assert.equal((main.structuredContent as Record<string, unknown>).upToDate, false);
+
+        // installedRef: equal tag or SHA is current, an older tag is behind, a newer tag is ahead (current).
+        const refCheck = async (installedRef: string, channel?: string) =>
+          (await client.callTool({ name: "kit_check_updates", arguments: { installedRef, ...(channel ? { channel } : {}) } }))
+            .structuredContent as Record<string, unknown>;
+        assert.equal((await refCheck("v2026.12.5")).refCurrent, true);
+        assert.equal((await refCheck(V5)).refCurrent, true);
+        assert.equal((await refCheck("v2026.12.6")).refCurrent, true);
+        assert.equal((await refCheck("2026.12.6")).refCurrent, true);
+        const behind = await refCheck("v2026.12.4");
+        assert.equal(behind.refCurrent, false);
+        assert.equal(behind.upToDate, false);
+        assert.deepEqual(behind.changedAreas, ["kit"]);
+        assert.equal(behind.syncCommand, `node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --ref ${V5} --all (or follow ~/t3-workflow/repos/t3-boat-kit/UPDATE.md to update to ${V5})`);
+        // A tag cannot be ordered against a branch: only an exact SHA match counts on main.
+        assert.equal((await refCheck("v2026.12.5", "main")).refCurrent, false);
+        assert.equal((await refCheck(MAIN, "main")).refCurrent, true);
+        // These versions.json files have no repos block.
+        assert.deepEqual(behind.latestRepos, { t3boat: null, t3Relay: null, t3Board: null });
       } finally {
         await client.close();
       }

@@ -56,8 +56,26 @@ const refArg = z
   .describe("Exact tag, branch or commit SHA to read instead of a channel.");
 
 const INSTRUCTIONS = `Read-only access to the t3-boat-kit: Claude skills, T3 skills, prompts/templates and workflow contracts.
-Start with kit_catalog to see what exists and which release/ref is being served. Fetch a skill with kit_get_skill, a prompt or template with kit_get_prompt, and workflow input/outcome contracts with kit_get_workflow_contract. Use kit_check_updates to compare an installed release and workflow versions against the channel.
+Start with kit_catalog to see what exists and which release/ref is being served. Fetch a skill with kit_get_skill, a prompt or template with kit_get_prompt, and workflow input/outcome contracts with kit_get_workflow_contract. Use kit_check_updates to compare an installed release or ref, workflow versions and companion repo SHAs (t3boat, t3-relay, t3-board) against the channel.
 Every result names the ref and commit SHA it was read from. Pass channel ("stable" or "main") or ref to override the connector URL's default.`;
+
+/** Companion repos as keyed in versions.json `repos`, and their checkout directory names. */
+const REPO_KEYS = ["t3boat", "t3Relay", "t3Board"] as const;
+type RepoKey = (typeof REPO_KEYS)[number];
+const REPO_DIRS: Record<RepoKey, string> = { t3boat: "t3boat", t3Relay: "t3-relay", t3Board: "t3-board" };
+const SHA_RE = /^[0-9a-f]{40}$/;
+/** A release tag (`v2026.12.6`, `v1.2`) or a bare dated release (`2026.12.6`). */
+const RELEASE_LIKE_RE = /^(?:v\d+(?:\.\d+)*|\d{4}\.\d{2}\.\d+)$/;
+
+/** The pinned companion repo SHAs from versions.json (`null` when missing or not a 40-char SHA). */
+function repoPins(versions: unknown): Record<RepoKey, string | null> {
+  const repos = (versions as { repos?: Record<string, { sha?: unknown } | undefined> } | null)?.repos;
+  const pin = (key: RepoKey) => {
+    const value = repos?.[key]?.sha;
+    return typeof value === "string" && SHA_RE.test(value) ? value : null;
+  };
+  return { t3boat: pin("t3boat"), t3Relay: pin("t3Relay"), t3Board: pin("t3Board") };
+}
 
 /** Picks the selector for one call: a tool ref wins, then a tool channel, then the URL defaults. */
 export function selectRef(defaults: RefSelector, args: { channel?: Channel | undefined; ref?: string | undefined }): RefSelector {
@@ -299,13 +317,22 @@ export function createKitServer(options: KitServerOptions): McpServer {
     {
       title: "Check for kit updates",
       description:
-        "Compare an installed kit release and local workflow versions against the channel's latest. Returns upToDate, latestRelease, latestRef, latestSha, outdatedWorkflows and a syncCommand.",
+        "Compare an installed kit release/ref, local workflow versions and companion repo SHAs (t3boat, t3-relay, t3-board) against the channel's latest. Returns upToDate, latestRelease, latestRef, latestSha, latestRepos, outdatedWorkflows, outdatedRepos, changedAreas and a syncCommand.",
       inputSchema: {
         installedRelease: z.string().max(64).optional().describe('Installed kit release, e.g. "2026.12.4" (versions.json release).'),
+        installedRef: z
+          .string()
+          .max(128)
+          .optional()
+          .describe('Installed kit tag or commit SHA, e.g. "v2026.12.6" or a 40-char SHA (git describe --tags / git rev-parse HEAD).'),
         workflowVersions: z
           .record(z.string(), z.number())
           .optional()
           .describe('Installed workflow versions by name, e.g. { "run-epic": 3 }.'),
+        installedRepos: z
+          .object({ t3boat: z.string().max(64).optional(), t3Relay: z.string().max(64).optional(), t3Board: z.string().max(64).optional() })
+          .optional()
+          .describe("Installed companion repo HEAD SHAs (40-char), keyed like versions.json repos: { t3boat, t3Relay, t3Board }."),
         channel: channelArg,
         ref: refArg,
       },
@@ -327,6 +354,15 @@ export function createKitServer(options: KitServerOptions): McpServer {
           else releaseCurrent = compareReleases(installed, latestRelease) >= 0;
         }
 
+        let refCurrent: boolean | null = null;
+        if (args.installedRef !== undefined) {
+          const installed = args.installedRef.trim();
+          if (installed === resolved.ref || (resolved.sha !== null && installed === resolved.sha)) refCurrent = true;
+          else if (RELEASE_LIKE_RE.test(installed) && RELEASE_LIKE_RE.test(resolved.ref)) {
+            refCurrent = compareReleases(installed, resolved.ref) >= 0;
+          } else refCurrent = false;
+        }
+
         const outdatedWorkflows: Array<{ name: string; installed: number; latest: number | string }> = [];
         const newWorkflows: Array<{ name: string; latest: number | string | null }> = [];
         if (args.workflowVersions) {
@@ -343,9 +379,34 @@ export function createKitServer(options: KitServerOptions): McpServer {
           }
         }
 
-        const checked = releaseCurrent !== null || args.workflowVersions !== undefined;
+        const latestRepos = repoPins(versions);
+        const outdatedRepos: Array<{ repo: RepoKey; installed: string; latest: string }> = [];
+        for (const key of REPO_KEYS) {
+          const installed = args.installedRepos?.[key];
+          const latest = latestRepos[key];
+          if (installed !== undefined && latest !== null && installed.trim().toLowerCase() !== latest) {
+            outdatedRepos.push({ repo: key, installed, latest });
+          }
+        }
+
+        const changedAreas = [
+          ...(releaseCurrent === false || refCurrent === false ? ["kit"] : []),
+          ...outdatedRepos.map((r) => REPO_DIRS[r.repo]),
+          ...outdatedWorkflows.map((w) => w.name),
+          ...newWorkflows.map((w) => w.name),
+        ];
+
+        const checked =
+          args.installedRelease !== undefined ||
+          args.installedRef !== undefined ||
+          args.workflowVersions !== undefined ||
+          args.installedRepos !== undefined;
         const upToDate = checked
-          ? releaseCurrent !== false && outdatedWorkflows.length === 0 && newWorkflows.length === 0
+          ? releaseCurrent !== false &&
+            refCurrent !== false &&
+            outdatedWorkflows.length === 0 &&
+            newWorkflows.length === 0 &&
+            outdatedRepos.length === 0
           : null;
         const target = resolved.sha ?? `<40-char SHA of ${resolved.ref}>`;
         const syncFlag = resolved.sha
@@ -356,28 +417,37 @@ export function createKitServer(options: KitServerOptions): McpServer {
         const syncCommand =
           upToDate === true
             ? null
-            : `node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs ${syncFlag} (or follow ~/t3-workflow/repos/t3-boat-kit/UPDATE.md to update to ${target})`;
+            : `node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs ${syncFlag} --all (or follow ~/t3-workflow/repos/t3-boat-kit/UPDATE.md to update to ${target})`;
 
         const data = {
           upToDate,
           installedRelease: args.installedRelease ?? null,
+          installedRef: args.installedRef ?? null,
           latestRelease,
           latestRef: resolved.ref,
           latestSha: resolved.sha,
           channel: resolved.channel,
+          releaseCurrent,
+          refCurrent,
+          latestRepos,
+          outdatedRepos,
           outdatedWorkflows,
           newWorkflows,
+          changedAreas,
           workflowManifestPresent: wf.present,
           syncCommand,
         };
         const summary =
           upToDate === null
-            ? `Latest on ${describeRef(resolved)}: release ${latestRelease ?? "(unknown)"}. Pass installedRelease or workflowVersions to compare.`
+            ? `Latest on ${describeRef(resolved)}: release ${latestRelease ?? "(unknown)"}. Pass installedRelease, installedRef, workflowVersions or installedRepos to compare.`
             : upToDate
               ? `Up to date with ${describeRef(resolved)} (release ${latestRelease ?? "(unknown)"}).`
-              : `Update available on ${describeRef(resolved)}: release ${latestRelease ?? "(unknown)"}` +
+              : `Update available on ${describeRef(resolved)}: release ${latestRelease ?? "(unknown)"}; changed: ${changedAreas.join(", ")}` +
                 (outdatedWorkflows.length ? `; outdated workflows: ${outdatedWorkflows.map((w) => `${w.name} ${w.installed}→${w.latest}`).join(", ")}` : "") +
                 (newWorkflows.length ? `; new workflows: ${newWorkflows.map((w) => w.name).join(", ")}` : "") +
+                (outdatedRepos.length
+                  ? `; outdated repos: ${outdatedRepos.map((r) => `${REPO_DIRS[r.repo]} ${r.installed.slice(0, 12)}→${r.latest.slice(0, 12)}`).join(", ")}`
+                  : "") +
                 `. ${syncCommand}`;
         return {
           content: [

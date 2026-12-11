@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Installs or updates the kit's T3 workflows and skills on this machine. Zero dependencies; Node >= 23.6.
 //
-//   node scripts/sync.mjs [--dry-run] [--if-idle] [--force] [--json]
+//   node scripts/sync.mjs [--dry-run] [--if-idle] [--force] [--json] [--all [--no-restart]]
 //                         [--channel stable|main | --ref <tag-or-40-char-sha> | --skip-git]
 //                         [--kit-dir <path>] [--home <path>]
+//   node scripts/sync.mjs --check-only [--json] [--kit-dir <path>] [--home <path>]
 //
 // What it does, in order:
 //   1. Active-work gate (skipped only with --force). Boat sandboxes: `<home>/t3boat-run/run-mcp.sh list`
@@ -20,10 +21,23 @@
 //      <kit>/skills/<name>. An existing real file or directory there is never replaced: it is reported as
 //      `skipped: existing non-symlink`.
 //   5. Drift report: compares git HEAD of <home>/t3-workflow/repos/{t3boat,t3-relay,t3-board} with the
-//      SHAs pinned in versions.json. Report only.
+//      SHAs pinned in versions.json. Report only, unless --all.
+//   6. --all: each companion repo reported `needs-update` is moved to its pinned SHA. A dirty checkout is
+//      skipped (`skipped-dirty`). Otherwise: git fetch origin, git checkout --detach <pinned>, install when
+//      the lockfile changed and run the repo's tests; on failure it checks the old SHA out again
+//      (`failed-rolled-back`). t3-relay's LaunchAgent (<home>/Library/LaunchAgents/*t3-relay*.plist) is
+//      restarted with `launchctl kickstart -k` unless --no-restart; t3boat and t3-board get a next action.
+//      Untracked and ignored files (.env, .env.local, routes.json, local.json, run-mcp.sh) and Keychain
+//      secrets are never touched. Test overrides: T3_KIT_SYNC_REPO_TEST_CMD replaces install + test (run
+//      through `sh -c` in the repo with args <repo> <old-sha> <new-sha>), and T3_KIT_SYNC_RESTART_CMD
+//      replaces launchctl (args <label> <plist>).
 //
-// Exit codes: 0 synced (or --dry-run, or --if-idle with active work), 1 active work or a failed check,
-// 2 usage, git or file error.
+// --check-only skips all of the above and changes nothing (no gate, no fetch, no writes): it reports the
+// kit's SHA, exact tag and release, each workflow's installed state and version, and companion repo drift.
+//
+// Exit codes: 0 synced (or --dry-run, --check-only, or --if-idle with active work), 1 active work or a
+// failed check, 2 usage, git or file error, 3 a companion repo update failed (left at or rolled back to
+// its old SHA).
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -36,12 +50,27 @@ const SKILL_ROOTS = [".agents/skills", ".claude/skills", ".codex/skills"];
 const COMPANION_REPOS = ["t3boat", "t3-relay", "t3-board"];
 const SHA_RE = /^[0-9a-f]{40}$/;
 const CHECK_TIMEOUT_MS = 30_000;
+const INSTALL_TIMEOUT_MS = 15 * 60_000;
+// Per companion repo: the lockfile whose change triggers an install, the install, and the test commands.
+const COMPANION_STEPS = {
+  t3boat: { lockfile: "package-lock.json", install: ["npm", "ci"], tests: [["npm", "test"]] },
+  "t3-relay": { lockfile: "bun.lock", install: ["bun", "install", "--frozen-lockfile"], tests: [["bun", "test"]] },
+  "t3-board": { lockfile: "package-lock.json", install: ["npm", "ci"], tests: [["npm", "run", "typecheck"], ["npm", "test"]] },
+};
+const COMPANION_NEXT_ACTIONS = {
+  t3boat: "Toggle t3boat off/on in T3 Settings -> Tools (or restart T3 Code) to load the new t3boat process.",
+  "t3-board": "Deploy updated board: cd ~/t3-workflow/repos/t3-board && vercel deploy --prod",
+};
 
 const USAGE = `Usage: node scripts/sync.mjs [options]
 
   --dry-run              print planned actions; change nothing
   --if-idle              exit 0 (not 1) when active T3 workflows or Boat sandboxes block the sync
   --force                skip the active-work gate (manual or emergency use only)
+  --all                  also move drifted companion repos (t3boat, t3-relay, t3-board) to their
+                         versions.json pins: install, test, roll back on failure, restart t3-relay
+  --no-restart           with --all: do not restart the t3-relay LaunchAgent
+  --check-only           report kit SHA/tag, installed workflows and repo drift; change nothing
   --channel <stable|main>  fetch origin and detach at the newest v* tag or origin/main
   --ref <tag|sha>        fetch origin and detach at this tag or 40-char SHA
   --skip-git             sync the checkout as it is (default without --channel/--ref)
@@ -63,6 +92,9 @@ function parseCli(argv) {
         "dry-run": { type: "boolean", default: false },
         "if-idle": { type: "boolean", default: false },
         force: { type: "boolean", default: false },
+        all: { type: "boolean", default: false },
+        "no-restart": { type: "boolean", default: false },
+        "check-only": { type: "boolean", default: false },
         channel: { type: "string" },
         ref: { type: "string" },
         "skip-git": { type: "boolean", default: false },
@@ -86,11 +118,21 @@ function parseCli(argv) {
   if (v.ref !== undefined && !SHA_RE.test(v.ref) && !/^[A-Za-z0-9][A-Za-z0-9._\/-]*$/.test(v.ref)) {
     throw new UsageError(`--ref must be a tag name or a 40-char lowercase SHA, got "${v.ref}"`);
   }
+  if (v["check-only"]) {
+    const clash = ["dry-run", "if-idle", "force", "all", "no-restart", "skip-git"].filter((k) => v[k]);
+    if (v.channel !== undefined) clash.push("channel");
+    if (v.ref !== undefined) clash.push("ref");
+    if (clash.length) throw new UsageError(`--check-only cannot be combined with --${clash.join(", --")}`);
+  }
+  if (v["no-restart"] && !v.all) throw new UsageError("--no-restart only applies with --all");
   const defaultKit = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   return {
     dryRun: v["dry-run"],
     ifIdle: v["if-idle"],
     force: v.force,
+    all: v.all,
+    noRestart: v["no-restart"],
+    checkOnly: v["check-only"],
     channel: v.channel ?? null,
     ref: v.ref ?? null,
     kitDir: path.resolve(v["kit-dir"] ?? defaultKit),
@@ -112,11 +154,12 @@ function run(cmd, args, opts = {}) {
 }
 
 function git(kitDir, args) {
-  return run("git", ["-C", kitDir, ...args], { timeout: 120_000 });
+  // --no-optional-locks keeps `git status` from rewriting the index, so read-only checks write nothing.
+  return run("git", ["--no-optional-locks", "-C", kitDir, ...args], { timeout: 120_000 });
 }
 
 function failText(r) {
-  return (r.error ?? r.stderr ?? r.stdout ?? `exit ${r.status}`).toString().slice(0, 300) || `exit ${r.status}`;
+  return (r.error ?? r.stderr ?? r.stdout ?? `exit ${r.status}`).toString().replace(/\s*\n\s*/g, " | ").slice(0, 300) || `exit ${r.status}`;
 }
 
 // ---------- Active-work gate ----------
@@ -409,10 +452,196 @@ function driftReport(opts, warnings) {
   });
 }
 
+// ---------- Companion repos (--all) ----------
+
+function toolPath(home) {
+  return ["/opt/homebrew/bin", path.join(home, ".bun", "bin"), process.env.PATH ?? ""].filter(Boolean).join(path.delimiter);
+}
+
+function findRelayPlist(home) {
+  const dir = path.join(home, "Library", "LaunchAgents");
+  let names = [];
+  try {
+    names = fs.readdirSync(dir).filter((n) => n.includes("t3-relay") && n.endsWith(".plist")).sort();
+  } catch {}
+  return names.length ? path.join(dir, names[0]) : null;
+}
+
+/** Installs (when the lockfile changed) and tests a companion repo checked out at `to`. */
+function installAndTest(opts, row, from, to) {
+  const env = { ...process.env, PATH: toolPath(opts.home) };
+  const override = process.env.T3_KIT_SYNC_REPO_TEST_CMD;
+  if (override) {
+    const r = run("sh", ["-c", override, "sh", row.repo, from, to], { cwd: row.path, env, timeout: INSTALL_TIMEOUT_MS });
+    row.actions.push(`test hook (${r.ok ? "ok" : "failed"})`);
+    return r.ok ? null : `test hook failed: ${failText(r)}`;
+  }
+  const steps = COMPANION_STEPS[row.repo];
+  const lockChanged = !git(row.path, ["diff", "--quiet", from, to, "--", steps.lockfile]).ok;
+  row.depsInstalled = lockChanged;
+  for (const cmd of [...(lockChanged ? [steps.install] : []), ...steps.tests]) {
+    const r = run(cmd[0], cmd.slice(1), { cwd: row.path, env, timeout: INSTALL_TIMEOUT_MS });
+    row.actions.push(`${cmd.join(" ")} (${r.ok ? "ok" : "failed"})`);
+    if (!r.ok) return `${cmd.join(" ")} failed: ${failText(r)}`;
+  }
+  return null;
+}
+
+function restartRelay(opts, row, summary) {
+  const plist = findRelayPlist(opts.home);
+  if (!plist) {
+    row.restart = "no-launchagent";
+    summary.nextActions.push("Restart t3-relay to load the update (no *t3-relay*.plist found in ~/Library/LaunchAgents).");
+    return;
+  }
+  const label = path.basename(plist, ".plist");
+  const override = process.env.T3_KIT_SYNC_RESTART_CMD;
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  const plan = override ? `restart hook ${label}` : `launchctl kickstart -k gui/${uid}/${label}`;
+  if (opts.dryRun) {
+    row.actions.push(plan);
+    row.restart = "planned";
+    return;
+  }
+  const r = override
+    ? run("sh", ["-c", override, "sh", label, plist])
+    : run("launchctl", ["kickstart", "-k", `gui/${uid}/${label}`]);
+  row.actions.push(`${plan} (${r.ok ? "ok" : "failed"})`);
+  row.restart = r.ok ? "restarted" : "failed";
+  if (!r.ok) {
+    summary.warnings.push(`t3-relay restart failed: ${failText(r)}`);
+    summary.nextActions.push(`Restart t3-relay by hand: launchctl kickstart -k gui/${uid}/${label}`);
+  }
+}
+
+/** Moves one drifted companion repo to its pinned SHA; never overwrites local edits. */
+function updateCompanion(opts, row, summary) {
+  row.actions = [];
+  const from = row.installed;
+  const to = row.pinned;
+  const dirty = git(row.path, ["status", "--porcelain"]);
+  if (!dirty.ok || dirty.stdout) {
+    row.status = "skipped-dirty";
+    summary.warnings.push(`${row.repo}: skipped: ${dirty.ok ? "uncommitted changes" : failText(dirty)}; update it by hand (UPDATE.md step 4)`);
+    return;
+  }
+  const steps = COMPANION_STEPS[row.repo];
+  if (opts.dryRun) {
+    row.actions.push(
+      "git fetch origin",
+      `git checkout --quiet --detach ${to}`,
+      process.env.T3_KIT_SYNC_REPO_TEST_CMD
+        ? "test hook"
+        : `${steps.install.join(" ")} if ${steps.lockfile} changed; ${steps.tests.map((t) => t.join(" ")).join("; ")}`,
+    );
+    if (row.repo === "t3-relay" && !opts.noRestart) restartRelay(opts, row, summary);
+    row.status = "planned";
+    return;
+  }
+  const fail = (detail) => {
+    row.status = "failed";
+    row.detail = detail;
+    summary.warnings.push(`${row.repo}: ${detail}`);
+  };
+  row.actions.push("git fetch origin");
+  const fetched = git(row.path, ["fetch", "origin"]);
+  if (!fetched.ok) return fail(`git fetch failed: ${failText(fetched)}`);
+  if (!git(row.path, ["cat-file", "-e", `${to}^{commit}`]).ok) {
+    row.actions.push(`git fetch origin ${to}`);
+    const f = git(row.path, ["fetch", "origin", to]);
+    if (!f.ok) return fail(`pinned commit ${to} not found on origin: ${failText(f)}`);
+  }
+  row.actions.push(`git checkout --quiet --detach ${to}`);
+  const co = git(row.path, ["checkout", "--quiet", "--detach", to]);
+  if (!co.ok) return fail(`git checkout failed: ${failText(co)}`);
+
+  const failure = installAndTest(opts, row, from, to);
+  if (failure) {
+    const back = git(row.path, ["checkout", "--quiet", "--detach", from]);
+    row.actions.push(`git checkout --quiet --detach ${from} (rollback ${back.ok ? "ok" : "FAILED"})`);
+    if (back.ok && row.depsInstalled) {
+      // Dependencies were installed from the new lockfile: reinstall the old ones.
+      const r = run(steps.install[0], steps.install.slice(1), { cwd: row.path, env: { ...process.env, PATH: toolPath(opts.home) }, timeout: INSTALL_TIMEOUT_MS });
+      row.actions.push(`${steps.install.join(" ")} (rollback ${r.ok ? "ok" : "failed"})`);
+      if (!r.ok) summary.warnings.push(`${row.repo}: reinstalling the old dependencies failed: ${failText(r)}; run ${steps.install.join(" ")} there by hand`);
+    }
+    delete row.depsInstalled;
+    row.status = back.ok ? "failed-rolled-back" : "failed-rollback-failed";
+    row.detail = failure;
+    summary.warnings.push(
+      back.ok
+        ? `${row.repo}: ${failure}; rolled back to ${from}`
+        : `${row.repo}: ${failure}; ROLLBACK to ${from} FAILED: ${failText(back)}`,
+    );
+    return;
+  }
+  delete row.depsInstalled;
+  row.status = "updated";
+  row.installed = to;
+  if (row.repo === "t3-relay" && !opts.noRestart) restartRelay(opts, row, summary);
+  if (row.repo === "t3-relay" && opts.noRestart) summary.nextActions.push("Restart t3-relay to load the update (skipped: --no-restart).");
+  if (COMPANION_NEXT_ACTIONS[row.repo]) summary.nextActions.push(COMPANION_NEXT_ACTIONS[row.repo]);
+}
+
+// ---------- Check only ----------
+
+function checkOnly(opts, warnings) {
+  const head = git(opts.kitDir, ["rev-parse", "HEAD"]);
+  const tag = head.ok ? git(opts.kitDir, ["describe", "--tags", "--exact-match", "HEAD"]) : null;
+  let release = null;
+  try {
+    release = JSON.parse(fs.readFileSync(path.join(opts.kitDir, "versions.json"), "utf8")).release ?? null;
+  } catch {}
+  if (!head.ok) warnings.push(`${opts.kitDir} is not a git checkout: ${failText(head)}`);
+  const kit = { sha: head.ok ? head.stdout : null, tag: tag?.ok ? tag.stdout : null, release };
+
+  const srcDir = path.join(opts.kitDir, "workflows");
+  const destDir = path.join(opts.home, ".t3", "workflows");
+  const versionOf = (text) => {
+    const m = text.match(/\bworkflow\(\s*"([^"]+)",\s*\{\s*version:\s*(\d+)/);
+    return m ? { name: m[1], version: Number(m[2]) } : { name: null, version: null };
+  };
+  const workflows = [];
+  const names = fs.existsSync(srcDir) ? fs.readdirSync(srcDir).filter((n) => /^[A-Za-z0-9][A-Za-z0-9._-]*\.ts$/.test(n)).sort() : [];
+  for (const file of names) {
+    const kitText = fs.readFileSync(path.join(srcDir, file), "utf8");
+    const kitWf = versionOf(kitText);
+    let installedText = null;
+    try {
+      installedText = fs.readFileSync(path.join(destDir, file), "utf8");
+    } catch {}
+    workflows.push({
+      file,
+      name: kitWf.name,
+      kitVersion: kitWf.version,
+      installedVersion: installedText === null ? null : versionOf(installedText).version,
+      status: installedText === null ? "missing" : installedText === kitText ? "current" : "differs",
+    });
+  }
+  return { kit, workflows };
+}
+
 // ---------- Main ----------
 
 function printText(summary) {
   const out = [];
+  if (summary.checkOnly) {
+    const k = summary.kit;
+    out.push(`t3-boat-kit check: kit ${summary.kitDir} -> home ${summary.home}`);
+    out.push(`kit: ${k?.sha ?? "?"}${k?.tag ? ` (${k.tag})` : ""}, release ${k?.release ?? "?"}`);
+    for (const w of summary.workflows) {
+      out.push(`workflow ${w.file}: ${w.status} (kit v${w.kitVersion ?? "?"}, installed ${w.installedVersion === null ? "-" : `v${w.installedVersion}`})`);
+    }
+    for (const d of summary.drift) {
+      const tail = d.status === "needs-update" ? ` installed ${d.installed}, versions.json ${d.pinned}` : "";
+      out.push(`drift ${d.repo}: ${d.status}${tail}`);
+    }
+    for (const w of summary.warnings) out.push(`warning: ${w}`);
+    if (summary.message) out.push(summary.message);
+    out.push(`result: ${summary.result}`);
+    console.log(out.join("\n"));
+    return;
+  }
   out.push(`t3-boat-kit sync${summary.dryRun ? " (dry run)" : ""}: kit ${summary.kitDir} -> home ${summary.home}`);
   const g = summary.gate;
   if (g.forced) out.push("gate: skipped (--force)");
@@ -429,9 +658,11 @@ function printText(summary) {
   for (const a of summary.skills) out.push(`skill ${a.name}: ${a.action}${a.detail ? ` (${a.detail})` : ""} ${a.dest}`);
   for (const d of summary.drift) {
     const tail = d.status === "needs-update" ? ` installed ${d.installed}, versions.json ${d.pinned}` : "";
-    out.push(`drift ${d.repo}: ${d.status}${tail}`);
+    out.push(`drift ${d.repo}: ${d.status}${tail}${d.detail ? ` (${d.detail})` : ""}`);
+    for (const a of d.actions ?? []) out.push(`  ${summary.dryRun ? "would " : ""}${a}`);
   }
   for (const w of summary.warnings) out.push(`warning: ${w}`);
+  for (const n of summary.nextActions) out.push(`next: ${n}`);
   out.push(`result: ${summary.result}`);
   console.log(out.join("\n"));
 }
@@ -459,6 +690,7 @@ function main() {
     workflows: [],
     skills: [],
     drift: [],
+    nextActions: [],
     warnings: [],
     message: null,
     result: "ok",
@@ -471,6 +703,19 @@ function main() {
     else printText(summary);
     return code;
   };
+
+  if (opts.checkOnly) {
+    const report = { kitDir: opts.kitDir, home: opts.home, checkOnly: true, kit: null, workflows: [], drift: [], warnings: [], message: null, result: "check-only", exitCode: 0 };
+    try {
+      Object.assign(report, checkOnly(opts, report.warnings));
+      report.drift = driftReport(opts, report.warnings);
+    } catch (err) {
+      Object.assign(report, { message: `check failed: ${err.message}`, result: "error", exitCode: 2 });
+    }
+    if (opts.json) console.log(JSON.stringify(report, null, 2));
+    else printText(report);
+    return report.exitCode;
+  }
 
   if (!opts.force) {
     summary.gate.boat = checkBoat(opts.home);
@@ -499,6 +744,13 @@ function main() {
   } catch (err) {
     summary.message = `sync failed: ${err.message}`;
     return finish(2, "error");
+  }
+  if (opts.all) {
+    for (const row of summary.drift) if (row.status === "needs-update") updateCompanion(opts, row, summary);
+    if (summary.drift.some((d) => d.status.startsWith("failed"))) {
+      summary.message = "a companion repo update failed; see drift and warnings.";
+      return finish(3, "companion-failed");
+    }
   }
   return finish(0, opts.dryRun ? "dry-run" : "ok");
 }

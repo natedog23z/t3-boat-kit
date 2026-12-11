@@ -146,6 +146,19 @@ ls -l ~/.t3/workflows/run-epic.ts ~/.t3/workflows/save-queue.ts   # both present
 
 `t3 workflow list` lists workflow **runs**, so it stays empty until the first run. The workflows themselves are proven in Rung 2 (`save-queue`) and Rung 4 (`run-epic`).
 
+**1h. Stay in sync automatically:**
+
+- **Notification:** the Chief of Staff's 07:00 daily routine (Pillar 4) calls `kit_check_updates` and, only when a new `v*` tag, companion repo pin or workflow version ships, posts a 3-line **Kit update available** note with what changed and the one-line update command:
+  ```bash
+  /opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --channel stable --all
+  ```
+  `--all` also moves `t3boat`, `t3-relay` and `t3-board` to their `versions.json` pins once Pillars 2, 4 and 5 have cloned them (tests run first, a failure rolls back, a dirty checkout is skipped). `--check-only --json` shows what is installed without changing anything.
+- **Optional hands-off sync:** ask the human first, then install a LaunchAgent that runs `sync.mjs --channel stable --all --if-idle` daily at 05:00 and quietly skips any day an epic or Boat VM is active (logs: `~/Library/Logs/t3-kit-sync.log`):
+  ```bash
+  ~/t3-workflow/repos/t3-boat-kit/scripts/install-sync-agent.sh --dry-run   # preview the plist
+  ~/t3-workflow/repos/t3-boat-kit/scripts/install-sync-agent.sh             # install (--uninstall removes it)
+  ```
+
 ---
 
 ### Pillar 2: Boat.dev & `t3boat` MCP

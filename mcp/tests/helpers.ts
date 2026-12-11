@@ -56,7 +56,18 @@ export const MANIFEST = {
   ],
 };
 
-export const VERSIONS = { release: "2026.12.5", minVersions: { node: "23.6.0" } };
+export const REPO_PINS = { t3boat: "b".repeat(40), t3Relay: "c".repeat(40), t3Board: "d".repeat(40) };
+
+export const VERSIONS = {
+  release: "2026.12.5",
+  minVersions: { node: "23.6.0" },
+  repos: {
+    t3boat: { repo: "acme/t3boat", tag: "unreleased", sha: REPO_PINS.t3boat },
+    t3Relay: { repo: "acme/t3-relay", tag: "unreleased", sha: REPO_PINS.t3Relay },
+    // Not a 40-char SHA: reported as null and never compared.
+    t3Board: { repo: "acme/t3-board", tag: "unreleased", sha: "pending" },
+  },
+};
 
 /** A kit tree as path → contents. */
 export type KitFiles = Record<string, string>;

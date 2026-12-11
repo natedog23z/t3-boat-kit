@@ -1,19 +1,32 @@
 # Update Runbook (`t3-boat-kit`)
 
+**The one command:** on the always-on Mac, with no epic or Boat VM running:
+
+```bash
+/opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --channel stable --all
+# or pin an exact commit: ... sync.mjs --ref <40-char-sha> --all
+```
+
+It moves the kit to the newest `v*` release tag, installs workflows and skills, and moves each drifted companion repo (`t3boat`, `t3-relay`, `t3-board`) to its `versions.json` pin: install when the lockfile changed, run its tests, roll back to the old SHA if they fail, restart the `t3-relay` LaunchAgent (`--no-restart` to skip), and print next actions for `t3boat` (toggle it in T3 **Settings → Tools**) and `t3-board` (`vercel deploy --prod`). A companion checkout with uncommitted changes is skipped, never overwritten. Add `--dry-run` to preview, or run `sync.mjs --check-only --json` to see the installed kit SHA/tag, workflow versions and repo drift without changing anything.
+
+**You hear about updates automatically:** the Chief of Staff's 07:00 daily check calls `kit_check_updates` and posts a 3-line **Kit update available** note (what changed + the command above) only when something new ships. **Optional hands-off updates:** `scripts/install-sync-agent.sh` installs a LaunchAgent that runs `sync.mjs --channel stable --all --if-idle` daily at 05:00 (`--hour`/`--minute` to change it, `--uninstall` to remove it; log: `~/Library/Logs/t3-kit-sync.log`); a day with active work is skipped and retried the next day.
+
+The rest of this runbook is the careful, step-by-step version.
+
 The kit has three update surfaces. Only the second and third need you.
 
 | Surface | How it updates | You do |
 |---|---|---|
 | **Claude skill and prompts** (`t3-claude-manager`, project instructions, routine prompt, workflow contracts) | Live from **`t3-kit-mcp`**: `https://<kit-mcp-host>/mcp` serves the `stable` channel (newest `v*` release tag); `?channel=main` serves `main` on every push. | Nothing. No re-uploads. (Standalone projects without `t3-kit-mcp`: re-upload [claude/skill/SKILL.md](./claude/skill/SKILL.md) and re-paste [claude/project-instructions.md](./claude/project-instructions.md) when `skill-rev` changes.) |
 | **Local workflows and skills** (`~/.t3/workflows/*.ts`; `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`) | One command: `scripts/sync.mjs`. | Steps 1–3 below. |
-| **Companion repos** (`t3boat`, `t3-relay`, `t3-board`) | Pinned SHAs in [versions.json](./versions.json). | Step 4 when `sync.mjs` reports drift. |
+| **Companion repos** (`t3boat`, `t3-relay`, `t3-board`) | Pinned SHAs in [versions.json](./versions.json). | `sync.mjs --all`, or step 4 by hand when `sync.mjs` reports drift. |
 
 Run this on the always-on Mac where T3 Code runs when the human asks:
 > *"Follow `~/t3-workflow/repos/t3-boat-kit/UPDATE.md` to update to `<40-char-sha>`."*
 
 Prefer an explicit **40-character lowercase hex commit SHA** (`^[0-9a-f]{40}$`) or a dated release tag; `--channel stable` (newest `v*` tag) is fine too. Never update to a floating branch on a subscriber machine.
 
-To see whether you are behind, ask any Claude Project with `t3-kit-mcp` to call `kit_check_updates` with your installed release (from `versions.json`) and workflow versions (`{ "run-epic": 3, "save-queue": 1 }`); it returns `upToDate`, `latestRelease`, `outdatedWorkflows`, `newWorkflows` and a `syncCommand`.
+To see whether you are behind, ask any Claude Project with `t3-kit-mcp` to call `kit_check_updates` with what `sync.mjs --check-only --json` reports: `installedRef` (the kit tag or SHA), `installedRelease`, `workflowVersions` (`{ "run-epic": 3, "save-queue": 1 }`) and `installedRepos` (`{ "t3boat": "<sha>", "t3Relay": "<sha>", "t3Board": "<sha>" }`). It returns `upToDate`, `latestRef`, `latestRelease`, `latestRepos`, `outdatedRepos`, `outdatedWorkflows`, `newWorkflows`, `changedAreas` and a one-line `syncCommand`.
 
 ## 1. Clean tree and preview
 
@@ -49,17 +62,17 @@ What it does, in order:
 2. **Git.** Refuses a dirty checkout, fetches `origin`, and detaches at the given SHA or tag (or the newest `v*` tag / `origin/main` with `--channel`).
 3. **Workflows.** Copies `workflows/*.ts` into `~/.t3/workflows/` (atomic temp file + rename, mode `0644`). T3 Code **hot-reloads** that folder: no restart. Your own workflows there are never touched.
 4. **Skills.** Symlinks each `skills/<name>` into `~/.agents/skills`, `~/.claude/skills` and `~/.codex/skills`; an existing non-symlink is reported `skipped`, never replaced.
-5. **Drift report.** Compares `~/t3-workflow/repos/{t3boat,t3-relay,t3-board}` `HEAD` with `versions.json` (report only; see step 4).
+5. **Drift report.** Compares `~/t3-workflow/repos/{t3boat,t3-relay,t3-board}` `HEAD` with `versions.json`. Report only, unless `--all`, which does step 4 for you.
 
 Add `--json` for a machine-readable summary. Workflow runs already in flight keep the version they started with.
 
-**Optional daily idle auto-sync.** `--if-idle` exits `0` instead of `1` when active work blocks the sync, so a scheduled job can retry quietly the next day. For example, a T3 scheduled task (or a LaunchAgent) that runs once a day:
+**Optional daily idle auto-sync.** `--if-idle` exits `0` instead of `1` when active work blocks the sync, so a scheduled job can retry quietly the next day. `scripts/install-sync-agent.sh` installs exactly that as a LaunchAgent (`--dry-run` prints the plist first):
 
 ```bash
-/opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --channel stable --if-idle --json
+/opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --channel stable --all --if-idle
 ```
 
-Only opt in if you are comfortable taking each new release tag automatically; companion-repo drift is still only reported.
+Only opt in if you are comfortable taking each new release tag (and its companion repo pins) automatically. Exit code `3` means a companion repo's tests failed and it was rolled back; the log names it.
 
 ## 3. Verify
 
@@ -70,6 +83,8 @@ T3_BIN="$(command -v t3 || echo "$HOME/.t3/bin/t3")"; "$T3_BIN" --version   # >=
 ```
 
 ## 4. Companion repos (only those `sync.mjs` reported as drifted)
+
+`sync.mjs --all` runs these steps for you. Use them by hand when it skipped a dirty checkout or a repo failed and was rolled back.
 
 Read the new pins, then update each repo whose `HEAD` differs:
 
