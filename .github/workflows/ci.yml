@@ -43,7 +43,7 @@ jobs:
               throw new Error(`versions.json: invalid minVersions.${key}`);
             }
           }
-          for (const key of ["t3boat", "t3Relay"]) {
+          for (const key of ["t3boat", "t3Relay", "t3Board"]) {
             const entry = versions?.repos?.[key];
             if (!entry || typeof entry.repo !== "string" || !entry.repo.includes("/")) {
               throw new Error(`versions.json: invalid repos.${key}.repo`);
@@ -112,6 +112,31 @@ jobs:
             .split("\0")
             .filter(Boolean);
 
+          // 2b. Validate workflows/manifest.json: schemaVersion 1, every listed file exists,
+          // and every tracked workflows/*.ts is listed.
+          const manifest = JSON.parse(fs.readFileSync("workflows/manifest.json", "utf8"));
+          if (manifest?.schemaVersion !== 1) {
+            throw new Error(`workflows/manifest.json: schemaVersion must be 1`);
+          }
+          if (!Array.isArray(manifest?.workflows) || manifest.workflows.length < 1) {
+            throw new Error(`workflows/manifest.json: workflows must be a non-empty array`);
+          }
+          const listedFiles = new Set();
+          for (const w of manifest.workflows) {
+            if (typeof w?.name !== "string" || !w.name || !Number.isInteger(w?.version) || w.version < 1) {
+              throw new Error(`workflows/manifest.json: each workflow needs a name and an integer version >= 1`);
+            }
+            if (typeof w.file !== "string" || !fs.existsSync(w.file)) {
+              throw new Error(`workflows/manifest.json: workflow "${w.name}" file "${w.file}" does not exist`);
+            }
+            listedFiles.add(w.file);
+          }
+          for (const rel of files) {
+            if (/^workflows\/[^/]+\.ts$/.test(rel) && !listedFiles.has(rel)) {
+              throw new Error(`workflows/manifest.json: ${rel} is not listed`);
+            }
+          }
+
           // 3. Validate SKILL.md frontmatter and directory/name parity
           for (const rel of files) {
             if (/^skills\/.*\/SKILL\.md$/.test(rel)) {
@@ -157,7 +182,7 @@ jobs:
             console.error("Hygiene check failed:\n" + hits.join("\n"));
             process.exit(1);
           }
-          console.log(`Checked ${files.length} tracked files: versions.json, skills, and hygiene OK.`);
+          console.log(`Checked ${files.length} tracked files: versions.json, workflows/manifest.json, skills, and hygiene OK.`);
           NODE
 
       - name: Set up Node for the preflight script (>= 23.6)
@@ -167,3 +192,12 @@ jobs:
 
       - name: Preflight script fixtures
         run: node scripts/fixtures/preflight/run.mjs
+
+      - name: Sync script fixtures
+        run: node scripts/fixtures/sync/run.mjs
+
+      - name: t3-kit-mcp typecheck and tests
+        working-directory: mcp
+        run: |
+          npm ci
+          npm run check

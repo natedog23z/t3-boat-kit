@@ -1,113 +1,131 @@
 # Update Runbook (`t3-boat-kit`)
 
-Run this on the Mac where T3 Code runs when the human asks:
+The kit has three update surfaces. Only the second and third need you.
+
+| Surface | How it updates | You do |
+|---|---|---|
+| **Claude skill and prompts** (`t3-claude-manager`, project instructions, routine prompt, workflow contracts) | Live from **`t3-kit-mcp`**: `https://<kit-mcp-host>/mcp` serves the `stable` channel (newest `v*` release tag); `?channel=main` serves `main` on every push. | Nothing. No re-uploads. (Standalone projects without `t3-kit-mcp`: re-upload [claude/skill/SKILL.md](./claude/skill/SKILL.md) and re-paste [claude/project-instructions.md](./claude/project-instructions.md) when `skill-rev` changes.) |
+| **Local workflows and skills** (`~/.t3/workflows/*.ts`; `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`) | One command: `scripts/sync.mjs`. | Steps 1–3 below. |
+| **Companion repos** (`t3boat`, `t3-relay`, `t3-board`) | Pinned SHAs in [versions.json](./versions.json). | Step 4 when `sync.mjs` reports drift. |
+
+Run this on the always-on Mac where T3 Code runs when the human asks:
 > *"Follow `~/t3-workflow/repos/t3-boat-kit/UPDATE.md` to update to `<40-char-sha>`."*
 
-Require an explicit **40-character lowercase hex commit SHA** (`^[0-9a-f]{40}$`). Refuse floating branch names or unverified tags.
+Prefer an explicit **40-character lowercase hex commit SHA** (`^[0-9a-f]{40}$`) or a dated release tag; `--channel stable` (newest `v*` tag) is fine too. Never update to a floating branch on a subscriber machine.
 
-## 1. Active-work gate (MUST PASS)
+To see whether you are behind, ask any Claude Project with `t3-kit-mcp` to call `kit_check_updates` with your installed release (from `versions.json`) and workflow versions (`{ "run-epic": 3, "save-queue": 1 }`); it returns `upToDate`, `latestRelease`, `outdatedWorkflows`, `newWorkflows` and a `syncCommand`.
 
-Refuse to update while any Boat sandbox or active T3 epic thread is running:
-
-1. **Boat sandboxes:**
-   ```bash
-   ~/t3boat-run/run-mcp.sh list       # must show "sandboxes": [] (zero running or parked VMs)
-   ```
-2. **Active T3 threads across ALL projects** *(never rely on bare `t3 thread list` from a random directory — it inspects only the current directory's project and prints `No T3 Code project matches '.'` with exit 0)*:
-   - **If running inside a T3 Code thread (recommended):** call `t3_thread_list` with `{ allProjects: true, statuses: ["preparing", "queued", "starting", "running", "waiting"], includeSubagents: true }` (paging through `cursor` if returned) and confirm zero active threads other than this update thread itself.
-   - **If running from a standalone shell (Codex / Claude Code outside T3):**
-     ```bash
-     T3_BIN="$(command -v t3 || echo "$HOME/.t3/bin/t3")"
-     "$T3_BIN" workflow list --status running --json
-     "$T3_BIN" workflow list --status waiting --json
-     ```
-     Then check every T3 project directory explicitly with `"$T3_BIN" thread list --project "<project-path-or-id>" --json` (treat any non-zero exit or `No T3 Code project matches` message as a **failed** check — never assume empty), and have the human confirm in the T3 Code sidebar that zero threads are active in any other project.
-
-If any VM, workflow, or active thread is present (or any check fails), stop and report it. Do not proceed.
-
-## 2. Clean-tree check
-
-Check that none of the subscriber repos were hand-edited:
+## 1. Clean tree and preview
 
 ```bash
-for d in ~/t3-workflow/repos/t3-boat-kit ~/t3-workflow/repos/t3boat ~/t3-workflow/repos/t3-relay; do
-  git -C "$d" status --porcelain
+for d in ~/t3-workflow/repos/t3-boat-kit ~/t3-workflow/repos/t3boat ~/t3-workflow/repos/t3-relay ~/t3-workflow/repos/t3-board; do
+  [ -d "$d" ] && git -C "$d" status --porcelain
 done
 ```
 
-If any command prints output, stop and show the dirty files to the human before doing anything else.
-
-## 3. Fetch, preview diff, and get explicit approval
+If any command prints output, stop and show the dirty files to the human before doing anything else (`sync.mjs` also refuses a dirty kit checkout).
 
 ```bash
 cd ~/t3-workflow/repos/t3-boat-kit
 OLD_SHA="$(git rev-parse HEAD)"
 git fetch --tags origin
 git cat-file -e "<40-char-sha>^{commit}"
-git diff "$OLD_SHA..<40-char-sha>" -- CHANGELOG.md skills/ grokbot/
+git diff "$OLD_SHA..<40-char-sha>" -- CHANGELOG.md versions.json workflows/ skills/ claude/
 ```
 
-Show the human the `CHANGELOG.md` entry and the full diff of `skills/` and `grokbot/`. Ask: **"Apply this update?"** and wait for an explicit **yes**.
+Show the human the `CHANGELOG.md` entry and the diff of `workflows/`, `skills/` and `claude/`. Ask **"Apply this update?"** and wait for an explicit **yes**.
 
-## 4. Apply pinned SHAs (never overwrite local config or secrets)
-
-Save each runtime repo's current `HEAD` first so lockfile changes, test runs, and service restarts are exact:
+## 2. Sync workflows and skills (`scripts/sync.mjs`)
 
 ```bash
-OLD_T3BOAT_SHA="$(git -C ~/t3-workflow/repos/t3boat rev-parse HEAD)"
-OLD_T3RELAY_SHA="$(git -C ~/t3-workflow/repos/t3-relay rev-parse HEAD)"
-
 cd ~/t3-workflow/repos/t3-boat-kit
-git checkout --detach "<40-char-sha>"
-
-NEW_T3BOAT_SHA="$(/opt/homebrew/bin/node -e 'console.log(JSON.parse(require("fs").readFileSync("versions.json","utf8")).repos.t3boat.sha)')"
-NEW_T3RELAY_SHA="$(/opt/homebrew/bin/node -e 'console.log(JSON.parse(require("fs").readFileSync("versions.json","utf8")).repos.t3Relay.sha)')"
+/opt/homebrew/bin/node scripts/sync.mjs --ref "<40-char-sha>" --dry-run   # preview
+/opt/homebrew/bin/node scripts/sync.mjs --ref "<40-char-sha>"
+# or follow the newest release tag: /opt/homebrew/bin/node scripts/sync.mjs --channel stable
 ```
 
-Verify both `NEW_T3BOAT_SHA` and `NEW_T3RELAY_SHA` match `^[0-9a-f]{40}$`, then update each repo that changed:
+What it does, in order:
+1. **Active-work gate (automatic).** It refuses (exit `1`) while any Boat sandbox exists (`~/t3boat-run/run-mcp.sh list`) or any T3 workflow run is `running` or `waiting` (`t3 workflow list --status <s> --json`), and a check that errors fails closed. `--force` skips the gate: manual emergencies only.
+2. **Git.** Refuses a dirty checkout, fetches `origin`, and detaches at the given SHA or tag (or the newest `v*` tag / `origin/main` with `--channel`).
+3. **Workflows.** Copies `workflows/*.ts` into `~/.t3/workflows/` (atomic temp file + rename, mode `0644`). T3 Code **hot-reloads** that folder: no restart. Your own workflows there are never touched.
+4. **Skills.** Symlinks each `skills/<name>` into `~/.agents/skills`, `~/.claude/skills` and `~/.codex/skills`; an existing non-symlink is reported `skipped`, never replaced.
+5. **Drift report.** Compares `~/t3-workflow/repos/{t3boat,t3-relay,t3-board}` `HEAD` with `versions.json` (report only; see step 4).
 
-- **`t3boat`** (if `OLD_T3BOAT_SHA != NEW_T3BOAT_SHA`):
+Add `--json` for a machine-readable summary. Workflow runs already in flight keep the version they started with.
+
+**Optional daily idle auto-sync.** `--if-idle` exits `0` instead of `1` when active work blocks the sync, so a scheduled job can retry quietly the next day. For example, a T3 scheduled task (or a LaunchAgent) that runs once a day:
+
+```bash
+/opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --channel stable --if-idle --json
+```
+
+Only opt in if you are comfortable taking each new release tag automatically; companion-repo drift is still only reported.
+
+## 3. Verify
+
+```bash
+ls -l ~/.t3/workflows/run-epic.ts ~/.t3/workflows/save-queue.ts
+/opt/homebrew/bin/node -e 'const m=require(process.env.HOME+"/t3-workflow/repos/t3-boat-kit/workflows/manifest.json");console.log(m.workflows.map(w=>w.name+" v"+w.version).join(", "), "| minT3Version", m.minT3Version)'
+T3_BIN="$(command -v t3 || echo "$HOME/.t3/bin/t3")"; "$T3_BIN" --version   # >= manifest minT3Version and versions.json minVersions.t3
+```
+
+## 4. Companion repos (only those `sync.mjs` reported as drifted)
+
+Read the new pins, then update each repo whose `HEAD` differs:
+
+```bash
+cd ~/t3-workflow/repos/t3-boat-kit
+pin() { /opt/homebrew/bin/node -e 'console.log(JSON.parse(require("fs").readFileSync("versions.json","utf8")).repos[process.argv[1]].sha)' "$1"; }
+NEW_T3BOAT_SHA="$(pin t3boat)"; NEW_T3RELAY_SHA="$(pin t3Relay)"; NEW_T3BOARD_SHA="$(pin t3Board)"
+```
+
+Verify each matches `^[0-9a-f]{40}$`, then:
+
+- **`t3boat`**, then restart its MCP server (toggle `t3boat` off and on in T3 **Settings → Tools**, or restart T3 Code; safe because the gate found no active work):
   ```bash
-  cd ~/t3-workflow/repos/t3boat
-  git fetch origin
-  git checkout --detach "$NEW_T3BOAT_SHA"
-  git diff --quiet "$OLD_T3BOAT_SHA..$NEW_T3BOAT_SHA" -- package-lock.json || PATH="/opt/homebrew/bin:$PATH" npm ci
+  cd ~/t3-workflow/repos/t3boat && OLD="$(git rev-parse HEAD)"
+  git fetch origin && git checkout --detach "$NEW_T3BOAT_SHA"
+  git diff --quiet "$OLD..$NEW_T3BOAT_SHA" -- package-lock.json || PATH="/opt/homebrew/bin:$PATH" npm ci
   PATH="/opt/homebrew/bin:$PATH" npm test
   ```
-- **`t3-relay`** (if `OLD_T3RELAY_SHA != NEW_T3RELAY_SHA`):
+- **`t3-relay`**, then restart its LaunchAgent:
   ```bash
-  cd ~/t3-workflow/repos/t3-relay
-  git fetch origin
-  git checkout --detach "$NEW_T3RELAY_SHA"
-  git diff --quiet "$OLD_T3RELAY_SHA..$NEW_T3RELAY_SHA" -- bun.lock || bun install --frozen-lockfile
+  cd ~/t3-workflow/repos/t3-relay && OLD="$(git rev-parse HEAD)"
+  git fetch origin && git checkout --detach "$NEW_T3RELAY_SHA"
+  git diff --quiet "$OLD..$NEW_T3RELAY_SHA" -- bun.lock || bun install --frozen-lockfile
   bun test
+  LABEL="$(basename "$(ls ~/Library/LaunchAgents/*t3-relay*.plist | head -n 1)" .plist)"
+  launchctl kickstart -k "gui/$(id -u)/$LABEL"
+  launchctl print "gui/$(id -u)/$LABEL" | grep -E "state ="
+  ```
+  Check the `CHANGELOG.md` entry for new `routes.json` fields (such as `filter` or `enrich`); `routes.json` is never rewritten by an update.
+- **`t3-board`**, then redeploy:
+  ```bash
+  cd ~/t3-workflow/repos/t3-board && OLD="$(git rev-parse HEAD)"
+  git fetch origin && git checkout --detach "$NEW_T3BOARD_SHA"
+  git diff --quiet "$OLD..$NEW_T3BOARD_SHA" -- package-lock.json || PATH="/opt/homebrew/bin:$PATH" npm ci
+  PATH="/opt/homebrew/bin:$PATH" npm run typecheck && PATH="/opt/homebrew/bin:$PATH" npm test
+  vercel deploy --prod
+  curl -s https://<your-board-domain>/api/health
   ```
 
-**Never overwrite or print:** `~/t3boat-run/run-mcp.sh`, `~/.config/t3-workflow/local.json`, `~/.config/t3-relay/routes.json`, `~/t3-workflow/repos/t3-relay/.env`, or any macOS Keychain secret.
+**Never overwrite or print:** `~/t3boat-run/run-mcp.sh`, `~/.config/t3-workflow/local.json`, `~/.config/t3-relay/routes.json`, `~/t3-workflow/repos/t3-relay/.env`, Vercel environment variables, or any macOS Keychain secret.
 
-## 5. Restart changed services and verify health & expiry dates
+## 5. Health and expiry dates
 
-1. **If `t3boat` SHA changed**, restart the `t3boat` MCP server so T3 Code does not keep running the old Node process: toggle `t3boat` off and back on in T3 **Settings → Tools** (or restart T3 Code — safe because Step 1 confirmed zero active threads or VMs).
-2. **If `t3-relay` SHA changed**, restart its LaunchAgent (detect the installed label first):
-   ```bash
-   LABEL="$(basename "$(ls ~/Library/LaunchAgents/*t3-relay*.plist | head -n 1)" .plist)"
-   launchctl kickstart -k "gui/$(id -u)/$LABEL"
-   launchctl print "gui/$(id -u)/$LABEL" | grep -E "state ="
-   ```
-3. **Health checks (zero secrets printed):**
-   ```bash
-   ~/t3boat-run/run-mcp.sh doctor
-   SVC="$(/opt/homebrew/bin/node -e 'console.log(JSON.parse(require("fs").readFileSync(process.env.HOME+"/.config/t3-workflow/local.json","utf8")).boatKeychainService)')"
-   security find-generic-password -s "$SVC" >/dev/null && echo "boat keychain ok"
-   ls ~/.local/state/t3-relay/dead-letter.*.ndjson 2>/dev/null || echo "no dead letters"
-   ```
-4. **Check expiry dates in `~/.config/t3-workflow/local.json`:**
-   - Warn if `boatKeyIssuedAt` or `t3TokenIssuedAt` (365-day keys) has **≤ 30 days** remaining.
-   - Warn if `t3ConnectGrantedAt` (30-day T3 Connect OAuth session) has **≤ 7 days** remaining.
+```bash
+~/t3boat-run/run-mcp.sh doctor
+SVC="$(/opt/homebrew/bin/node -e 'console.log(JSON.parse(require("fs").readFileSync(process.env.HOME+"/.config/t3-workflow/local.json","utf8")).boatKeychainService)')"
+security find-generic-password -s "$SVC" >/dev/null && echo "boat keychain ok"
+ls ~/.local/state/t3-relay/dead-letter.*.ndjson 2>/dev/null || echo "no dead letters"
+```
 
-## 6. Grok Bot sync handoff
+Check the three dates in `~/.config/t3-workflow/local.json`:
+- Warn if `boatKeyIssuedAt` or `t3TokenIssuedAt` (365-day keys) has **≤ 30 days** left.
+- Warn if `t3ConnectGrantedAt` (30-day T3 Connect OAuth session used by every Claude Project) has **≤ 7 days** left; re-authorize the connector in Claude.ai and record the new date.
 
-Check `git -C ~/t3-workflow/repos/t3-boat-kit diff --name-only "$OLD_SHA..<40-char-sha>" -- skills/ grokbot/`.
-If **any** file under `skills/` or `grokbot/` changed, print this exact one-line prompt for the human to send to their chief-of-staff Grok Bot (and to every per-project manager bot if `grokbot/relay-routine.md` or shared skills changed):
+## 6. Grok Bot sync (only if you still run the legacy Grok Bot orchestrator)
+
+If `git diff --name-only "$OLD_SHA..<40-char-sha>" -- skills/ grokbot/` lists any file, print this one-line prompt for the human to send to their chief-of-staff Grok Bot (and to each per-project manager bot when `grokbot/relay-routine.md` or shared skills changed):
 
 > `Follow GROKBOT_SYNC.md from natedog23z/t3-boat-kit commit <40-char-sha>.`

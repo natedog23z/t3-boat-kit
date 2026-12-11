@@ -1,17 +1,31 @@
-# Claude orchestrator (Phase 1: shadow validation & T3 workflows)
+# Claude orchestrator
 
-Claude runs as the cloud outer-loop orchestrator, reachable from desktop or iPhone. T3 Code on the Mac mini + Boat.dev handle execution through durable T3 workflows (`run-epic` and `save-queue`). `grokbot/` is unchanged. Push notifications (Pushover, ntfy, Gmail) are out of scope for Phase 1.
+Claude is the primary outer-loop orchestrator for the kit, reachable from desktop, laptop or iPhone. Each repo gets a **Claude manager project** that sequences that repo's queue and launches epics; **T3 Code** on the always-on Mac plus **Boat.dev** do the work through durable T3 workflows; **`t3-relay`** wakes Claude when a workflow needs attention; **`t3-board`** shows everything live. Full setup: [SETUP.md](../SETUP.md) pillars 3–6. The Grok Bot orchestrator in [`grokbot/`](../grokbot/relay-routine.md) remains a legacy, optional alternative.
 
 **Core rules:**
-- **Claude never merges PRs.** Merging belongs either to `run-epic` on the Mac mini (**YOLO mode**, `who: parent`) or to the owner on GitHub (**SAFE mode**, `who: owner-only`).
-- **Policy stays on protected `main`; mutable queue state lives on `t3-state`.** `AGENTS.md` stays on `origin/<default>` (requires a reviewed PR). `queue.json` lives on an unprotected `t3-state` orphan branch written via the `save-queue` T3 workflow — zero queue PRs, zero wasted CI/Vercel deploys, and zero human clicks on either YOLO or SAFE repos.
-- **Epics run through T3 Workflow `run-epic`** (Neon Medium Plan v1 → Opus 5.5 Plan Review → Neon Plan v2 → Opus 5.5 Boat Build + Draft PR → Codex QA max 3 rounds → follow-up issues + CI wait → YOLO pinned squash-merge or SAFE handoff).
+- **Claude never merges PRs.** `run-epic` merges on the Mac (**YOLO**, `who: parent`) or the owner merges on GitHub (**SAFE**, `who: owner-only`). Keep the T3 Connect **`Merge pull request`** tool on **Needs approval** (or blocked).
+- **Policy stays on the protected default branch; mutable queue state lives on `t3-state`.** `AGENTS.md` changes only through reviewed PRs. `queue.json` lives on an unprotected orphan `t3-state` branch written by the T3 workflow `save-queue`: zero queue PRs, zero CI runs, zero deploys.
+- **Epics run through the T3 workflow `run-epic`**: Plan v1 (planner) → plan review (reviewer) → Plan v2 → build on a Boat VM or local worktree with a Draft PR (builder) → independent QA (max 3 rounds) → follow-up issues → CI wait → YOLO pinned squash-merge or SAFE owner handoff. Models come from the `local.json` profile (`multi-model` by default: Antigravity Neon planner, Claude Opus 5.5 reviewer/builder, Codex QA; or `claude-codex` / `claude-only`).
 
 | File | What it is |
 |---|---|
-| [project-instructions.md](./project-instructions.md) | Project instructions for a per-repo Claude manager project (with the Chief of Staff variant) |
-| [routine-prompt.md](./routine-prompt.md) | Prompt for each project's API-triggered scheduled task, plus the Chief of Staff health check |
-| [skill/SKILL.md](./skill/SKILL.md) | Uploadable `t3-claude-manager` skill: 3-question launch card, `save-queue` on `t3-state`, and `run-epic` workflow handoff |
+| [project-instructions.md](./project-instructions.md) | Per-repo manager project instructions: **Slim MCP Bootstrap** (recommended, with `t3-kit-mcp`), **Standalone** full instructions, and the **Chief of Staff** variant |
+| [routine-prompt.md](./routine-prompt.md) | Prompt for each project's API-triggered scheduled routine, plus the Chief of Staff scheduled health check |
+| [skill/SKILL.md](./skill/SKILL.md) | `t3-claude-manager` skill: 3-question Launch Card, `save-queue` on `t3-state`, `run-epic` handoff, queue chaining |
+
+## Always current: `t3-kit-mcp`
+
+[`t3-kit-mcp`](../mcp/README.md) is a hosted, read-only MCP server built from this repo's `mcp/` folder. Add it to Claude as a custom connector and every project reads the kit live:
+
+- `kit_get_skill("t3-claude-manager")` returns the current skill, so the Slim MCP Bootstrap project instructions never need re-pasting and the skill never needs re-uploading.
+- `kit_get_prompt` returns `project-instructions`, `routine-prompt` and `claude-readme`; `kit_get_workflow_contract("run-epic")` returns the workflow's input schema, outcomes and model profiles from [workflows/manifest.json](../workflows/manifest.json); `kit_check_updates` compares installed versions with the latest; `kit_catalog` lists everything.
+- `https://<kit-mcp-host>/mcp` serves the **`stable`** channel (newest `v*` release tag; recommended). `https://<kit-mcp-host>/mcp?channel=main` serves live `main` for kit maintainers.
+
+Without `t3-kit-mcp`, use the **Standalone** instructions and upload [skill/SKILL.md](./skill/SKILL.md) by hand; re-upload whenever its `skill-rev` changes.
+
+## Workflows on the Mac: `workflows/` + `scripts/sync.mjs`
+
+`run-epic` ([run-epic.ts](../workflows/run-epic.ts), v3) and `save-queue` ([save-queue.ts](../workflows/save-queue.ts), v1) live in this repo. `node scripts/sync.mjs` installs them into `~/.t3/workflows/` (T3 hot-reloads that folder; turn on **Settings → Labs → Workflows**) and links the shared skills, refusing to run while a Boat sandbox or workflow run is active. Claude starts both through the T3 Connect **`Workflow runs`** tool.
 
 ## YOLO vs SAFE mode (decided per repo in `AGENTS.md`)
 
@@ -19,41 +33,40 @@ One field in each repo's `AGENTS.md` (`## Merge rules` → `who:`, read from `or
 
 | `AGENTS.md` `who:` | Branch protection | Mode | Who merges? | What Claude does |
 |---|---|---|---|---|
-| `parent` | Required CI only | **YOLO** (new repos, no customers) | `run-epic` on the Mac mini (`gh pr merge --squash --match-head-commit <sha>`) | Wakes on `workflow.run_ended`, updates `queue.json` via `save-queue`, launches next epic via `run-epic` (~1 fire/epic) |
-| `owner-only` *(or missing / `manager-bot`)* | Required CI + owner approval | **SAFE** (guarded / customer repos) | Owner on GitHub | Wakes on `workflow.run_ended` (`ready-for-owner`) → posts PR link; wakes on merge → updates `queue.json` via `save-queue`, launches next epic via `run-epic` (~2 fires/epic) |
+| `parent` | Required CI only | **YOLO** (new repos, no customers) | `run-epic` on the Mac (`gh pr merge --squash --match-head-commit <sha>`) | Wakes on `workflow.run_ended`, updates `queue.json` via `save-queue`, launches the next epic via `run-epic` (~1 fire per epic) |
+| `owner-only` *(or missing / `manager-bot`)* | Required CI + owner approval | **SAFE** (guarded / customer repos) | Owner on GitHub | Wakes on `workflow.run_ended` (`ready-for-owner`) and posts the PR card; wakes on the merge, updates `queue.json` via `save-queue`, launches the next epic (~2 fires per epic) |
 
-The launch card can tighten a YOLO repo to SAFE (`mode: "safe"`) for one run, never loosen a SAFE repo.
+The Launch Card can tighten a YOLO repo to SAFE (`mode: "safe"`) for one run, never loosen a SAFE repo. In YOLO mode, a last QA round with 0 blockers and only `major`s open files those as follow-up issues and still merges (`outcome: "merged"`, `qaPassed: false`): expected, not a failure.
 
 ## Ownership: who listens, who writes
 
-- **`routes.json` (in `t3-relay`) = who listens.** During shadow validation a project's events can route to both Grok and Claude.
+- **`routes.json` (in `t3-relay`) = who listens.** Each repo's T3 project routes to its Claude routine target (`adapter: "claude-routine"`, **`filter: "workflow"`**: only workflow transitions, PR wakes and relay health events, never standalone thread noise) and to the `board` target (`enrich: true`). `"default"` holds the board (plus an optional Chief of Staff routine), never a per-repo routine.
 - **`queue.json` on `t3-state` (falling back to `origin/<default>` before `t3-state` exists) = who writes and what the active run authorized.**
-  - `manager` holds the single write lock: only the named manager may call `save-queue` or start `run-epic`. Every other manager is **watch-only** (zero writes).
-  - Optional `run` block (`authorizedAt`, `scope`, `mode`, `builderMode`) records the owner's Launch authorization in git so fresh API-fired threads at 3:00 AM know whether to chain the next queued epic without relying on project memory.
-- `manager` is optional. Left out, the repo's existing manager (Grok) stays the writer and Claude stays watch-only. `scripts/preflight.mjs` asks for a fix (`queue-manager-invalid`) when `manager` is present but not a non-empty string. This repo's [queue.json](../queue.json) sets `"manager": "grok"`.
+  - `manager` is the **single write lock**: only the named manager may call `save-queue`, start `run-epic` or post PR marker comments. Every other manager is **watch-only** (it reports `SHADOW: would ...` and writes nothing).
+  - The optional `run` block (`authorizedAt`, `scope`, `mode`, `builderMode`) records the owner's Launch authorization in git, so a fresh API-fired thread at 3:00 AM knows whether to chain the next queued epic without project memory.
+- A repo has exactly one writer. To move a repo from Grok to Claude, set `manager` to your Claude manager id (for example `claude`); leaving `manager` out keeps Claude watch-only. `scripts/preflight.mjs` asks for a fix (`queue-manager-invalid`) when `manager` is present but not a non-empty string. This kit's own [queue.json](../queue.json) still names `grok`.
 
-## Project mapping
+## Projects
 
-- **Chief of Staff project:** the pinned fallback for unrouted events and cross-repo questions, plus a low-frequency scheduled health check that acts as a dead-man's switch when the Mac mini or `t3-relay` is down. It never holds a repo's write lock.
-- **One manager project per repo:** project instructions from [project-instructions.md](./project-instructions.md), one API-triggered scheduled task using [routine-prompt.md](./routine-prompt.md), and the [skill](./skill/SKILL.md) uploaded.
+- **Chief of Staff project:** watch-only fallback for unrouted events and cross-repo questions, plus a scheduled health check every 6 hours and at 07:00 (pinned to **Sonnet**) that acts as a dead-man's switch when the Mac or `t3-relay` is down and can call `kit_check_updates` to flag a stale install. It never holds a repo's write lock.
+- **One manager project per repo:** the Slim MCP Bootstrap (or Standalone) instructions from [project-instructions.md](./project-instructions.md), the T3 Connect, GitHub and `t3-kit-mcp` connectors, **Project Coordinator ON**, and one API-triggered scheduled routine created from inside a project thread with [routine-prompt.md](./routine-prompt.md), pinned to **Sonnet** so routine wakes do not burn the Max plan's 5-hour and weekly quota.
 
-## Setup
+## `t3-board` Mission Control
 
-1. **T3 Workflows (Labs):** turn on **Settings → Labs → Workflows** in T3 Code and place `run-epic.ts` and `save-queue.ts` in `~/.t3/workflows/`.
-2. **T3 Connect connector:** add T3 Connect to the Claude account and allow it in each manager project. Set Read-only tools + **`Read a T3 thread`**, **`Workflow runs`**, **`T3 pending request`** (and optionally **`Respond on pull request`**) to **Always allow**. Keep **`Merge pull request`** on **Needs approval** (or blocked).
-3. **Fire token:** create the project's API-triggered scheduled task from inside a project thread (with Project Coordinator ON) and store its per-task fire token in macOS Keychain (for example service `t3-relay-claude-<REPO_NAME>`). Never put the token in `routes.json`, a repo, or a thread.
-4. **`t3-relay` route:** add a `claude-routine` target in `routes.json` for the project, pointing at the task's fire URL and naming the Keychain item. Keep the Grok target during shadow validation.
-5. **Skill:** upload [skill/SKILL.md](./skill/SKILL.md) as a Claude skill. Its `kit-version` line matches `versions.json` `release`; re-upload whenever the skill changes.
-6. **Model pin:** pin the scheduled task's model to Sonnet so routine wakes do not burn the Max plan's 5-hour and weekly quota.
-7. **Branch protection:** on each target repo's default branch, require a pull request and required CI checks; also require owner approval on SAFE (`who: owner-only`) repos. Leave `t3-state` unprotected (it holds only `queue.json`).
+[`t3-board`](https://github.com/natedog23z/t3-board) is a mobile-first PWA on Vercel, backed by Vercel Board. `t3-relay` posts every event to it, and with `enrich: true` the relay adds workflow step, model and Boat runtime metadata and syncs active runs every 5 seconds, so each epic's card walks through plan, review, build, PR, QA and CI live. Projects map to board channels with `T3_BOARD_PROJECT_MAP`. Install it on your phone's Home Screen. Setup: [SETUP.md](../SETUP.md) pillar 5.
 
-## Spike 5 and Spike 6 checklist
+## Connector permissions (T3 Connect)
 
-Record each result with the date and the 40-char head SHA involved.
+- **Always allow:** read-only tools, **`Read a T3 thread`**, **`Workflow runs`**, **`T3 pending request`** (optionally **`Respond on pull request`**).
+- **Needs approval (or blocked):** **`Merge pull request`**.
+- One T3 Connect connector per always-on T3 host; with a Mac mini plus a laptop, point the single connector at the Mac mini ([SETUP.md](../SETUP.md) pillar 3).
 
-- [ ] **`save-queue` on `t3-state`:** Claude writes `queue.json` via `save-queue` without opening a PR, triggering CI, or triggering a Vercel deploy.
-- [ ] **YOLO end-to-end (`who: parent`):** `run-epic` plans, reviews, builds on Boat, runs Codex QA, merges Epic 1 pinned to the exact SHA, and `workflow.run_ended` wakes Claude to update `t3-state` and launch Epic 2 unattended.
-- [ ] **SAFE end-to-end (`who: owner-only`):** `run-epic` stops with `ready-for-owner`, Claude posts the PR summary card (zero merge attempt), owner merges on GitHub, and Claude's next fire updates `t3-state` and launches Epic 2.
-- [ ] **Project coordinator off:** confirm what `POST /routines/<id>/fire` returns while the project coordinator setting is off (`200` + silent skip vs `4xx`).
-- [ ] **Quota:** over at least one real epic, record total API fires and the share of the 5-hour rolling and weekly Max quota used (with the scheduled task pinned to Sonnet).
-- [ ] **No writes in shadow mode:** while `manager` is `grok`, Claude made no `save-queue` call, `run-epic` launch, or GitHub comment.
+## Verification checklist
+
+Record each result with the date and the 40-char head SHA involved ([SETUP.md](../SETUP.md) pillar 6 has the full 4-rung ladder).
+
+- [ ] **`save-queue` on `t3-state`:** Claude writes `queue.json` via `save-queue` without opening a PR, triggering CI or triggering a Vercel deploy.
+- [ ] **YOLO end to end (`who: parent`):** `run-epic` plans, reviews, builds on Boat, runs QA, merges Epic 1 pinned to the exact SHA, and `workflow.run_ended` wakes Claude to update `t3-state` and launch Epic 2 unattended.
+- [ ] **SAFE end to end (`who: owner-only`):** `run-epic` ends `ready-for-owner`, Claude posts the PR card (zero merge attempt), the owner merges on GitHub, and Claude's next fire updates `t3-state` and launches Epic 2.
+- [ ] **Watch-only:** while `manager` names another manager, Claude makes no `save-queue` call, `run-epic` launch or GitHub comment.
+- [ ] **Quota:** over at least one real epic, record total routine fires and the share of the 5-hour and weekly Max quota used (routine pinned to Sonnet).

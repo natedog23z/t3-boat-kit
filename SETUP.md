@@ -1,28 +1,23 @@
-# T3 Code + Boat + Grok Bot Setup Runbook
+# Claude Projects + T3 Workflows + Boat.dev + Vercel Board Setup Runbook
 
-*Single-source-of-truth setup guide for `natedog23z/t3-boat-kit`. Written for a coding agent (Codex with computer-use or Claude Code) working alongside a human on macOS.*
+*Single-source-of-truth setup guide for `natedog23z/t3-boat-kit`. Written for a coding agent (Claude Code, or Codex with computer-use) working alongside a human on macOS. Every path, flag and tool name here matches the kit at this commit and the companion repos pinned in [versions.json](./versions.json).*
 
 ---
 
 ## Part 0: For the Human (2-Minute Overview)
 
-This runbook sets up an automated coding workflow on your Mac:
+This runbook sets up an automated coding workflow driven from Claude:
 
-1. You ask your **Grok Bot** (or start a thread in **T3 Code** directly) to build a feature.
-2. A **project-lead** thread in T3 Code on your Mac plans small slices, rents a throwaway cloud computer on [boat.dev](https://boat.dev) through `t3boat`, and delegates coding to a **builder** there.
-3. Once CI is green, a **fresh QA thread** on your Mac tests the exact PR commit using your Mac's real browser, GPU, and tools.
-4. `t3-relay` forwards important T3 milestones to your Grok Bot's webhook routine, which filters out noise and pings you only when something needs a decision, is ready to merge, is blocked, failed, or finished.
+1. You ask your repo's **Claude Project** (on desktop, laptop or iPhone) to start an epic or a queue. Claude reads its rules live from **`t3-kit-mcp`**, shows a 3-question Launch Card, and waits for your **Launch**.
+2. Claude writes `queue.json` to the repo's unprotected `t3-state` branch with the T3 workflow **`save-queue`**, then starts the T3 workflow **`run-epic`** on your always-on Mac through the **T3 Connect** connector.
+3. `run-epic` plans, reviews, builds on a disposable [boat.dev](https://boat.dev) VM via `t3boat`, opens a Draft PR, runs independent QA (max 3 rounds), waits for CI, and then squash-merges pinned to the exact head SHA (**YOLO**, `who: parent`) or hands the PR to you (**SAFE**, `who: owner-only`). Its `onEnd` deletes every Boat VM it created.
+4. **`t3-relay`** forwards workflow events to the project's Claude **scheduled routine** (which chains the next epic in a fresh thread) and to **`t3-board`**, your Mission Control PWA on Vercel.
 
-**How to start:** Open Codex (preferred, with computer-use enabled) or Claude Code on the Mac where T3 Code runs and paste:
+**How to start:** on the always-on Mac where T3 Code runs, open Claude Code (or Codex with computer-use) and paste:
 
 > Read `https://github.com/natedog23z/t3-boat-kit/blob/<RELEASE_TAG>/SETUP.md` and set this workflow up on my Mac. Stop and tell me in one clear line whenever a step needs me, and follow every LOOK-AWAY secret rule.
 
-**What you need (your own accounts only — never share credentials):**
-- A Mac that can stay on, running macOS with T3 Code (≥ 0.1.14).
-- A GitHub account.
-- A [boat.dev](https://boat.dev) account (free trial or paid plan — renting cloud VMs costs money; you approve every paid choice).
-- A Claude subscription or API key for builders (and optionally Google Antigravity for Neon).
-- Your Grok Bot account (minimum: one chief-of-staff bot; recommended as you grow: one per-project manager bot per main repo plus the chief-of-staff fallback).
+**What you need (your own accounts only; never share credentials):** an always-on Mac (Mac mini recommended), GitHub, a [boat.dev](https://boat.dev) account, Claude Max, AI providers in T3 Code (Claude + Codex + Antigravity for the default `multi-model` profile; `claude-codex` and `claude-only` also work), and Vercel. See [START-HERE.md](./START-HERE.md).
 
 ---
 
@@ -30,30 +25,26 @@ This runbook sets up an automated coding workflow on your Mac:
 
 Follow these rules for the entire setup without exception:
 
-1. **Human's own accounts only.** Every login, API key, Keychain item, and GitHub grant belongs to the subscriber.
+1. **Human's own accounts only.** Every login, API key, Keychain item, OAuth grant, Vercel project and GitHub grant belongs to the subscriber.
 2. **Strict `LOOK-AWAY` secret protocol:**
-   - **Never** ask the human to paste an API key, token, password, or secret-bearing webhook URL into chat.
-   - **Never** print, log, `cat`, or echo `.env`, `~/.config/t3-relay/routes.json`, or any macOS Keychain value.
-   - Whenever a step is marked **`LOOK-AWAY`**, give the human the exact command to run in their own Terminal (or browser), pause while they type/paste into the hidden prompt, remind them to clear Terminal (`Cmd+K`), and run `pbcopy < /dev/null` once done.
-   - Verify secrets using presence checks only (for example `security find-generic-password -s "$SVC" >/dev/null && echo stored`).
-3. **Human-only steps:** Sign-ins, choosing/paying for plans, approving GitHub App or OAuth grants, creating API keys, and macOS privacy dialogs are always performed by the human. Stop and state in one line what to click or run, then verify non-destructively.
-4. **Merge before write.** Back up any existing config file before editing; never overwrite unrelated entries.
-5. **No unapproved spend.** Do not create Boat VMs without explicit human approval (including the single `small` smoke-test VM in Step 8).
-6. **Report honestly.** At the end, fill out the Final Checklist marking each step `done`, `skipped`, or `failed` with non-secret proof.
+   - **Never** ask the human to paste an API key, token, password, routine fire token, or secret-bearing URL into chat.
+   - **Never** print, log, `cat`, or echo `.env`, any macOS Keychain value, or any Vercel secret. (`~/.config/t3-relay/routes.json` holds no secrets, but still never paste it into chat or a PR.)
+   - Whenever a step is marked **`LOOK-AWAY`**, give the human the exact command to run in their own Terminal (or the exact page to click in their browser), pause while they type or paste into the hidden prompt, remind them to clear Terminal (`Cmd+K`), and run `pbcopy < /dev/null` once done.
+   - Verify secrets with presence checks only (for example `security find-generic-password -s "$SVC" >/dev/null && echo stored`).
+3. **Human-only steps:** sign-ins, choosing or paying for plans, approving GitHub App, OAuth and connector grants, creating API keys or routines, and macOS privacy dialogs are always done by the human. Stop and state in one line what to click or run, then verify non-destructively.
+4. **Merge before write.** Back up any existing config file before editing (`cp <file> <file>.bak`); never overwrite unrelated entries.
+5. **No unapproved spend.** Never create a Boat VM or start `run-epic` with `builderMode: "boat"` without the human's explicit **"yes"** (including the single `small` VM in Rung 4).
+6. **Report honestly.** At the end, fill out the Final Checklist marking each item `done`, `skipped`, or `failed` with non-secret proof.
 
 ---
 
-## Part 2: Setup Steps
+## Part 2: Setup Pillars
 
-### Step 0: Computer-Use Permissions *(Codex only; skip for Claude Code)*
+### Pillar 1: Mac Tools, GitHub, `t3-boat-kit`, `local.json`, T3 Code & Workflows Sync
 
-Open **System Settings → Privacy & Security** and ask the human to enable **Screen Recording** and **Accessibility** for Codex if computer-use will assist with app dialogs.
+**1a. Computer-use permissions** *(Codex only; skip for Claude Code)*: ask the human to enable **Screen Recording** and **Accessibility** for Codex in **System Settings → Privacy & Security**.
 
----
-
-### Step 1: Check Mac Tools
-
-Check macOS, Xcode Command Line Tools, Homebrew, Node (Homebrew, **≥ 23.6** — never an older `nvm` shim), `gh`, `git`, and `bun` (**≥ 1.1.0**):
+**1b. Mac tools.** Check macOS, Xcode Command Line Tools and Homebrew:
 
 ```bash
 sw_vers -productVersion
@@ -61,7 +52,7 @@ xcode-select -p || xcode-select --install      # Human clicks Install if prompte
 which brew || echo "Homebrew missing — install from https://brew.sh"
 ```
 
-If Homebrew is missing, stop so the human can install it (`LOOK-AWAY` for the Mac password). Then install and verify the required tools:
+If Homebrew is missing, stop so the human can install it (`LOOK-AWAY` for the Mac password). Then install and verify:
 
 ```bash
 brew install node gh git oven-sh/bun/bun
@@ -69,35 +60,22 @@ brew install node gh git oven-sh/bun/bun
 gh --version
 git --version
 bun --version                                  # MUST be >= 1.1.0
+command -v vercel || echo "vercel CLI optional until Pillar 5 (npm i -g vercel)"
 ```
 
-> **Important:** Always use `/opt/homebrew/bin/node` (≥ 23.6.0) in the `t3boat` launcher, even if `which node` points to an older `nvm` version.
+> **Important:** always use `/opt/homebrew/bin/node` (≥ 23.6.0) for `scripts/sync.mjs` and the `t3boat` launcher, even if `which node` points to an older `nvm` version.
 
----
-
-### Step 2: GitHub Sign-In *(Human `LOOK-AWAY`, Agent Verifies)*
-
-Ask the human to sign in to their own GitHub account:
+**1c. GitHub sign-in** *(human)*:
 
 ```bash
 gh auth login --web
+gh auth status                                 # exactly ONE active account
+GITHUB_USER="$(gh api user -q .login)"; echo "GitHub owner: $GITHUB_USER"
 ```
 
-Verify exactly **one** active account and record `<GITHUB_USER>`:
+If several accounts appear, confirm with the human which one is active before continuing.
 
-```bash
-gh auth status
-GITHUB_USER="$(gh api user -q .login)"
-echo "GitHub owner: $GITHUB_USER"
-```
-
-If multiple accounts appear, confirm with the human which one is active before continuing.
-
----
-
-### Step 3: Clone `t3-boat-kit` & Create `~/.config/t3-workflow/local.json`
-
-Clone the kit into `~/t3-workflow/repos/t3-boat-kit` at the pinned release tag (or announced 40-char commit SHA) and verify `HEAD`:
+**1d. Clone `t3-boat-kit`** at the release tag (or announced 40-char SHA):
 
 ```bash
 mkdir -p ~/t3-workflow/repos
@@ -105,20 +83,20 @@ git clone https://github.com/natedog23z/t3-boat-kit.git ~/t3-workflow/repos/t3-b
 cd ~/t3-workflow/repos/t3-boat-kit
 git fetch --tags origin
 git checkout --detach "<RELEASE_TAG_OR_40_CHAR_SHA>"
-git rev-parse HEAD                             # Confirm this matches the announced 40-char SHA
+git rev-parse HEAD                             # record this 40-char SHA
 ```
 
-Ask the human three quick questions:
-1. Are you starting on Boat's **free trial** (`true`) or a **paid plan** (`false`)?
-2. Do you want to enable **Antigravity / Neon** in T3 Code (optional; Claude can fill every role)?
-3. What short lowercase name do you want for your default chief-of-staff Grok Bot in `t3-relay` (for example `chief`)?
+**1e. Create `~/.config/t3-workflow/local.json` (`0600`).** Ask the human three quick questions:
+1. Boat **free trial** (`true`) or **paid plan** (`false`)?
+2. Which model profile? **`multi-model`** (default: Antigravity Neon + Claude Opus 5.5 + Codex), **`claude-codex`** (no Antigravity), or **`claude-only`** (Claude for every role).
+3. Your timezone (for example `America/Chicago`), used later in the Claude Project instructions.
 
-Write the 7-field non-secret local config (`0600`) at `~/.config/t3-workflow/local.json`, **backing up and merging** if the file already exists so existing non-empty values (such as a custom `boatKeychainService`) are preserved:
+Write the non-secret config, **backing up and merging** so existing non-empty values are preserved:
 
 ```bash
 mkdir -p ~/.config/t3-workflow
 [ -f ~/.config/t3-workflow/local.json ] && cp ~/.config/t3-workflow/local.json ~/.config/t3-workflow/local.json.bak
-GITHUB_USER="<GITHUB_USER>" BOAT_TRIAL="true" /opt/homebrew/bin/node - <<'NODE'
+GITHUB_USER="<GITHUB_USER>" BOAT_TRIAL="true" MODEL_PROFILE="multi-model" /opt/homebrew/bin/node - <<'NODE'
 const fs = require("node:fs");
 const p = process.env.HOME + "/.config/t3-workflow/local.json";
 const existing = fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : {};
@@ -127,6 +105,7 @@ const defaults = {
   boatEnv: "default",
   boatKeychainService: "boat-t3boat",
   boatTrial: process.env.BOAT_TRIAL === "true",
+  modelProfile: process.env.MODEL_PROFILE || "multi-model",
   boatKeyIssuedAt: "",
   t3TokenIssuedAt: "",
   t3ConnectGrantedAt: "",
@@ -138,62 +117,69 @@ NODE
 chmod 600 ~/.config/t3-workflow/local.json
 ```
 
-All runbooks read `boatKeychainService` from `local.json` (never hardcoding a single name) and check the three expiry dates during updates.
+`run-epic` reads `modelProfile` (and optional per-role `models` overrides) from this file and falls back to `multi-model` if the file is missing or unreadable; see `modelConfig` in [workflows/manifest.json](./workflows/manifest.json). All runbooks read `boatKeychainService` from here and check the three expiry dates during updates.
+
+**1f. T3 Code (≥ 0.1.15) and providers** *(human for sign-ins)*:
+1. Human installs **T3 Code** from https://t3.codes, opens it once, approves Gatekeeper, and signs in to their T3 account (needed for T3 Connect).
+2. Verify the CLI:
+   ```bash
+   T3_BIN="$(command -v t3 || echo "$HOME/.t3/bin/t3")"
+   "$T3_BIN" --version                         # MUST be >= 0.1.15
+   ```
+3. Human enables **Settings → Labs → Workflows** and **Settings → Labs → Linked environments**.
+4. Human signs in the providers in **Settings → Providers**: **Claude**, **Codex** and **Antigravity** for `multi-model` (Claude + Codex for `claude-codex`; Claude only for `claude-only`).
+5. **T3 Connect:** confirm zero active T3 threads first (enabling Connect may restart T3 and stop running agent turns). Then either run `"$T3_BIN" up --connect` in Terminal (it asks before a restart), or have the human turn on **T3 Connect** in **Settings → Sharing & access**. Either way, keep **per-device approval ON**.
+
+**1g. Sync the kit's workflows and skills:**
+
+```bash
+/opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --dry-run   # preview
+/opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs
+```
+
+`sync.mjs` checks for active work first (Boat sandboxes, running or waiting T3 workflow runs), copies `workflows/run-epic.ts` and `workflows/save-queue.ts` into `~/.t3/workflows/` (T3 hot-reloads that folder; your own workflows there are never touched), symlinks each `skills/<name>` into `~/.agents/skills`, `~/.claude/skills` and `~/.codex/skills` (an existing non-symlink is reported `skipped`, never replaced), and reports drift for `t3boat`, `t3-relay` and `t3-board` (all `missing` until Pillars 2, 4 and 5). Verify:
+
+```bash
+ls -l ~/.t3/workflows/run-epic.ts ~/.t3/workflows/save-queue.ts   # both present, mode 644
+"$T3_BIN" workflow list --status running --json                     # lists RUNS (not definitions); expect none yet
+```
+
+`t3 workflow list` lists workflow **runs**, so it stays empty until the first run. The workflows themselves are proven in Rung 2 (`save-queue`) and Rung 4 (`run-epic`).
 
 ---
 
-### Step 4: T3 Code & Providers *(Human `LOOK-AWAY` for Sign-Ins)*
+### Pillar 2: Boat.dev & `t3boat` MCP
 
-1. Human installs **T3 Code** from https://t3.codes (≥ 0.1.14), opens it once, approves Gatekeeper, and signs in to their T3 account (required for T3 Connect in Step 10).
-2. Verify CLI version:
-   ```bash
-   t3 --version || ~/.t3/bin/t3 --version       # Must be >= 0.1.14
-   ```
-3. Human enables **Linked environments** in T3 Code: **Settings → Labs → Linked environments**.
-4. Human configures **Claude** in **Settings → Providers** (and optionally **Antigravity / Neon** if desired).
-5. Check Claude Code CLI availability:
-   ```bash
-   which claude || echo "Install Claude Code from https://claude.com/claude-code"
-   ```
-
----
-
-### Step 5: Boat.dev Account, GitHub App & AI Logins *(Human `LOOK-AWAY`)*
-
+**2a. Boat account and CLI** *(human, `LOOK-AWAY`)*:
 1. Human creates or signs in to their own account at https://boat.dev and chooses the free trial or a paid plan (**human decides spending**).
-2. Install the `boat` CLI per boat.dev's instructions, then have the human run:
-   ```bash
-   boat onboard
-   ```
-3. **Connect GitHub to Boat:** During `boat onboard` or in the Boat dashboard, human installs Boat's GitHub App and grants repository access (if choosing *Only select repositories*, each new project repo must also be added there later). `t3boat` never handles GitHub credentials—Boat's pre-clone provides them.
-4. **AI logins for builders:** In the Boat dashboard (**Agents & Proxying**), human signs in Claude (and optionally Codex).
-5. **AI credentials proxy check:**
+2. Install the `boat` CLI per boat.dev's instructions, then the human runs `boat onboard`.
+
+> **Both Boat credentials are required.** `boat onboard` leaves the `boat` CLI signed in as you; `run-epic`'s `onEnd` uses that login (`boat delete --yes --no-update <id>`) to delete every VM it recorded, whatever the outcome. Separately, the `t3boat` MCP server uses a scoped CI API key from the Keychain (2d). Confirm the CLI login works non-interactively with `boat env list`.
+
+3. **GitHub App:** during `boat onboard` or in the Boat dashboard, the human installs Boat's GitHub App and grants repository access (with *Only select repositories*, each new project repo must be added there too). `t3boat` never handles GitHub credentials; Boat's pre-clone provides them.
+4. **AI logins for builders:** in the Boat dashboard (**Agents & Proxying**), the human signs in Claude (and optionally Codex).
+5. **AI credentials proxy:**
    ```bash
    boat ai proxy
    ```
    - If your plan includes the proxy (legacy accounts or $500+ plans), turn it on (`boat ai proxy on`) so real keys never sit on VMs. **Never turn it off once enabled.**
-   - On the free trial or $20 plan, the proxy is unavailable: give Boat a **separate Anthropic API key with a monthly spending cap** set in the Anthropic console rather than your main account, and restrict repos via `T3BOAT_ALLOWED_OWNERS` (Step 7).
-6. Check the default Boat environment name and update `"boatEnv"` in `~/.config/t3-workflow/local.json`:
+   - On the free trial or $20 plan the proxy is unavailable: give Boat a **separate Anthropic API key with a monthly spending cap** set in the Anthropic console, and restrict repos with `T3BOAT_ALLOWED_OWNERS` (2e).
+6. Record the Boat environment name in `"boatEnv"` in `~/.config/t3-workflow/local.json`:
    ```bash
    boat env list
    ```
 
----
-
-### Step 6: Boat API Key → macOS Keychain *(Human `LOOK-AWAY`)*
-
-Read `boatKeychainService` from `~/.config/t3-workflow/local.json` (default `boat-t3boat`). Ask the human to run these commands **personally in their own Terminal** (`LOOK-AWAY`):
+**2b. Boat CI API key → macOS Keychain** *(human, `LOOK-AWAY`)*. Ask the human to run, **personally in their own Terminal**:
 
 ```bash
 SVC="$(/opt/homebrew/bin/node -e 'console.log(JSON.parse(require("fs").readFileSync(process.env.HOME+"/.config/t3-workflow/local.json","utf8")).boatKeychainService)')"
 boat api-key create t3boat --preset ci --ttl 365d
 # Boat prints the key ONCE. Copy it without pasting into chat.
-
 security add-generic-password -U -a "$USER" -s "$SVC" -w
 # Paste the key twice at the hidden prompt, then press Cmd+K to clear scrollback.
 ```
 
-Clear clipboard and verify presence without printing the key:
+Then clear the clipboard and verify presence only:
 
 ```bash
 pbcopy < /dev/null
@@ -201,15 +187,9 @@ SVC="$(/opt/homebrew/bin/node -e 'console.log(JSON.parse(require("fs").readFileS
 security find-generic-password -s "$SVC" >/dev/null && echo "stored"
 ```
 
-Record today's `YYYY-MM-DD` date as `"boatKeyIssuedAt"` in `~/.config/t3-workflow/local.json`.
+Record today's `YYYY-MM-DD` as `"boatKeyIssuedAt"` in `local.json`.
 
----
-
-### Step 7: Install `t3boat` (Pinned SHA), Launcher, Doctor & T3 MCP Registration
-
-**7a. Clone and test `t3boat` at the pinned SHA**
-
-Read `repos.t3boat.sha` from `~/t3-workflow/repos/t3-boat-kit/versions.json` and check out that exact 40-char commit SHA:
+**2c. Clone and test `t3boat` at the pinned SHA:**
 
 ```bash
 T3BOAT_SHA="$(/opt/homebrew/bin/node -e 'console.log(JSON.parse(require("fs").readFileSync(process.env.HOME+"/t3-workflow/repos/t3-boat-kit/versions.json","utf8")).repos.t3boat.sha)')"
@@ -217,86 +197,96 @@ git clone https://github.com/natedog23z/t3boat.git ~/t3-workflow/repos/t3boat
 cd ~/t3-workflow/repos/t3boat
 git checkout --detach "$T3BOAT_SHA"
 PATH="/opt/homebrew/bin:$PATH" npm ci
-PATH="/opt/homebrew/bin:$PATH" npm test       # Mock Boat API only; zero spend
+PATH="/opt/homebrew/bin:$PATH" npm test       # mock Boat API only; zero spend
 ```
 
-**7b. Create the launcher script (`~/t3boat-run/run-mcp.sh`)**
-
-Create `~/t3boat-run/run-mcp.sh` reading `boatKeychainService` from `~/.config/t3-workflow/local.json`. Replace `<GITHUB_USER>` with the verified GitHub owner (comma-separate additional allowed owners if needed). If `"boatTrial": true`, uncomment the three `T3BOAT_STARTS_PER_*` lines; leave them commented out on paid plans:
+**2d/2e. Launcher `~/t3boat-run/run-mcp.sh`.** Replace `<GITHUB_USER>` with the verified owner (comma-separate extra allowed owners). If `"boatTrial": true`, uncomment the three `T3BOAT_STARTS_PER_*` lines; leave them commented on paid plans:
 
 ```bash
 mkdir -p ~/t3boat-run/state
 cat > ~/t3boat-run/run-mcp.sh <<'EOF'
 #!/bin/sh
-# t3boat launcher: reads Boat API key from macOS Keychain at start; never prints it.
+# t3boat launcher: reads the Boat API key from the macOS Keychain at start; never prints it.
 SVC="$(/opt/homebrew/bin/node -e 'console.log(JSON.parse(require("fs").readFileSync(process.env.HOME+"/.config/t3-workflow/local.json","utf8")).boatKeychainService)')" || exit 1
 BOAT_API_KEY="$(security find-generic-password -s "$SVC" -w)" || { echo "keychain read failed" >&2; exit 1; }
 export BOAT_API_KEY
 export T3BOAT_STATE_DIR="$HOME/t3boat-run/state"
+# Only repos owned by these GitHub owners may get a VM (comma-separated).
 export T3BOAT_ALLOWED_OWNERS="<GITHUB_USER>"
 export T3BOAT_MAX_SIZE=small
 export T3BOAT_TTL_HARD_CEILING_MINUTES=120
-# Uncomment these three lines ONLY while on the Boat free trial:
+# Boat free-trial launcher caps (5 starts/min, 25/h, 75/day). Uncomment these three lines ONLY on the trial:
 # export T3BOAT_STARTS_PER_MINUTE=5
 # export T3BOAT_STARTS_PER_HOUR=25
 # export T3BOAT_STARTS_PER_DAY=75
 exec /opt/homebrew/bin/node "$HOME/t3-workflow/repos/t3boat/bin/t3boat.mjs" "$@"
 EOF
 chmod +x ~/t3boat-run/run-mcp.sh
-```
-
-**7c. Run the health check**
-
-```bash
 ~/t3boat-run/run-mcp.sh doctor
 ```
 
-A scoped `--preset ci` key produces one expected warning (`aiProxy: unknown` due to `403` on `/ai-proxy`); every other check must pass with `ok: true`. Fix any failure before continuing.
+A scoped `--preset ci` key gives one expected warning (`aiProxy: unknown`, a `403` on `/ai-proxy`); every other check must be `ok: true`.
 
-**7d. Register `t3boat` centrally in T3 Code** *(verified for both Claude and Neon)*
-
-- **Option A (T3 UI):** In T3 Code, open **Settings → Tools** (MCP servers), click Add, name it `t3boat`, set command to `$HOME/t3boat-run/run-mcp.sh` (expanded full path), empty args, and enable it.
-- **Option B (1-line T3 thread prompt):** In any Full-access T3 thread, paste:
+**2f. Register `t3boat` centrally in T3 Code** (one registration serves every provider):
+- **Option A (UI):** **Settings → Tools** → Add → name `t3boat`, command `<expanded $HOME>/t3boat-run/run-mcp.sh`, empty args, enabled.
+- **Option B (T3 thread):** in any Full-access T3 thread, paste:
   > Call `t3_mcp_server_update` to add MCP server `t3boat` with command `<expanded $HOME>/t3boat-run/run-mcp.sh`, `args: []`, `enabled: true`.
-- *(Per-provider fallback only if central registration is unavailable: run `claude mcp add t3boat --scope user -- "$HOME/t3boat-run/run-mcp.sh"` for Claude, or merge `"t3boat": { "command": "<expanded $HOME>/t3boat-run/run-mcp.sh", "args": [] }` into `~/.gemini/config/mcp_config.json` for Antigravity after backing up the file. Never register `t3boat` in both places at once.)*
+
+**2g. Attach the test repo to Boat** (a small repo you own, used for the dry run):
+
+```bash
+boat env add-repo <boatEnv> <GITHUB_USER>/<test-repo>
+boat env info <boatEnv>
+```
+
+*(Optional, $100+ Boat plans only: ask first, then bake a base snapshot with `~/t3boat-run/run-mcp.sh bake --repo none` to cut 1–4 minutes off each VM boot.)*
 
 ---
 
-### Step 8: Smoke Test *(Ask Explicit "Yes" First — Rents 1 `small` VM)*
+### Pillar 3: Claude → T3 Code MCP Connector (+ `t3-kit-mcp` Skills Connector)
 
-1. Attach one small test repository owned by `<GITHUB_USER>` to the Boat environment (and confirm Boat's GitHub App can see it):
-   ```bash
-   boat env add-repo <boatEnv> <GITHUB_USER>/<test-repo>
-   boat env info <boatEnv>
-   ```
-2. Ask the human for explicit approval to rent one `small` VM for a few minutes. Once approved, start a new **Full access** thread in T3 Code on `<test-repo>` and paste:
-   > Read `~/t3-workflow/repos/t3-boat-kit/skills/boat-project-lead/SKILL.md`. Smoke test only: run `boat_doctor`, then `boat_sandbox_create` for this repo (size `small`). Call `orchestrator_capabilities` with that `environmentId` and pick a Claude model the VM offers. Delegate one task to the VM with `delegate_task`, naming `target = { environmentId, projectId, driverKind: "claudeAgent", model: <that Claude model> }`: "print `git rev-parse HEAD` and say DONE". End your turn and wait to be woken. When woken, report the HEAD, call `boat_sandbox_destroy`, and confirm `boat_sandbox_list` is empty.
-3. Pass criteria: VM boots, child runs, parent wakes automatically without polling, `HEAD` matches the repo, and `boat_sandbox_list` returns zero sandboxes.
-4. **Optional ($100+ Boat plans only; skip on free trial and $20 plan):** Ask first before baking a reusable base snapshot (`~/t3boat-run/run-mcp.sh bake --repo none`) to cut 1–4 minutes off future VM boots.
+**3a. Pick your topology first.**
+
+| Topology | T3 Connect connectors in Claude | How you work |
+|---|---|---|
+| **1 always-on Mac (Recommended)** | **1**, at `https://<env-host>/mcp` copied from T3 **Settings → Environments / Sharing & access** on that Mac | Control everything from desktop, laptop or iPhone through Claude.ai, T3 web and the `t3-board` PWA. |
+| **2 Macs, hub-and-spoke** (Mac mini + daily MacBook) | Still **1**, pointed at the always-on Mac mini | Use T3 web/desktop on the MacBook, or `t3 environment link` from the MacBook so its agents can work on the Mac mini. Sleeping the laptop never kills an overnight run. Install `t3boat`, `t3-relay` and the workflows on the Mac mini only. |
+| **2 independent T3 hosts** *(advanced; avoid on day 1)* | **1 per machine** (each T3 host has its own MCP URL) | Enable only the matching connector in each Claude Project, run `sync.mjs` on both, and **never** run `t3-relay` for the same repo on both machines (duplicate wakes and double launches). |
+
+**3b. Add the T3 Connect connector** *(human, `LOOK-AWAY`)*:
+1. In Claude.ai, **Settings → Connectors → Add custom connector**, name it (for example `T3 Code`), and paste the always-on Mac's MCP URL (`https://<env-host>/mcp`).
+2. Complete the OAuth sign-in and approve the device in T3 (per-device approval stays ON).
+   > **Plain scope disclosure:** T3's OAuth grant can include `settings:write` and `source-control:write` alongside `orchestration:read` and `orchestration:operate`, meaning Claude can start threads and workflows and act on repositories on your Mac. If the consent screen offers a narrower orchestration-only scope, choose it. OAuth sessions last **30 days** and can be revoked any time in T3 **Settings → Sharing & access**.
+3. Set tool permissions on the connector:
+   - **Always allow:** the read-only tools, plus **`Read a T3 thread`**, **`Workflow runs`**, **`T3 pending request`** (and optionally **`Respond on pull request`**).
+   - **`Merge pull request`:** keep on **Needs approval** (or blocked). Claude never merges.
+4. Record today's `YYYY-MM-DD` as `"t3ConnectGrantedAt"` in `local.json`.
+
+**3c. Add the `t3-kit-mcp` connector** (hosted, read-only; served from this repo's [`mcp/`](./mcp/README.md)):
+1. Use the kit maintainer's hosted URL if one was shared with you. Otherwise deploy your own in about 2 minutes: import this repo into Vercel with **Root Directory** `mcp`, framework **Other**, set `GITHUB_TOKEN` (a fine-grained, read-only **Contents** token for the kit repo, to lift GitHub's 60-calls-an-hour limit), deploy, and check `curl https://<kit-mcp-host>/health`. Full steps: [mcp/README.md](./mcp/README.md).
+2. In Claude.ai, **Settings → Connectors → Add custom connector**:
+   - `https://<kit-mcp-host>/mcp` serves the **`stable`** channel (latest `v*` release tag): **recommended for subscribers**.
+   - `https://<kit-mcp-host>/mcp?channel=main` serves live `main` (kit maintainers testing unreleased changes).
+3. Set all 5 read-only tools to **Always allow**: `kit_catalog`, `kit_get_skill`, `kit_get_prompt`, `kit_get_workflow_contract`, `kit_check_updates`.
+4. *(Optional)* Register it centrally in T3 Code too, so local agents can read skills and contracts on demand: **Settings → Tools** → add a remote (Streamable HTTP) MCP server named `t3-kit` with the same URL.
 
 ---
 
-### Step 9: Grok Bot Webhook Routine & `t3-relay` Doorbell *(Minimum Setup: Chief-of-Staff Fallback)*
+### Pillar 4: Claude Projects, Custom Skills, Scheduled Routines & `t3-relay`
 
-Start with a single chief-of-staff bot catching all projects via `default`. You can add dedicated per-project manager bots in Step 11c.
+**4a. Clone and test `t3-relay` at the pinned SHA:**
 
-**9a. Create the webhook routine in Grok Bot first**
-Ask the human to tell their chief-of-staff Grok Bot:
-> Create a webhook routine using the exact prompt at `https://raw.githubusercontent.com/natedog23z/t3-boat-kit/<40-char-sha>/grokbot/relay-routine.md` (Chief-of-staff fallback mode).
-
-Grok Bot creates the routine and displays its **webhook URL** and **webhook secret** in the routine's sidebar. Keep that sidebar open for Step 9d (`LOOK-AWAY`).
-
-**9b. Clone and test `t3-relay` at the pinned SHA**
 ```bash
 T3RELAY_SHA="$(/opt/homebrew/bin/node -e 'console.log(JSON.parse(require("fs").readFileSync(process.env.HOME+"/t3-workflow/repos/t3-boat-kit/versions.json","utf8")).repos.t3Relay.sha)')"
 git clone https://github.com/natedog23z/t3-relay.git ~/t3-workflow/repos/t3-relay
 cd ~/t3-workflow/repos/t3-relay
 git checkout --detach "$T3RELAY_SHA"
 bun install --frozen-lockfile
-bun test                                       # Mock server only; no real secrets
+bun test                                       # mock server only; no real secrets
 ```
 
-**9c. Mint the read-only T3 MCP token into `0600` `.env` (never printed)**
+**4b. Mint the read-only T3 MCP token into a `0600` `.env` (never printed).** The relay uses it to read threads and workflow runs (phase filter, stall checks, board enrichment):
+
 ```bash
 cd ~/t3-workflow/repos/t3-relay
 cp .env.example .env && chmod 600 .env
@@ -306,99 +296,236 @@ TOK="$("$T3_BIN" auth session issue --subject mcp-client --scope orchestration:r
   && mv .env.tmp .env && chmod 600 .env && unset TOK
 grep -q '^T3_MCP_TOKEN=.' .env && echo "T3 token set"
 ```
-Record today's `YYYY-MM-DD` date as `"t3TokenIssuedAt"` in `~/.config/t3-workflow/local.json`. Leave `GROKBOT_WEBHOOK_URL` and `GROKBOT_WEBHOOK_SECRET` unset in `.env` (`routes.json` + Keychain replace them).
 
-**9d. Store the Grok Bot webhook secret in Keychain & initialize `routes.json` (`LOOK-AWAY`)**
-Ask the human to run this in their own Terminal, replacing `<WEBHOOK_URL>` with the URL from Grok Bot's sidebar and `<bot-name>` with their chosen short name (e.g., `chief`), then pasting the secret from Grok Bot's sidebar at the hidden prompt:
+Record today's `YYYY-MM-DD` as `"t3TokenIssuedAt"` in `local.json`. Leave `GROKBOT_WEBHOOK_URL` and `GROKBOT_WEBHOOK_SECRET` unset (`routes.json` + Keychain replace them).
+
+**4c. Find the test repo's T3 project ID.** Register the repo in T3 Code if it is not there yet (**Add project** in the sidebar, or `"$T3_BIN" project add <path-to-local-clone>`), then read its id with the `t3_project_list` tool (in any T3 thread, or from Claude through the T3 Connect connector). You need it for the project instructions (`<T3_PROJECT_ID>`), `routes.json` and `T3_BOARD_PROJECT_MAP`.
+
+**4d. Human click checklist in Claude.ai** *(human; the agent prepares the filled-in text)*:
+
+1. **Chief of Staff project:** create a project named `Chief of Staff`. Paste the **Chief of Staff variant** from [claude/project-instructions.md](./claude/project-instructions.md) (watch-only fallback for unrouted events and cross-repo questions). Enable the T3 Connect, GitHub and `t3-kit-mcp` connectors. Inside a project thread, create a **scheduled** routine from the **Chief of Staff scheduled health check** block in [claude/routine-prompt.md](./claude/routine-prompt.md), running every 6 hours and at 07:00 your timezone (the dead-man's switch for a sleeping Mac or stopped relay), with the model pinned to **Sonnet**.
+2. **First per-repo manager project** (for the test repo): create a project named after the repo and paste the **Recommended: Slim MCP Bootstrap** block from [claude/project-instructions.md](./claude/project-instructions.md), filling `<PROJECT_NAME>`, `<GITHUB_OWNER>/<REPO_NAME>`, `<T3_PROJECT_ID>`, `<TIMEZONE>` and `<MANAGER_ID>` (for example `claude`). *(Not using `t3-kit-mcp`? Paste the **Standalone** block instead and upload [claude/skill/SKILL.md](./claude/skill/SKILL.md) as a custom skill.)* Enable the **T3 Connect**, **GitHub** and **`t3-kit-mcp`** connectors, and turn **Project Coordinator ON**.
+3. **API-triggered routine:** **from inside a thread of that project**, create an API-triggered scheduled routine whose prompt is the main block of [claude/routine-prompt.md](./claude/routine-prompt.md), with the model pinned to **Sonnet**. Claude shows the routine's **fire URL** and a **one-time token**: keep that page open for 4e and never paste either into chat.
+
+**4e. Wire the routine into `t3-relay`** *(human, `LOOK-AWAY`)*. Ask the human to run this in their own Terminal, replacing `<repo-slug>` with a short lowercase name for the repo and `<FIRE_URL>` with the routine's fire URL, then pasting the one-time token at the hidden prompt:
+
 ```bash
-cd ~/t3-workflow/repos/t3-relay && ./scripts/add-target.sh <bot-name> '<WEBHOOK_URL>' t3-relay-<bot-name> && pbcopy < /dev/null
-```
-Remind the human to press `Cmd+K` once it prints `Stored secret in Keychain service: t3-relay-<bot-name>`. `add-target.sh` initializes `~/.config/t3-relay/routes.json` (`0600`, zero secrets) automatically with `<bot-name>` as `"default"`. Verify Keychain presence without printing:
-```bash
-security find-generic-password -s t3-relay-<bot-name> >/dev/null && echo "relay keychain ok"
+cd ~/t3-workflow/repos/t3-relay && ./scripts/add-target.sh --adapter claude-routine --filter workflow claude-<repo-slug> '<FIRE_URL>' t3-relay-claude-<repo-slug> && pbcopy < /dev/null
 ```
 
-**9e. Dry-run and install the LaunchAgent**
-1. Run `cd ~/t3-workflow/repos/t3-relay && bun run dry-run`, send a short message in any T3 thread to confirm events stream, then press `Ctrl-C`.
-2. Install the parameterized LaunchAgent (refuses to double-install if another `t3-relay` LaunchAgent is already loaded):
+Remind the human to press `Cmd+K` once it prints `Stored secret in Keychain service: t3-relay-claude-<repo-slug>`. Verify presence only:
+
+```bash
+security find-generic-password -s t3-relay-claude-<repo-slug> >/dev/null && echo "routine token ok"
+```
+
+`--filter workflow` keeps only workflow transitions, PR wakes and relay health events reaching Claude (dropping standalone thread noise). Now route the test repo's project to that target in `routes.json` (no secrets in it; back it up first):
+
+```bash
+cp ~/.config/t3-relay/routes.json ~/.config/t3-relay/routes.json.bak
+TARGET="claude-<repo-slug>" PROJECT_ID="<T3_PROJECT_ID>" /opt/homebrew/bin/node - <<'NODE'
+const fs = require("node:fs");
+const p = process.env.HOME + "/.config/t3-relay/routes.json";
+const r = JSON.parse(fs.readFileSync(p, "utf8"));
+const t = r.targets.find((x) => x.name === process.env.TARGET);
+if (!t) throw new Error(`target ${process.env.TARGET} not found`);
+t.filter = "workflow";
+r.routes = r.routes || {};
+const route = new Set(r.routes[process.env.PROJECT_ID] || []);
+route.add(process.env.TARGET);
+r.routes[process.env.PROJECT_ID] = [...route];
+fs.writeFileSync(p + ".tmp", JSON.stringify(r, null, 2) + "\n", { mode: 0o600 });
+fs.renameSync(p + ".tmp", p);
+console.log(`filter=workflow on ${t.name}; routes[${process.env.PROJECT_ID}] = ${JSON.stringify(r.routes[process.env.PROJECT_ID])}`);
+NODE
+```
+
+> On first run `add-target.sh` also makes this routine the `"default"` target (the default must name at least one target). Pillar 5 replaces it with `"board"`, so other projects never fire this repo's routine.
+
+**4f. Dry-run and install the LaunchAgent:**
+
+```bash
+cd ~/t3-workflow/repos/t3-relay && bun run dry-run   # send a message in any T3 thread, see events stream, then Ctrl-C
+./scripts/install-launchagent.sh com.t3workflow.t3-relay
+launchctl print "gui/$(id -u)/com.t3workflow.t3-relay" | grep -E "state ="
+```
+
+The installer refuses to double-install if another `t3-relay` LaunchAgent is loaded; if it is already installed, restart it with `launchctl kickstart -k "gui/$(id -u)/com.t3workflow.t3-relay"` after any `routes.json` change.
+
+**4g. Target repo readiness checklist** (for the test repo now, and for every real repo later):
+- [ ] Registered as a project in T3 Code (4c).
+- [ ] Attached to Boat: `boat env add-repo <boatEnv> <owner>/<repo>` (and visible to Boat's GitHub App).
+- [ ] `AGENTS.md` on the default branch has one `## Merge rules` section (template: [README.md](./README.md) Appendix, pasted without a code fence): `who: parent` for **YOLO** or `who: owner-only` for **SAFE**.
+- [ ] GitHub branch protection on the default branch: require a pull request and the required CI checks; on SAFE repos also require owner approval. **Leave `t3-state` unprotected** (it holds only `queue.json` and a `vercel.json` that disables deploys on that branch).
+- [ ] Routed in `routes.json` to its Claude routine target (and to `"board"` after Pillar 5).
+
+---
+
+### Pillar 5: Vercel Board (`t3-board` — Mission Control PWA)
+
+**5a. Clone and test `t3-board` at the pinned SHA:**
+
+```bash
+T3BOARD_SHA="$(/opt/homebrew/bin/node -e 'console.log(JSON.parse(require("fs").readFileSync(process.env.HOME+"/t3-workflow/repos/t3-boat-kit/versions.json","utf8")).repos.t3Board.sha)')"
+git clone https://github.com/natedog23z/t3-board.git ~/t3-workflow/repos/t3-board
+cd ~/t3-workflow/repos/t3-board
+git checkout --detach "$T3BOARD_SHA"
+PATH="/opt/homebrew/bin:$PATH" npm ci
+PATH="/opt/homebrew/bin:$PATH" npm run typecheck
+PATH="/opt/homebrew/bin:$PATH" npm test
+```
+
+**5b. Deploy to Vercel** *(human for `vercel login`; secrets `LOOK-AWAY`)*:
+
+```bash
+cd ~/t3-workflow/repos/t3-board
+npm i -g vercel        # if not installed
+vercel login           # human
+vercel link            # create or link a "t3-board" project on your team
+```
+
+Set the **Production** environment variables:
+1. **`T3_RELAY_WEBHOOK_SECRET`** *(`LOOK-AWAY`; the human runs this in their own Terminal so the secret goes straight to the clipboard and Vercel, never to the screen)*:
    ```bash
-   cd ~/t3-workflow/repos/t3-relay
-   ./scripts/install-launchagent.sh com.t3workflow.t3-relay
-   launchctl print "gui/$(id -u)/com.t3workflow.t3-relay" | grep -E "state ="
+   openssl rand -hex 32 | tr -d '\n' | pbcopy && pbpaste | vercel env add T3_RELAY_WEBHOOK_SECRET production
    ```
-3. Finish a short T3 thread and verify a signed POST delivered cleanly (`"status":200`, zero dead letters):
+   Keep the clipboard as is until 5c pastes the same value into `t3-relay`.
+2. **`T3_BOARD_PROJECT_MAP`**: JSON mapping each T3 project id (from `t3_project_list`, see 4c) to a board channel, for example `{"<T3_PROJECT_ID>":"<repo-slug>"}`:
    ```bash
-   grep '"forwarded event"' ~/Library/Logs/t3-relay.log | tail -3
+   vercel env add T3_BOARD_PROJECT_MAP production   # paste the JSON at the prompt
+   ```
+3. **`T3_BOARD_PASSCODE`** *(recommended for a public URL; human types it at the prompt)*: `vercel env add T3_BOARD_PASSCODE production`.
+4. Optional: `T3_BOARD_DEFAULT_CHANNEL` (default `general`) and `BOARD_NAME` (a named board instead of the team default). **Never** set `BOARD_LOCAL` on Vercel.
+
+Deploy and verify:
+
+```bash
+vercel deploy --prod
+curl -s https://<your-board-domain>/api/health    # {"ok":true,"mode":"hosted","webhookConfigured":true,...}
+curl -s https://<your-board-domain>/api/epics     # {"ok":true,...}; a 502 usually means a missing board grant
+```
+
+The deployment reaches your team's Vercel Board as the **project** through its OIDC token (no keys, no database). OIDC Federation is on by default for new projects (**Project → Settings → Security**). If `/api/epics` returns `502` because the board is locked down, a team member with `manage` grants it: `npx vb grants create --project t3-board --environment production --can '*=read,post,react,label'`.
+
+**5c. Wire `t3-relay` to the board** *(human, `LOOK-AWAY`)*: paste the clipboard value from 5b at the hidden prompt:
+
+```bash
+cd ~/t3-workflow/repos/t3-relay && ./scripts/add-target.sh --enrich board https://<your-board-domain>/api/t3-relay t3-relay-board && pbcopy < /dev/null
+security find-generic-password -s t3-relay-board >/dev/null && echo "board keychain ok"
+```
+
+Press `Cmd+K` afterward. `--enrich` writes `"enrich": true` on the `board` target, which makes the relay attach workflow step, model and Boat runtime metadata and sync active workflow runs to the board every 5 seconds. Now append `"board"` to every project route and make `"board"` the fallback default:
+
+```bash
+cp ~/.config/t3-relay/routes.json ~/.config/t3-relay/routes.json.bak
+/opt/homebrew/bin/node - <<'NODE'
+const fs = require("node:fs");
+const p = process.env.HOME + "/.config/t3-relay/routes.json";
+const r = JSON.parse(fs.readFileSync(p, "utf8"));
+const board = r.targets.find((x) => x.name === "board");
+if (!board) throw new Error("board target not found");
+board.enrich = true;
+for (const [id, names] of Object.entries(r.routes || {})) {
+  if (!names.includes("board")) r.routes[id] = [...names, "board"];
+}
+// Per-repo Claude routines belong only on their own project route; the board (plus an optional
+// Chief of Staff target) is the fallback for everything else.
+const routineNames = new Set(r.targets.filter((x) => x.adapter === "claude-routine").map((x) => x.name));
+const kept = (r.default || []).filter((n) => !routineNames.has(n));
+r.default = kept.includes("board") ? kept : [...kept, "board"];
+fs.writeFileSync(p + ".tmp", JSON.stringify(r, null, 2) + "\n", { mode: 0o600 });
+fs.renameSync(p + ".tmp", p);
+console.log("routes:", JSON.stringify(r.routes), "default:", JSON.stringify(r.default));
+NODE
+launchctl kickstart -k "gui/$(id -u)/com.t3workflow.t3-relay"
+```
+
+**5d. Install the PWA** *(human)*: open `https://<your-board-domain>` in **Safari** on iPhone (unlock with the passcode), tap **Share → Add to Home Screen → Add**, and launch **Mission**. On Android Chrome use **⋮ → Add to Home screen** (or **Install app**).
+
+---
+
+### Pillar 6: 4-Rung Dry Run (Staged Verification Ladder)
+
+Climb in order; stop and fix at the first failing rung.
+
+**Rung 1 ($0, local health):**
+
+```bash
+~/t3boat-run/run-mcp.sh doctor                                     # all ok except the expected aiProxy: unknown
+ls -l ~/.t3/workflows/run-epic.ts ~/.t3/workflows/save-queue.ts    # both installed
+/opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --dry-run   # drift: t3boat, t3-relay, t3-board all ok
+launchctl print "gui/$(id -u)/com.t3workflow.t3-relay" | grep -E "state ="        # state = running
+curl -s https://<your-board-domain>/api/health                     # "ok":true
+```
+
+**Rung 2 ($0, Claude → `save-queue` on `t3-state`):** in the test repo's Claude Project:
+1. If `t3-kit-mcp` is connected, ask Claude to call `kit_catalog` and report the `release`, `ref` and `t3-claude-manager` `skillRev`.
+2. Ask Claude to save a 1-item test queue through **Workflow runs** (`start`, `workflow: "save-queue"`), for example `queueJson`:
+   `{"version":1,"repo":"<owner>/<test-repo>","manager":"claude","items":[{"id":"readme-note","title":"Add a short note to README.md","depends_on":[],"migration":false,"allowlist":["README.md"],"needs_human":false,"status":"queued"}]}`
+3. Verify the orphan branch exists with zero PRs and zero CI runs:
+   ```bash
+   gh api 'repos/<owner>/<test-repo>/contents/queue.json?ref=t3-state' -q .path   # queue.json
+   gh pr list --repo <owner>/<test-repo> --state all --head t3-state             # empty
+   gh run list --repo <owner>/<test-repo> --branch t3-state                       # empty
+   ```
+
+**Rung 3 ($0, `t3-relay` → Board + Claude routine).** Two checks, because workflow runs carry no project id of their own (a `save-queue` run routes to `"default"`, which is the board) and the relay silences completed `save-queue` runs for routine targets:
+
+1. **Relay → Board (signed delivery):** start a `save-queue` run that is refused before any write (`save-queue` refuses `main`), then check delivery:
+   ```bash
+   T3_BIN="$(command -v t3 || echo "$HOME/.t3/bin/t3")"
+   "$T3_BIN" workflow start save-queue --key "rung3-$(date +%Y%m%d%H%M)" \
+     --input '{"repo":"<owner>/<test-repo>","queueJson":"{\"items\":[]}","branch":"main"}'
+   sleep 30
+   grep '"forwarded event"' ~/Library/Logs/t3-relay.log | tail -5                    # "status":200 to board
    ls ~/.local/state/t3-relay/dead-letter.*.ndjson 2>/dev/null || echo "no dead letters"
    ```
-
----
-
-### Step 10: Connect Grok Bot → T3 Code *(T3 Connect + OAuth, Human `LOOK-AWAY`)*
-
-1. Confirm zero active T3 threads across all projects before toggling T3 Connect (enabling Connect may restart T3): check in the T3 Code sidebar, or if running inside a T3 thread call `t3_thread_list` with `{ allProjects: true, statuses: ["preparing", "queued", "starting", "running", "waiting"], includeSubagents: true }`.
-2. In T3 Code (**Settings → Sharing & access**), human turns on **T3 Connect** and leaves **per-device approval ON**.
-3. In Grok Bot, human adds/authorizes the custom **T3** MCP connector pointing at `app.t3.codes` and completes the OAuth sign-in (`LOOK-AWAY`).
-   > **Plain scope disclosure:** T3's current OAuth grant includes `settings:write` and `source-control:write` alongside `orchestration:read` and `orchestration:operate` (meaning the cloud bot can launch threads and perform repository actions on your Mac). If the consent screen offers a narrower orchestration-only scope, select it. OAuth sessions last **30 days** and can be revoked anytime in T3 Code under **Settings → Sharing & access**.
-4. Record today's `YYYY-MM-DD` date as `"t3ConnectGrantedAt"` in `~/.config/t3-workflow/local.json`.
-5. Give the chief-of-staff Grok Bot these non-secret preferences to save in its memory:
-   - Role: **Chief-of-staff fallback mode**
-   - Mac playbook path: `~/t3-workflow/repos/t3-boat-kit/skills/boat-project-lead/SKILL.md`
-   - Owner time zone (for example `America/Chicago`)
-   - List of main T3 project IDs and repo names (Grok Bot can read them directly using its newly connected `t3_project_list` MCP tool)
-6. **Verify launch (not just read):** Ask Grok Bot to launch one tiny, non-destructive read-only thread in T3 Code (for example: *"Run `git rev-parse --short HEAD` and reply with the SHA only; edit nothing"*) and confirm the thread starts and completes.
-
----
-
-### Step 11: Sync Grok Bot Skills, Optional Weekly Update Check & Optional Manager Bots
-
-**11a. Sync shared skills on your chief-of-staff Grok Bot**
-Send this one-line prompt to your chief-of-staff Grok Bot (using the exact 40-char commit SHA from Step 3):
-> Follow `GROKBOT_SYNC.md` from `natedog23z/t3-boat-kit` commit `<40-char-sha>`.
-
-Approve the diff summary so Grok Bot imports `cloud-epic-workflow`, `cloud-epic-quirks`, and `local-epic-workflow`, verifies its relay routine matches `grokbot/relay-routine.md`, and records the installed release tag and 40-char SHA.
-
-**11b. Optional (recommended): Weekly read-only update-check routine**
-Ask your chief-of-staff Grok Bot:
-> Create a weekly scheduled routine using the exact prompt at `https://raw.githubusercontent.com/natedog23z/t3-boat-kit/<40-char-sha>/grokbot/update-check-routine.md`.
-
-It runs read-only once a week, stays silent when you are up to date, and messages you a plain-English summary plus the exact `UPDATE.md` paste prompt whenever a new `t3-boat-kit` release tag ships. It never applies updates itself.
-
-**11c. Optional (recommended for active repos): Add a per-project manager bot**
-Recommended topology: **one manager bot per main project/repo, plus your chief-of-staff bot as fallback** for unmatched projects and scratch threads. Repeat these steps for any main repo:
-
-1. Create a new Grok Bot using `~/t3-workflow/repos/t3-boat-kit/grokbot/manager-bot.md`, filling in its repo name, T3 `projectId`, and merge/deploy ceiling.
-2. Connect the T3 MCP connector on that bot, sync shared skills via `GROKBOT_SYNC.md` at `<40-char-sha>`, and tell it to create its own webhook routine from `grokbot/relay-routine.md` (**Manager bot mode** for its `projectId`).
-3. Under `LOOK-AWAY`, run in your own Terminal using the new routine's sidebar URL and secret:
+   Pass: `"status":200`, no dead letters, nothing written to `main`, and a card for the failed run shows on the Vercel Board (in `T3_BOARD_DEFAULT_CHANNEL`, `general` by default, since the run has no project).
+2. **Routine fire → fresh Claude thread:** fire the routine once exactly as the relay does (same headers, an IDs-only `relay.gap` payload), reading the URL from `routes.json` and the token from the Keychain without printing either (`printf` is a shell builtin, so the token never appears in `ps`):
    ```bash
-   cd ~/t3-workflow/repos/t3-relay && ./scripts/add-target.sh <manager> '<MANAGER_WEBHOOK_URL>' t3-relay-<manager> && pbcopy < /dev/null
+   T="claude-<repo-slug>"
+   URL="$(/opt/homebrew/bin/node -e 'const r=JSON.parse(require("fs").readFileSync(process.env.HOME+"/.config/t3-relay/routes.json","utf8"));console.log(r.targets.find((t)=>t.name===process.argv[1]).url)' "$T")"
+   curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$URL" \
+     -H @<(printf 'Authorization: Bearer %s\n' "$(security find-generic-password -s "t3-relay-$T" -w)") \
+     -H 'anthropic-version: 2023-06-01' -H 'anthropic-beta: experimental-cc-routine-2026-04-01' \
+     -H 'content-type: application/json' \
+     --data "{\"text\":\"{\\\"source\\\":\\\"t3-relay\\\",\\\"eventId\\\":\\\"rung3-test\\\",\\\"type\\\":\\\"relay.gap\\\",\\\"timestamp\\\":\\\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\\\",\\\"data\\\":{}}\"}"
+   unset URL
    ```
-   Press `Cmd+K` afterward.
-4. Route that project in `~/.config/t3-relay/routes.json`: start with dual delivery `"<projectId>": ["<chief>", "<manager>"]`, restart the relay (`launchctl kickstart -k gui/$(id -u)/com.t3workflow.t3-relay`), verify delivery in `~/Library/Logs/t3-relay.log`, then switch the route to `["<manager>"]` and restart again.
-5. Tell your chief-of-staff bot that `<projectId>` is now owned by `<manager>` so the chief skips events for that project.
+   Pass: `200`, and a fresh thread appears in the test repo's Claude Project that re-reads `queue.json` on `t3-state` and reports the queued test item without launching anything (the Rung 2 queue has no `run` authorization). The relay's own delivery to this routine is proven in Rung 4, where `run-epic`'s threads give its events the test repo's project.
+
+**Rung 4 (1 `small` VM — ask for an explicit human "yes" first):** in the test repo's Claude Project, ask:
+
+> Start `run-epic` for a tiny test epic on `<owner>/<test-repo>`: add one short note line to `README.md`. Use `mode: "safe"` and `builderMode: "boat"`.
+
+Claude shows the Launch Card; the human replies **Launch**. Verify, in order:
+1. Plan v1 → plan review → Plan v2 → build on one `small` Boat VM → Draft PR → QA → CI green.
+2. The run ends `ready-for-owner` (SAFE): nothing merges.
+3. The VM is gone: `~/t3boat-run/run-mcp.sh list` shows `"sandboxes": []` (or `boat_sandbox_list` is empty).
+4. Claude wakes in a fresh thread with the PR summary card (PR link, head SHA, CI, QA) and posts the `<!-- orchestrator:card ... -->` marker comment.
+5. The Board card walks through every stage of the run (plan, review, build, PR, QA, CI/handoff).
+
+Then the human merges (or closes) the test PR on GitHub.
 
 ---
 
-## Part 3: Running a Real Feature & Final Checklist
+### Legacy Grok Bot orchestrator (optional)
 
-### Starting an Epic
+The original Grok Bot → T3 Code → Boat orchestrator in [`grokbot/`](./grokbot/relay-routine.md) still works and stays maintained as a secondary path. Existing Grok Bot users keep their webhook targets in `routes.json` alongside the Claude and board targets, and sync with [GROKBOT_SYNC.md](./GROKBOT_SYNC.md). A repo must have exactly one writer: `queue.json` `manager` names either `grok` or your Claude manager id, never both.
 
-Ask your project's manager bot (or chief-of-staff fallback) to start a feature, or paste directly into a new **Full access** T3 Code thread in the project folder:
+---
 
-> Read `~/t3-workflow/repos/t3-boat-kit/skills/boat-project-lead/SKILL.md` and follow it. Epic: **\<what to build\>**. Repo: `<owner>/<repo>`. Merge rule: **\<"stop and ask before merging" OR your explicit merge authorization\>**. Max QA rounds: 3. Spending: `small` VMs only; ask before anything else.
+## Part 3: Running a Real Epic & Final Checklist
 
-Remember: repo `AGENTS.md` and manager-bot merge policies act strictly as **ceilings**, and a bot may pass merge permission only when you explicitly granted it in that conversation (quoting your grant).
+### Starting an epic or queue
+
+In a repo's Claude manager project, say for example *"start the queue in `<feature>`"* or *"start epic 2"*. Claude preflights, shows the 3-question Launch Card (**Scope**, **Mode**, **Builder**), lists anything under **Needs you**, and only an explicit **Launch** reply authorizes the run. Repo `AGENTS.md` merge rules act strictly as a **ceiling**: the Launch Card can tighten YOLO to SAFE for one run, never loosen SAFE.
 
 ### Final Checklist (Agent Fills In Honestly)
 
-- [ ] Step 1: macOS, Xcode CLT, Homebrew, `/opt/homebrew/bin/node` ≥ 23.6, `gh`, `git`, `bun` ≥ 1.1.0
-- [ ] Step 2: `gh auth status` shows exactly one active account (the human's)
-- [ ] Step 3: `~/t3-workflow/repos/t3-boat-kit` checked out at pinned 40-char SHA; `~/.config/t3-workflow/local.json` (`0600`) written
-- [ ] Step 4: T3 Code ≥ 0.1.14, Linked environments ON, Claude provider working (+ optional Antigravity/Neon)
-- [ ] Step 5: Boat account, `boat onboard`, GitHub App connected, AI login configured (proxy or spending-capped API key)
-- [ ] Step 6: Boat CI API key stored in Keychain (`boatKeychainService`), never shown; `boatKeyIssuedAt` recorded
-- [ ] Step 7: `t3boat` at pinned SHA, `npm test` passing, `~/t3boat-run/run-mcp.sh doctor` OK, registered centrally in T3 Code
-- [ ] Step 8: `boat env add-repo` verified, smoke test passed with auto-wake + exact HEAD, VM destroyed (`boat_sandbox_list` empty)
-- [ ] Step 9: Chief-of-staff webhook routine created, `t3-relay` at pinned SHA (`bun test` passing), `.env` (`0600`) has T3 token, Keychain secret stored, `com.t3workflow.t3-relay` running with `status: 200` and zero dead letters
-- [ ] Step 10: T3 Connect enabled (per-device approval ON), Grok Bot T3 connector authorized with scope disclosed, `t3ConnectGrantedAt` recorded, test thread launch succeeded
-- [ ] Step 11: Shared skills synced via `GROKBOT_SYNC.md` at pinned SHA (+ optional weekly update-check routine & optional per-project manager bots)
+- [ ] **Pillar 1:** Xcode CLT, Homebrew, `/opt/homebrew/bin/node` ≥ 23.6, `gh` (one active account), `git`, `bun` ≥ 1.1.0; `t3-boat-kit` at the recorded 40-char SHA; `local.json` (`0600`) with `modelProfile`; T3 Code ≥ 0.1.15 with Labs → Workflows and Linked environments ON, Claude/Codex/Antigravity signed in as the profile needs, T3 Connect ON with per-device approval; `sync.mjs` installed `run-epic.ts` and `save-queue.ts` into `~/.t3/workflows/` and linked the skills.
+- [ ] **Pillar 2:** Boat account, `boat onboard` (CLI login works: `boat env list`), GitHub App connected, AI login (proxy or spending-capped key); Boat CI key in Keychain (`boatKeychainService`, never shown), `boatKeyIssuedAt` recorded; `t3boat` at pinned SHA with `npm test` passing; `run-mcp.sh doctor` OK; `t3boat` registered centrally; test repo attached with `boat env add-repo`.
+- [ ] **Pillar 3:** topology chosen; one T3 Connect connector per always-on T3 host with the permission set above (`Merge pull request` on Needs approval), `t3ConnectGrantedAt` recorded; `t3-kit-mcp` connector on `stable` (or `main`) with all 5 `kit_*` tools on Always allow.
+- [ ] **Pillar 4:** `t3-relay` at pinned SHA with `bun test` passing, `.env` (`0600`) has `T3_MCP_TOKEN`, `t3TokenIssuedAt` recorded; Chief of Staff project + Sonnet health-check routine; per-repo manager project (Slim MCP Bootstrap or Standalone + skill), connectors on, Project Coordinator ON; API-triggered Sonnet routine wired as `claude-<repo-slug>` with `filter: "workflow"` and its project route; LaunchAgent `com.t3workflow.t3-relay` running; test repo passes the readiness checklist.
+- [ ] **Pillar 5:** `t3-board` at pinned SHA with typecheck and tests passing; deployed with `T3_RELAY_WEBHOOK_SECRET`, `T3_BOARD_PROJECT_MAP` and `T3_BOARD_PASSCODE`; `/api/health` and `/api/epics` OK; `board` target with `enrich: true` on every route and in `default`; PWA on the phone's Home Screen.
+- [ ] **Pillar 6:** Rung 1 health OK; Rung 2 `t3-state` written with zero PRs and zero CI; Rung 3 signed delivery `status: 200`, zero dead letters, routine thread fired, board card shown; Rung 4 (after explicit "yes") `run-epic` reached `ready-for-owner`, VM destroyed, Claude PR card posted, board showed every stage.

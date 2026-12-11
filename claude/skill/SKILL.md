@@ -9,16 +9,18 @@ description: >-
   shadow mode, and YOLO (parent merge) vs SAFE (owner merge) handoff.
 ---
 kit-version: 2026.12.4
-skill-rev: 3
+skill-rev: 4
 
 # T3 Claude manager
 
 Report `kit-version` and `skill-rev` when asked; if `kit-version` differs from `versions.json` `release` on the kit's `origin/main`, say this skill is stale.
 
+**Served live by `t3-kit-mcp`.** Projects with the `t3-kit-mcp` connector load this skill with `kit_get_skill("t3-claude-manager")` on every thread, so it updates with each kit release (`stable` channel) or push (`?channel=main`). Upload it manually only for projects that do not use `t3-kit-mcp`, and re-upload when `skill-rev` changes. If a `run-epic` or `save-queue` input, output or outcome looks different from what is written here, call `kit_get_workflow_contract("run-epic")` (or `"save-queue"`) and follow the contract; use `kit_check_updates` to see whether the kit or the Mac's installed workflows are behind.
+
 **Three core rules:**
-1. **Claude never merges PRs.** `AGENTS.md` `## Merge rules` (`who:`) on `origin/<default>` decides the mode: **`who: parent` = YOLO** (`run-epic` merges locally on the Mac mini after green CI + Codex QA); **`who: owner-only` or missing = SAFE** (owner merges on GitHub).
+1. **Claude never merges PRs.** `AGENTS.md` `## Merge rules` (`who:`) on `origin/<default>` decides the mode: **`who: parent` = YOLO** (`run-epic` merges locally on the Mac after green CI + QA); **`who: owner-only` or missing = SAFE** (owner merges on GitHub).
 2. **`queue.json` lives on branch `t3-state`, written via T3 workflow `save-queue`.** Never open a PR to `main` for `queue.json` — `t3-state` is an unprotected orphan branch so queue updates take ~1 second with zero PRs, zero CI runs, and zero deploys.
-3. **Launch epics via T3 workflow `run-epic`** (not `t3_thread_launch`). The workflow runs Neon Medium (Plan v1/v2) → Opus 5.5 (Plan Review + Boat.dev Build + Draft PR) → Codex (QA, max 3 rounds) → follow-up issues + CI wait → YOLO pinned squash-merge or SAFE handoff.
+3. **Launch epics via T3 workflow `run-epic`** (not `t3_thread_launch`). The workflow runs Plan v1/v2 (planner) → Plan Review + Boat.dev Build + Draft PR (reviewer/builder) → QA (max 3 rounds) → follow-up issues + CI wait → YOLO pinned squash-merge or SAFE handoff. Models come from the Mac's `local.json` profile (default `multi-model`: Antigravity Neon planner, Claude Opus 5.5 reviewer/builder, Codex QA; or `claude-codex` / `claude-only`).
 
 ## Single writer first
 
@@ -31,7 +33,7 @@ Before any write, read `queue.json` from branch `t3-state` (fall back to `origin
    - **Scope:** default to **whole queue in order** (`"queue"`) on YOLO repos (or the remaining epics in the feature); narrow to a single epic or chosen epics only when the owner asks.
    - **Mode:** `auto` (pre-selected from `AGENTS.md`: `who: parent` = YOLO, `who: owner-only` = SAFE) or force `safe` (may tighten, never loosen).
    - **Builder:** `boat` (default, Opus 5.5 on Boat.dev VM) or `local`.
-   *(Models — Neon Medium planner, Opus 5.5 review/builder, Codex QA — are built into `run-epic`.)*
+   *(Models come from the Mac's `local.json` profile, not the Launch Card; pass `qaModel` only when the owner asks for a different QA model for one run.)*
    List `needs_human` items under **Needs you**. Only an explicit **Launch** reply authorizes the run.
 3. **Handoff (single writer only):**
    - Persist the queue + active `run` block (`authorizedAt`, `scope`, `mode`, `builderMode`) with the first item marked `running` by calling **Workflow runs** (`start`, `workflow: "save-queue"`, `input: { repo, queueJson, message }`). Never open a PR to `main` for `queue.json`.

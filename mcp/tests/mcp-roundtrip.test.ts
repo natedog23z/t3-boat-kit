@@ -1,0 +1,229 @@
+/** Full MCP Streamable HTTP round trip against a real ephemeral HTTP server (local kit source). */
+import assert from "node:assert/strict";
+import { after, before, describe, test } from "node:test";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { startDevServer } from "../src/dev-server.js";
+import { LocalKitSource } from "../src/source.js";
+import { CLAUDE_SKILL, MANIFEST, connectClient, fullKit, textOf, writeKit } from "./helpers.js";
+
+const resourceText = (r: { contents: object[] }) => String((r.contents[0] as { text?: unknown } | undefined)?.text ?? "");
+
+const TOOL_NAMES = ["kit_catalog", "kit_check_updates", "kit_get_prompt", "kit_get_skill", "kit_get_workflow_contract"];
+
+describe("MCP round trip (local kit)", () => {
+  let cleanup: () => Promise<void>;
+  let close: () => Promise<void>;
+  let client: Client;
+
+  before(async () => {
+    const kit = await writeKit(fullKit());
+    cleanup = kit.cleanup;
+    const dev = await startDevServer({ source: new LocalKitSource({ root: kit.root }) });
+    close = dev.close;
+    client = await connectClient(`${dev.url}/mcp`);
+  });
+
+  after(async () => {
+    await client?.close();
+    await close?.();
+    await cleanup?.();
+  });
+
+  test("initialize reports server info and capabilities", () => {
+    assert.deepEqual(client.getServerVersion(), { name: "t3-kit-mcp", version: "0.1.0" });
+    const caps = client.getServerCapabilities();
+    assert.ok(caps?.tools);
+    assert.ok(caps?.resources);
+    assert.match(client.getInstructions() ?? "", /kit_catalog/);
+  });
+
+  test("tools/list returns the five read-only tools", async () => {
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map((t) => t.name).sort(), TOOL_NAMES);
+    for (const tool of tools) {
+      assert.equal(tool.annotations?.readOnlyHint, true, tool.name);
+      assert.equal(tool.annotations?.destructiveHint, false, tool.name);
+      assert.equal(tool.annotations?.idempotentHint, true, tool.name);
+      assert.equal(tool.annotations?.openWorldHint, false, tool.name);
+    }
+  });
+
+  test("kit_catalog lists skills, prompts and workflows", async () => {
+    const result = await client.callTool({ name: "kit_catalog", arguments: {} });
+    assert.notEqual(result.isError, true);
+    assert.match(textOf(result, 0), /2026\.12\.5/);
+    const data = JSON.parse(textOf(result, 1));
+    assert.equal(data.release, "2026.12.5");
+    assert.equal(data.channel, "stable");
+    assert.deepEqual(data.claudeSkills.map((s: { name: string }) => s.name), ["t3-claude-manager", "claude-helper"]);
+    assert.equal(data.claudeSkills[0].kitVersion, "2026.12.4");
+    assert.equal(data.claudeSkills[0].skillRev, "3");
+    assert.equal(data.claudeSkills[0].description, "Use when you are a Claude manager project for a repo in the T3 Boat workflow.");
+    assert.deepEqual(data.t3Skills.map((s: { name: string }) => s.name).sort(), ["cloud-epic-workflow", "local-epic-workflow"]);
+    assert.deepEqual(
+      data.prompts.map((p: { name: string }) => p.name).sort(),
+      ["claude-readme", "launch-presets", "project-instructions", "routine-prompt", "run-brief-template"],
+    );
+    assert.deepEqual(data.workflows.map((w: { name: string; version: number }) => [w.name, w.version]), [
+      ["run-epic", 3],
+      ["save-queue", 2],
+    ]);
+    assert.deepEqual(result.structuredContent, data);
+  });
+
+  test("kit_get_skill returns exact markdown and metadata", async () => {
+    const result = await client.callTool({ name: "kit_get_skill", arguments: { name: "t3-claude-manager" } });
+    assert.notEqual(result.isError, true);
+    const meta = JSON.parse(textOf(result, 0));
+    assert.equal(meta.surface, "claude");
+    assert.equal(meta.path, "claude/skill/SKILL.md");
+    assert.equal(meta.kitVersion, "2026.12.4");
+    assert.equal(meta.skillRev, "3");
+    assert.equal(meta.ref, "local");
+    assert.equal(textOf(result, 1), CLAUDE_SKILL);
+
+    const t3 = await client.callTool({ name: "kit_get_skill", arguments: { name: "local-epic-workflow", surface: "t3" } });
+    assert.equal(JSON.parse(textOf(t3, 0)).surface, "t3");
+    assert.match(textOf(t3, 1), /Steps for local-epic-workflow/);
+
+    // surface "claude" does not search T3 skills.
+    const wrongSurface = await client.callTool({ name: "kit_get_skill", arguments: { name: "local-epic-workflow", surface: "claude" } });
+    assert.equal(wrongSurface.isError, true);
+  });
+
+  test("kit_get_skill on an unknown name lists available skills", async () => {
+    const result = await client.callTool({ name: "kit_get_skill", arguments: { name: "no-such-skill" } });
+    assert.equal(result.isError, true);
+    const text = textOf(result);
+    assert.match(text, /not found/);
+    for (const name of ["t3-claude-manager", "claude-helper", "local-epic-workflow", "cloud-epic-workflow"]) {
+      assert.ok(text.includes(name), `error lists ${name}`);
+    }
+  });
+
+  test("kit_get_prompt returns markdown and JSON templates", async () => {
+    const md = await client.callTool({ name: "kit_get_prompt", arguments: { name: "routine-prompt" } });
+    assert.equal(JSON.parse(textOf(md, 0)).mimeType, "text/markdown");
+    assert.equal(textOf(md, 1), "# Routine prompt\n");
+
+    const json = await client.callTool({ name: "kit_get_prompt", arguments: { name: "launch-presets" } });
+    assert.equal(JSON.parse(textOf(json, 0)).mimeType, "application/json");
+    assert.equal(JSON.parse(textOf(json, 1)).schemaVersion, 1);
+
+    const missing = await client.callTool({ name: "kit_get_prompt", arguments: { name: "nope" } });
+    assert.equal(missing.isError, true);
+    assert.match(textOf(missing), /run-brief-template/);
+  });
+
+  test("kit_get_workflow_contract returns the manifest or one workflow", async () => {
+    const all = await client.callTool({ name: "kit_get_workflow_contract", arguments: {} });
+    const data = JSON.parse(textOf(all, 1));
+    assert.equal(data.present, true);
+    assert.deepEqual(data.manifest, MANIFEST);
+
+    const one = await client.callTool({ name: "kit_get_workflow_contract", arguments: { name: "run-epic" } });
+    const wf = JSON.parse(textOf(one, 0));
+    assert.deepEqual(wf.workflow, MANIFEST.workflows[0]);
+    assert.deepEqual(wf.workflow.inputSchema.required, ["epic"]);
+
+    const missing = await client.callTool({ name: "kit_get_workflow_contract", arguments: { name: "nope" } });
+    assert.equal(missing.isError, true);
+    assert.match(textOf(missing), /run-epic, save-queue/);
+  });
+
+  test("kit_check_updates compares release and workflow versions", async () => {
+    const stale = await client.callTool({
+      name: "kit_check_updates",
+      arguments: { installedRelease: "2026.12.4", workflowVersions: { "run-epic": 2, "save-queue": 2 } },
+    });
+    const s = stale.structuredContent as Record<string, unknown>;
+    assert.equal(s.upToDate, false);
+    assert.equal(s.latestRelease, "2026.12.5");
+    assert.equal(s.latestRef, "local");
+    assert.deepEqual(s.outdatedWorkflows, [{ name: "run-epic", installed: 2, latest: 3 }]);
+    assert.match(String(s.syncCommand), /UPDATE\.md/);
+
+    const current = await client.callTool({
+      name: "kit_check_updates",
+      arguments: { installedRelease: "2026.12.5", workflowVersions: { "run-epic": 3, "save-queue": 2 } },
+    });
+    const c = current.structuredContent as Record<string, unknown>;
+    assert.equal(c.upToDate, true);
+    assert.deepEqual(c.outdatedWorkflows, []);
+    assert.equal(c.syncCommand, null);
+
+    const missingWorkflow = await client.callTool({
+      name: "kit_check_updates",
+      arguments: { installedRelease: "2026.12.5", workflowVersions: { "run-epic": 3 } },
+    });
+    const m = missingWorkflow.structuredContent as Record<string, unknown>;
+    assert.equal(m.upToDate, false);
+    assert.deepEqual(m.newWorkflows, [{ name: "save-queue", latest: 2 }]);
+
+    const nothing = await client.callTool({ name: "kit_check_updates", arguments: {} });
+    assert.equal((nothing.structuredContent as Record<string, unknown>).upToDate, null);
+  });
+
+  test("resources/list and resources/read serve every kit:// resource", async () => {
+    const { resources } = await client.listResources();
+    const uris = resources.map((r) => r.uri).sort();
+    assert.deepEqual(uris, [
+      "kit://catalog",
+      "kit://prompts/claude-readme",
+      "kit://prompts/launch-presets",
+      "kit://prompts/project-instructions",
+      "kit://prompts/routine-prompt",
+      "kit://prompts/run-brief-template",
+      "kit://skills/claude/claude-helper",
+      "kit://skills/claude/t3-claude-manager",
+      "kit://skills/t3/cloud-epic-workflow",
+      "kit://skills/t3/local-epic-workflow",
+      "kit://workflows/manifest",
+    ]);
+
+    const catalog = await client.readResource({ uri: "kit://catalog" });
+    assert.equal(catalog.contents[0]?.mimeType, "application/json");
+    assert.equal(JSON.parse(resourceText(catalog)).release, "2026.12.5");
+
+    const skill = await client.readResource({ uri: "kit://skills/claude/t3-claude-manager" });
+    assert.equal(skill.contents[0]?.mimeType, "text/markdown");
+    assert.equal(resourceText(skill), CLAUDE_SKILL);
+
+    const t3 = await client.readResource({ uri: "kit://skills/t3/cloud-epic-workflow" });
+    assert.match(resourceText(t3), /Steps for cloud-epic-workflow/);
+
+    const presets = await client.readResource({ uri: "kit://prompts/launch-presets" });
+    assert.equal(presets.contents[0]?.mimeType, "application/json");
+
+    const manifest = await client.readResource({ uri: "kit://workflows/manifest" });
+    assert.deepEqual(JSON.parse(resourceText(manifest)), MANIFEST);
+
+    await assert.rejects(client.readResource({ uri: "kit://skills/t3/no-such-skill" }), /not found/);
+  });
+});
+
+describe("MCP round trip against this repository's own checkout", () => {
+  test("serves the real kit without network access", async () => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+    const dev = await startDevServer({ source: new LocalKitSource({ root: repoRoot }) });
+    const client = await connectClient(`${dev.url}/mcp`);
+    try {
+      const data = JSON.parse(textOf(await client.callTool({ name: "kit_catalog", arguments: {} }), 1));
+      assert.match(data.release, /^(unreleased|\d{4}\.\d{2}\.\d+)$/);
+      assert.ok(data.t3Skills.length >= 1, "at least one T3 skill");
+      assert.ok(data.claudeSkills.length >= 1, "at least one Claude skill");
+      assert.ok(data.workflows.some((w: { name: string; version: number }) => w.name === "run-epic" && w.version === 3), "run-epic v3 present in real manifest");
+      assert.ok(data.workflows.some((w: { name: string; version: number }) => w.name === "save-queue" && w.version === 1), "save-queue v1 present in real manifest");
+      for (const skill of [...data.claudeSkills, ...data.t3Skills]) {
+        assert.ok(skill.name && skill.description, `${skill.path} has name and description`);
+        const got = await client.callTool({ name: "kit_get_skill", arguments: { name: skill.name, surface: skill.surface } });
+        assert.notEqual(got.isError, true, skill.name);
+      }
+    } finally {
+      await client.close();
+      await dev.close();
+    }
+  });
+});
