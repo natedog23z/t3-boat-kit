@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1986" width="1000" height="1986" role="img" aria-labelledby="t3wf-title t3wf-desc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
-<title id="t3wf-title">T3 Boat Kit workflow</title>
-<desc id="t3wf-desc">You ask a Claude Project to start a queue. Through the T3 Connect MCP, Claude starts two T3 Code workflows on an always-on Mac: save-queue writes queue.json to the unprotected t3-state branch, and run-epic runs preflight, a Neon plan reviewed by Opus 5.5, an Opus 5.5 build on a Boat.dev VM with a Draft PR, Neon bookend QA with Opus fix rounds, then a YOLO pinned squash-merge or a SAFE owner merge. t3-relay wakes a fresh Claude thread to chain the next epic and feeds the t3-board Mission Control PWA. t3-kit-mcp serves the live skill, and scripts/sync.mjs keeps the Mac current.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 2988" width="1080" height="2988" role="img" aria-labelledby="t3wf-title t3wf-desc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="t3wf-title">T3 Boat Kit workflow: SWARM, YOLO and SAFE</title>
+<desc id="t3wf-desc">You ask a Claude Project to start an epic, a SWARM wave or a whole queue and answer a 4-question Launch Card (scope; mode SWARM, YOLO or SAFE; workers and budget or builder; QA reviewer Neon or Astra 6.3). Claude never writes code or merges: through the T3 Connect MCP it starts T3 Code workflows on an always-on Mac. save-queue v2 writes queue.json to the orphan t3-state branch with a compare-and-swap guard, and a shared repo-trunk lock serializes the runners. On the PR path, run-epic v4 (YOLO or SAFE) plans with Neon, has Opus 5.5 review the plan, builds with Opus 5.5 on a Boat.dev VM, opens a Draft PR, runs bookend QA, then squash-merges pinned to the head SHA (YOLO) or hands the PR to the owner (SAFE). On the direct-to-trunk path, run-swarm v1 (SWARM) plans a wave of disjoint slices with Neon, codes them in parallel with Sonnet 5.5 on 1 to 6 Boat VMs, lands them through the deterministic Refinery with one Opus 5.5 repair per bounced slice, runs wave QA and publishes with one compare-and-swap push to trunk; sync-upstream v1 merges green upstream commits into an open-source fork lab. t3-relay wakes a fresh Claude thread to chain the next item and feeds the t3-board Mission Control PWA. t3-kit-mcp serves the live skill and workflow contracts, and scripts/sync.mjs keeps the Mac current with optional host cleanup.</desc>
 <defs>
 <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="11" cy="11" r="1" fill="#d9d6cc"/></pattern>
 <marker id="ah-ink" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="9" markerHeight="9" orient="auto"><path d="M1.5 1.5 L10.5 6 L1.5 10.5" fill="none" stroke="#18181b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></marker><marker id="ahs-ink" viewBox="0 0 12 12" refX="2" refY="6" markerWidth="9" markerHeight="9" orient="auto"><path d="M10.5 1.5 L1.5 6 L10.5 10.5" fill="none" stroke="#18181b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></marker>
@@ -8,254 +8,442 @@
 <marker id="ah-indigo" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="9" markerHeight="9" orient="auto"><path d="M1.5 1.5 L10.5 6 L1.5 10.5" fill="none" stroke="#4338ca" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></marker><marker id="ahs-indigo" viewBox="0 0 12 12" refX="2" refY="6" markerWidth="9" markerHeight="9" orient="auto"><path d="M10.5 1.5 L1.5 6 L10.5 10.5" fill="none" stroke="#4338ca" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></marker>
 <marker id="ah-emerald" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="9" markerHeight="9" orient="auto"><path d="M1.5 1.5 L10.5 6 L1.5 10.5" fill="none" stroke="#047857" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></marker><marker id="ahs-emerald" viewBox="0 0 12 12" refX="2" refY="6" markerWidth="9" markerHeight="9" orient="auto"><path d="M10.5 1.5 L1.5 6 L10.5 10.5" fill="none" stroke="#047857" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></marker>
 <marker id="ah-slate" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="9" markerHeight="9" orient="auto"><path d="M1.5 1.5 L10.5 6 L1.5 10.5" fill="none" stroke="#5b4fa3" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></marker><marker id="ahs-slate" viewBox="0 0 12 12" refX="2" refY="6" markerWidth="9" markerHeight="9" orient="auto"><path d="M10.5 1.5 L1.5 6 L10.5 10.5" fill="none" stroke="#5b4fa3" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></marker>
+<marker id="ah-rose" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="9" markerHeight="9" orient="auto"><path d="M1.5 1.5 L10.5 6 L1.5 10.5" fill="none" stroke="#be185d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></marker><marker id="ahs-rose" viewBox="0 0 12 12" refX="2" refY="6" markerWidth="9" markerHeight="9" orient="auto"><path d="M10.5 1.5 L1.5 6 L10.5 10.5" fill="none" stroke="#be185d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></marker>
 </defs>
-<rect x="1" y="1" width="998" height="1984" rx="20" fill="#faf9f5" stroke="#e4e2da" stroke-width="2"/>
-<rect x="1" y="1" width="998" height="1984" rx="20" fill="url(#dots)"/>
+<rect x="1" y="1" width="1078" height="2986" rx="20" fill="#faf9f5" stroke="#e4e2da" stroke-width="2"/>
+<rect x="1" y="1" width="1078" height="2986" rx="20" fill="url(#dots)"/>
 <text x="56" y="58" font-size="30" fill="#18181b" font-weight="800" letter-spacing="-0.4">T3 Boat Kit workflow</text>
-<text x="56" y="85.7" font-size="13.5" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">Claude Projects</tspan> orchestrate the queue · an <tspan font-weight="700" fill="#18181b">always-on Mac</tspan> runs the T3 Code Workflows ·</text>
-<text x="56" y="104.7" font-size="13.5" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">Boat.dev VMs</tspan> execute the code · <tspan font-weight="700" fill="#18181b">GitHub</tspan> enforces the merge rules</text>
-<rect x="790" y="36" width="13" height="13" rx="4" fill="#fdf1e6" stroke="#c2410c" stroke-width="1.5"/>
-<text x="811" y="47" font-size="11.5" fill="#3f3f46">Cloud · outer loop</text>
-<rect x="790" y="55" width="13" height="13" rx="4" fill="#eef0fd" stroke="#4338ca" stroke-width="1.5"/>
-<text x="811" y="66" font-size="11.5" fill="#3f3f46">Always-on Mac · inner loop</text>
-<rect x="790" y="74" width="13" height="13" rx="4" fill="#e9f7f1" stroke="#047857" stroke-width="1.5"/>
-<text x="811" y="85" font-size="11.5" fill="#3f3f46">Boat.dev · disposable VMs</text>
-<rect x="790" y="93" width="13" height="13" rx="4" fill="#f1f0f7" stroke="#5b4fa3" stroke-width="1.5"/>
-<text x="811" y="104" font-size="11.5" fill="#3f3f46">GitHub · policy and state</text>
-<line x1="56" y1="124" x2="972" y2="124" stroke="#18181b" stroke-width="2"/>
-<rect x="59" y="148" width="916" height="62" rx="14" fill="#18181b" opacity="0.07"/>
-<rect x="56" y="144" width="916" height="62" rx="14" fill="#ffffff" stroke="#18181b" stroke-width="2" stroke-dasharray="7 5"/>
-<circle cx="86" cy="175" r="15" fill="#faf9f5"/>
-<circle cx="86" cy="175" r="12" fill="#18181b"/>
-<text x="86" y="175" dy="0.35em" text-anchor="middle" font-size="12.5" font-weight="800" fill="#fff">1</text>
-<text x="110" y="171" font-size="15" fill="#18181b" font-weight="800">You</text>
-<text x="110" y="189" font-size="12" fill="#71717a">desktop, laptop or iPhone</text>
-<rect x="292" y="158" width="268" height="34" rx="12" fill="#fdf1e6" stroke="#f8d9bf" stroke-width="1.5"/>
-<text x="306" y="179" font-size="13.5" fill="#18181b">“start the queue in <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.56" fill="#18181b">&lt;feature&gt;</tspan>”</text>
-<text x="576" y="170" font-size="12.5" fill="#3f3f46">→ 3-question <tspan font-weight="700" fill="#18181b">Launch Card</tspan> (Scope · Mode · Builder) → you</text>
-<text x="576" y="188" font-size="12.5" fill="#3f3f46">reply <tspan font-weight="700" fill="#18181b">Launch</tspan></text>
-<rect x="59" y="250" width="916" height="273" rx="14" fill="#18181b" opacity="0.07"/>
-<rect x="56" y="246" width="916" height="273" rx="14" fill="#fdf1e6" stroke="#c2410c" stroke-width="2"/>
-<text x="74" y="272" font-size="10.5" fill="#c2410c" font-weight="700" letter-spacing="1.3">ZONE A · OUTER LOOP · CLOUD</text>
-<rect x="74" y="286" width="470" height="215" rx="10" fill="#ffffff" stroke="#f8d9bf" stroke-width="1.5"/>
-<text x="88" y="313" font-size="16" fill="#18181b" font-weight="800">Claude Projects</text>
-<rect x="274.6" y="298" width="255.4" height="20" rx="6" fill="#fff5f5" stroke="#b91c1c" stroke-width="1.3"/>
-<text x="402.3" y="308" dy="0.35em" text-anchor="middle" font-size="9.5" font-weight="700" fill="#b91c1c" letter-spacing="0.6">NEVER WRITES CODE · NEVER MERGES</text>
-<text x="88" y="343" font-size="13" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">Per-repo manager project</tspan> holds the repo's single write lock</text>
-<text x="88" y="361" font-size="13" fill="#3f3f46">(<tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">queue.json manager</tspan>), shows the Launch Card and chains the</text>
-<text x="88" y="379" font-size="13" fill="#3f3f46">queue.</text>
-<text x="88" y="404" font-size="13" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">Chief of Staff</tspan> is the watch-only fallback: a health check every 6 h,</text>
-<text x="88" y="422" font-size="13" fill="#3f3f46">plus a daily 07:00 <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">kit_check_updates</tspan> that posts a <tspan font-weight="700" fill="#18181b">Kit update</tspan></text>
-<text x="88" y="440" font-size="13" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">available</tspan> note.</text>
-<text x="88" y="465" font-size="13" fill="#3f3f46">Every project loads the T3 Connect, GitHub and <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">t3-kit-mcp</tspan></text>
-<text x="88" y="483" font-size="13" fill="#3f3f46">connectors; its API-triggered routine is pinned to Sonnet.</text>
-<rect x="614" y="286" width="340" height="215" rx="10" fill="#ffffff" stroke="#f8d9bf" stroke-width="1.5"/>
-<text x="628" y="313" font-size="15" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">t3-kit-mcp</text>
-<rect x="810.2" y="298" width="129.8" height="20" rx="6" fill="#fff7ed" stroke="#fdba74" stroke-width="1.3"/>
-<text x="875.1" y="308" dy="0.35em" text-anchor="middle" font-size="9.5" font-weight="700" fill="#c2410c" letter-spacing="0.6">ALWAYS CURRENT</text>
-<text x="628" y="343" font-size="13" fill="#3f3f46">Hosted, read-only Streamable HTTP MCP on</text>
-<text x="628" y="361" font-size="13" fill="#3f3f46">Vercel. Channels: <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">stable</tspan> (release tags) and</text>
-<text x="628" y="379" font-size="13" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">main</tspan>.</text>
-<text x="628" y="404" font-size="13" fill="#3f3f46">Serves the live skill <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">t3-claude-manager</tspan></text>
-<text x="628" y="422" font-size="13" fill="#3f3f46">(<tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">skill-rev: 6</tspan>), prompts and workflow contracts.</text>
-<text x="628" y="447" font-size="13" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">kit_check_updates</tspan> tracks the kit, workflow</text>
-<text x="628" y="465" font-size="13" fill="#3f3f46">versions and the <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">t3boat</tspan>, <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">t3-relay</tspan> and <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">t3-board</tspan></text>
-<text x="628" y="483" font-size="13" fill="#3f3f46">SHAs.</text>
-<rect x="59" y="563" width="916" height="60" rx="12" fill="#18181b" opacity="0.07"/>
-<rect x="56" y="559" width="916" height="60" rx="12" fill="#ffffff" stroke="#c2410c" stroke-width="2"/>
-<circle cx="86" cy="589" r="15" fill="#faf9f5"/>
-<circle cx="86" cy="589" r="12" fill="#18181b"/>
-<text x="86" y="589" dy="0.35em" text-anchor="middle" font-size="12.5" font-weight="800" fill="#fff">2</text>
-<text x="114" y="584" font-size="13" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">T3 Connect MCP</tspan> · one connector per always-on Mac. Claude starts both workflows with the <tspan font-weight="700" fill="#18181b">Workflow runs</tspan> tool; <tspan font-weight="700" fill="#18181b">Merge pull request</tspan></text>
-<text x="114" y="602" font-size="13" fill="#3f3f46">stays on Needs approval, so Claude never merges.</text>
-<rect x="59" y="663" width="570" height="736" rx="14" fill="#18181b" opacity="0.07"/>
-<rect x="56" y="659" width="570" height="736" rx="14" fill="#eef0fd" stroke="#4338ca" stroke-width="2"/>
-<text x="74" y="685" font-size="10.5" fill="#4338ca" font-weight="700" letter-spacing="1.3">ZONE B · INNER LOOP · ALWAYS-ON MAC</text>
-<text x="74" y="707" font-size="17" fill="#18181b" font-weight="800">T3 Code Workflows</text>
-<circle cx="596" cy="693" r="15" fill="#faf9f5"/>
-<circle cx="596" cy="693" r="12" fill="#18181b"/>
-<text x="596" y="693" dy="0.35em" text-anchor="middle" font-size="12.5" font-weight="800" fill="#fff">3</text>
-<text x="74" y="726" font-size="12.5" fill="#3f3f46">Durable workflows in <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.63" fill="#18181b">~/.t3/workflows/</tspan> on a Mac mini, or a primary Mac kept awake.</text>
-<rect x="74" y="737" width="534" height="81" rx="10" fill="#ffffff" stroke="#d6dafa" stroke-width="1.5"/>
-<text x="86" y="760" font-size="14" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">save-queue</text>
-<text x="180.8" y="760" font-size="12" fill="#71717a" font-weight="600">v1</text>
-<rect x="474.6" y="746" width="121.4" height="20" rx="6" fill="#eef0fd" stroke="#d6dafa" stroke-width="1.3"/>
-<text x="535.3" y="756" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#4338ca">deterministic code</text>
-<text x="86" y="784" font-size="13" fill="#3f3f46">Writes <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">queue.json</tspan> (plus a <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">vercel.json</tspan> that turns deploys off) to the unprotected</text>
-<text x="86" y="802" font-size="13" fill="#3f3f46">orphan <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">t3-state</tspan> branch: zero PRs, zero CI, zero deploys.</text>
-<text x="74" y="854" font-size="15" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">run-epic</text>
-<text x="156.4" y="854" font-size="12" fill="#71717a" font-weight="600">v3</text>
-<rect x="182.4" y="839" width="172.3" height="20" rx="10" fill="#eef0fd" stroke="#d6dafa" stroke-width="1.3"/>
-<text x="268.5" y="849" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#4338ca">multi-model profile · default</text>
-<rect x="512.6" y="839" width="95.4" height="20" rx="10" fill="#eef0fd" stroke="#d6dafa" stroke-width="1.3"/>
-<text x="560.3" y="849" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#4338ca">1 epic = 1 PR</text>
-<line x1="87" y1="898" x2="87" y2="961" stroke="#4338ca" stroke-width="1.6" stroke-dasharray="3 4" opacity="0.55"/>
-<rect x="74" y="870" width="26" height="26" rx="8" fill="#ffffff" stroke="#4338ca" stroke-width="1.5"/>
-<text x="87" y="883" dy="0.35em" text-anchor="middle" font-size="12" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#4338ca">1</text>
-<rect x="112" y="870" width="496" height="81" rx="10" fill="#ffffff" stroke="#d6dafa" stroke-width="1.5"/>
-<text x="124" y="893" font-size="14" fill="#18181b" font-weight="700">Preflight</text>
-<rect x="474.6" y="879" width="121.4" height="20" rx="6" fill="#eef0fd" stroke="#d6dafa" stroke-width="1.3"/>
-<text x="535.3" y="889" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#4338ca">deterministic code</text>
-<text x="124" y="917" font-size="13" fill="#3f3f46">Reads <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">AGENTS.md ## Merge rules</tspan> on the base branch. <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">who: parent</tspan> =</text>
-<text x="124" y="935" font-size="13" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">YOLO</tspan>; <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">who: owner-only</tspan> or a missing section = <tspan font-weight="700" fill="#18181b">SAFE</tspan>.</text>
-<line x1="87" y1="991" x2="87" y2="1054" stroke="#4338ca" stroke-width="1.6" stroke-dasharray="3 4" opacity="0.55"/>
-<rect x="74" y="963" width="26" height="26" rx="8" fill="#ffffff" stroke="#4338ca" stroke-width="1.5"/>
-<text x="87" y="976" dy="0.35em" text-anchor="middle" font-size="12" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#4338ca">2</text>
-<rect x="112" y="963" width="496" height="81" rx="10" fill="#ffffff" stroke="#d6dafa" stroke-width="1.5"/>
-<text x="124" y="986" font-size="14" fill="#18181b" font-weight="700">Plan v1 → Plan review → Plan v2</text>
-<rect x="376.6" y="972" width="48.7" height="20" rx="6" fill="#f0f9ff" stroke="#7dd3fc" stroke-width="1.3"/>
-<text x="400.9" y="982" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#0369a1">Neon</text>
-<text x="438.3" y="982" dy="0.35em" text-anchor="middle" font-size="13" font-weight="700" fill="#71717a">→</text>
-<rect x="451.3" y="972" width="70.1" height="20" rx="6" fill="#fff7ed" stroke="#fdba74" stroke-width="1.3"/>
-<text x="486.3" y="982" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#c2410c">Opus 5.5</text>
-<text x="534.3" y="982" dy="0.35em" text-anchor="middle" font-size="13" font-weight="700" fill="#71717a">→</text>
-<rect x="547.3" y="972" width="48.7" height="20" rx="6" fill="#f0f9ff" stroke="#7dd3fc" stroke-width="1.3"/>
-<text x="571.7" y="982" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#0369a1">Neon</text>
-<text x="124" y="1010" font-size="13" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">Antigravity Neon</tspan> (<tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">gemini-4-neon</tspan>) writes the plan, <tspan font-weight="700" fill="#18181b">Claude Opus 5.5</tspan></text>
-<text x="124" y="1028" font-size="13" fill="#3f3f46">reviews it once, and Neon folds the review into Plan v2.</text>
-<line x1="87" y1="1084" x2="87" y2="1165" stroke="#4338ca" stroke-width="1.6" stroke-dasharray="3 4" opacity="0.55"/>
-<rect x="74" y="1056" width="26" height="26" rx="8" fill="#ffffff" stroke="#4338ca" stroke-width="1.5"/>
-<text x="87" y="1069" dy="0.35em" text-anchor="middle" font-size="12" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#4338ca">3</text>
-<rect x="112" y="1056" width="496" height="99" rx="10" fill="#ffffff" stroke="#047857" stroke-width="1.5"/>
-<text x="124" y="1079" font-size="14" fill="#18181b" font-weight="700">Build + Draft PR</text>
-<rect x="444.6" y="1065" width="151.4" height="20" rx="6" fill="#fff7ed" stroke="#fdba74" stroke-width="1.3"/>
-<text x="520.3" y="1075" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#c2410c">Opus 5.5 on a Boat VM</text>
-<text x="124" y="1103" font-size="13" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">Claude Opus 5.5</tspan> codes on a disposable <tspan font-weight="700" fill="#18181b">Boat.dev</tspan> VM through the <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">t3boat</tspan></text>
-<text x="124" y="1121" font-size="13" fill="#3f3f46">MCP (or in a local worktree), opens a Draft PR so CI starts, then parks the</text>
-<text x="124" y="1139" font-size="13" fill="#3f3f46">VM for fix rounds.</text>
-<line x1="87" y1="1195" x2="87" y2="1276" stroke="#4338ca" stroke-width="1.6" stroke-dasharray="3 4" opacity="0.55"/>
-<rect x="74" y="1167" width="26" height="26" rx="8" fill="#ffffff" stroke="#4338ca" stroke-width="1.5"/>
-<text x="87" y="1180" dy="0.35em" text-anchor="middle" font-size="12" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#4338ca">4</text>
-<rect x="112" y="1167" width="496" height="99" rx="10" fill="#ffffff" stroke="#d6dafa" stroke-width="1.5"/>
-<text x="124" y="1190" font-size="14" fill="#18181b" font-weight="700">Bookend review / QA · max 3 rounds</text>
-<rect x="421.3" y="1176" width="48.7" height="20" rx="6" fill="#f0f9ff" stroke="#7dd3fc" stroke-width="1.3"/>
-<text x="445.7" y="1186" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#0369a1">Neon</text>
-<text x="483" y="1186" dy="0.35em" text-anchor="middle" font-size="13" font-weight="700" fill="#71717a">↔</text>
-<rect x="496" y="1176" width="100" height="20" rx="6" fill="#fff7ed" stroke="#fdba74" stroke-width="1.3"/>
-<text x="546" y="1186" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#c2410c">Opus 5.5 fixes</text>
-<text x="124" y="1214" font-size="13" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">Neon</tspan> checks the shipped feature against Plan v2: real blockers only, no</text>
-<text x="124" y="1232" font-size="13" fill="#3f3f46">contrived edge cases. <tspan font-weight="700" fill="#18181b">Opus 5.5</tspan> fixes between rounds, resuming the</text>
-<text x="124" y="1250" font-size="13" fill="#3f3f46">parked VM when needed.</text>
-<rect x="74" y="1278" width="26" height="26" rx="8" fill="#ffffff" stroke="#4338ca" stroke-width="1.5"/>
-<text x="87" y="1291" dy="0.35em" text-anchor="middle" font-size="12" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#4338ca">5</text>
-<rect x="112" y="1278" width="496" height="99" rx="10" fill="#ffffff" stroke="#d6dafa" stroke-width="1.5"/>
-<text x="124" y="1301" font-size="14" fill="#18181b" font-weight="700">Ship + cleanup</text>
-<rect x="474.6" y="1287" width="121.4" height="20" rx="6" fill="#eef0fd" stroke="#d6dafa" stroke-width="1.3"/>
-<text x="535.3" y="1297" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#4338ca">deterministic code</text>
-<text x="124" y="1325" font-size="13" fill="#3f3f46">Follow-up issues → mark ready → CI wait, then <tspan font-weight="700" fill="#18181b">YOLO:</tspan> pinned</text>
-<text x="124" y="1343" font-size="13" fill="#3f3f46">squash-merge (<tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">--match-head-commit &lt;sha&gt;</tspan>) or <tspan font-weight="700" fill="#18181b">SAFE:</tspan> the owner</text>
-<text x="124" y="1361" font-size="13" fill="#3f3f46">merges on GitHub. <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">onEnd</tspan> destroys every Boat VM.</text>
-<rect x="727" y="733" width="248" height="108" rx="14" fill="#18181b" opacity="0.07"/>
-<rect x="724" y="729" width="248" height="108" rx="14" fill="#f1f0f7" stroke="#5b4fa3" stroke-width="2"/>
-<text x="738" y="753" font-size="10.5" fill="#5b4fa3" font-weight="700" letter-spacing="1.3">ZONE D · GITHUB STATE</text>
-<text x="738" y="776" font-size="15" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">t3-state</text>
-<rect x="822.4" y="762" width="108.9" height="18" rx="6" fill="#fff" stroke="#5b4fa3" stroke-width="1.3"/>
-<text x="876.9" y="771" dy="0.35em" text-anchor="middle" font-size="9.5" font-weight="700" fill="#5b4fa3" letter-spacing="0.6">UNPROTECTED</text>
-<text x="738" y="799.2" font-size="12.5" fill="#3f3f46">Orphan branch that holds only</text>
-<text x="738" y="816.2" font-size="12.5" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.63" fill="#18181b">queue.json</tspan> and <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.63" fill="#18181b">vercel.json</tspan>.</text>
-<rect x="727" y="1054" width="248" height="147" rx="14" fill="#18181b" opacity="0.07"/>
-<rect x="724" y="1050" width="248" height="147" rx="14" fill="#e9f7f1" stroke="#047857" stroke-width="2"/>
-<text x="738" y="1074" font-size="10.5" fill="#047857" font-weight="700" letter-spacing="1.3">ZONE C · BOAT.DEV</text>
-<text x="738" y="1097" font-size="15" fill="#18181b" font-weight="800">Boat.dev VM</text>
-<text x="738" y="1121" font-size="11" fill="#047857" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">create → park → resume → delete</text>
-<text x="738" y="1142.2" font-size="12.5" fill="#3f3f46">Isolated sandbox where Opus 5.5</text>
-<text x="738" y="1159.2" font-size="12.5" fill="#3f3f46">codes. Parked during QA, resumed</text>
-<text x="738" y="1176.2" font-size="12.5" fill="#3f3f46">for fixes, deleted in <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.63" fill="#18181b">onEnd</tspan>.</text>
-<rect x="727" y="1276" width="248" height="108" rx="14" fill="#18181b" opacity="0.07"/>
-<rect x="724" y="1272" width="248" height="108" rx="14" fill="#f1f0f7" stroke="#5b4fa3" stroke-width="2"/>
-<text x="738" y="1296" font-size="10.5" fill="#5b4fa3" font-weight="700" letter-spacing="1.3">ZONE D · GITHUB POLICY</text>
-<text x="738" y="1319" font-size="15" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">main</text>
-<rect x="785.2" y="1305" width="91.7" height="18" rx="6" fill="#18181b" stroke="#18181b" stroke-width="1.3"/>
-<text x="831.1" y="1314" dy="0.35em" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff" letter-spacing="0.6">PROTECTED</text>
-<text x="738" y="1342.2" font-size="12.5" fill="#3f3f46">Code plus <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.63" fill="#18181b">AGENTS.md</tspan> merge rules,</text>
-<text x="738" y="1359.2" font-size="12.5" fill="#3f3f46">enforced by branch protection.</text>
-<rect x="59" y="1455" width="916" height="222" rx="14" fill="#18181b" opacity="0.07"/>
-<rect x="56" y="1451" width="916" height="222" rx="14" fill="#f1f0f7" stroke="#5b4fa3" stroke-width="2"/>
-<text x="74" y="1477" font-size="10.5" fill="#5b4fa3" font-weight="700" letter-spacing="1.3">DOORBELL AND VISIBILITY</text>
-<text x="74" y="1500" font-size="17" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">t3-relay</text>
-<text x="170.3" y="1500" font-size="12.5" fill="#71717a">LaunchAgent on the same Mac</text>
-<text x="74" y="1518" font-size="12.5" fill="#3f3f46">Forwards workflow events to two targets. Payloads carry IDs only and are treated as untrusted data.</text>
-<rect x="74" y="1527" width="431" height="128" rx="10" fill="#fff8f1" stroke="#dcd8ef" stroke-width="1.5"/>
-<text x="88" y="1553" font-size="14" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">claude-routine</text>
-<text x="217.5" y="1553" font-size="13" fill="#18181b" font-weight="700">target</text>
-<rect x="355.8" y="1538" width="135.2" height="20" rx="6" fill="#fff" stroke="#5b4fa3" stroke-width="1.3"/>
-<text x="423.4" y="1548" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="700" fill="#5b4fa3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">filter: "workflow"</text>
-<text x="88" y="1580" font-size="13" fill="#3f3f46">Only workflow transitions, PR wakes and relay health events fire</text>
-<text x="88" y="1598" font-size="13" fill="#3f3f46">the project's Sonnet routine. A fresh Claude Project thread</text>
-<text x="88" y="1616" font-size="13" fill="#3f3f46">reads ground truth, updates <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.09" fill="#18181b">t3-state</tspan> and chains the next epic.</text>
-<text x="88" y="1641" font-size="12.5" fill="#c2410c" font-weight="700">≈ 1 routine fire per epic (YOLO) · ≈ 2 (SAFE)</text>
-<rect x="523" y="1527" width="431" height="128" rx="10" fill="#ffffff" stroke="#dcd8ef" stroke-width="1.5"/>
-<text x="537" y="1553" font-size="14" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">t3-board</text>
-<text x="614.4" y="1553" font-size="13" fill="#18181b" font-weight="700">on Vercel</text>
-<rect x="843.9" y="1538" width="96.1" height="20" rx="6" fill="#fff" stroke="#5b4fa3" stroke-width="1.3"/>
-<text x="891.9" y="1548" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="700" fill="#5b4fa3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">enrich: true</text>
-<text x="537" y="1580" font-size="13" fill="#3f3f46">Receives every event, plus the workflow step, model and Boat</text>
-<text x="537" y="1598" font-size="13" fill="#3f3f46">runtime; active runs sync every 5 s. Feeds the <tspan font-weight="700" fill="#18181b">Mission Control</tspan></text>
-<text x="537" y="1616" font-size="13" fill="#3f3f46">PWA on your phone or desktop.</text>
-<text x="537" y="1641" font-size="12.5" fill="#5b4fa3" font-weight="700">Live view only · off the critical path</text>
-<rect x="56" y="1717" width="916" height="213" rx="14" fill="#ffffff" stroke="#18181b" stroke-width="2" stroke-dasharray="7 5"/>
-<rect x="76" y="1705" width="208.5" height="24" rx="12" fill="#18181b" stroke="#18181b" stroke-width="1.3"/>
-<text x="180.2" y="1717" dy="0.35em" text-anchor="middle" font-size="10" font-weight="700" fill="#fff" letter-spacing="0.7">LOCAL SYNC AND MAC TOOLS</text>
-<text x="74" y="1755" font-size="14" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">node scripts/sync.mjs --channel stable --all</text>
-<text x="74" y="1776" font-size="12.5" fill="#3f3f46">One command keeps the always-on Mac current. Optional: a daily 05:00 <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.63" fill="#18181b">--if-idle</tspan> LaunchAgent from <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.63" fill="#18181b">scripts/install-sync-agent.sh</tspan>.</text>
-<rect x="74" y="1795" width="284" height="95" rx="10" fill="#faf9f5" stroke="#d4d4d8" stroke-width="1.5"/>
-<text x="86" y="1817" font-size="13.5" fill="#18181b" font-weight="700">Workflows</text>
-<text x="86" y="1839.2" font-size="12.5" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.63" fill="#18181b">workflows/</tspan> is copied to</text>
-<text x="86" y="1856.2" font-size="12.5" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.63" fill="#18181b">~/.t3/workflows/</tspan> (<tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.63" fill="#18181b">run-epic</tspan>,</text>
-<text x="86" y="1873.2" font-size="12.5" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.63" fill="#18181b">save-queue</tspan>), where T3 hot-reloads it.</text>
-<rect x="372" y="1795" width="284" height="95" rx="10" fill="#faf9f5" stroke="#d4d4d8" stroke-width="1.5"/>
-<text x="384" y="1817" font-size="13.5" fill="#18181b" font-weight="700">Skills</text>
-<text x="384" y="1839.2" font-size="12.5" fill="#3f3f46">Symlinked for every agent, including</text>
-<text x="384" y="1856.2" font-size="12.5" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.63" fill="#18181b">mac-browser-computer-use</tspan> (OpenCode</text>
-<text x="384" y="1873.2" font-size="12.5" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.63" fill="#18181b">browse</tspan> + embedded <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.63" fill="#18181b">cua-driver</tspan>).</text>
-<rect x="670" y="1795" width="284" height="95" rx="10" fill="#faf9f5" stroke="#d4d4d8" stroke-width="1.5"/>
-<text x="682" y="1817" font-size="13.5" fill="#18181b" font-weight="700">Companion repos</text>
-<text x="682" y="1839.2" font-size="12.5" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.63" fill="#18181b">t3boat</tspan>, <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.63" fill="#18181b">t3-relay</tspan> and <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.63" fill="#18181b">t3-board</tspan> move to</text>
-<text x="682" y="1856.2" font-size="12.5" fill="#3f3f46">their <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.63" fill="#18181b">versions.json</tspan> pins, with tests and</text>
-<text x="682" y="1873.2" font-size="12.5" fill="#3f3f46">rollback.</text>
-<text x="74" y="1914" font-size="12" fill="#71717a">It refuses to run while an epic or a Boat VM is active, and never touches local config or Keychain secrets.</text>
-<text x="56" y="1960" font-size="11" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">t3-boat-kit · workflow flowchart</text>
-<text x="972" y="1960" font-size="11" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="end">steps 2 → 6 repeat for every epic in the queue</text>
-<path d="M309,213 L309,238" fill="none" stroke="#18181b" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.08"/>
-<path d="M309,213 L309,238" fill="none" stroke="#18181b" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-ink)"/>
-<rect x="323" y="216" width="54.9" height="20" rx="6" fill="#faf9f5"/>
-<text x="350.5" y="230" font-size="12" fill="#18181b" font-weight="600" text-anchor="middle" font-style="italic">Launch</text>
-<path d="M551,401.5 L605,401.5" fill="none" stroke="#c2410c" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.08"/>
-<path d="M551,401.5 L605,401.5" fill="none" stroke="#c2410c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="7 6" marker-end="url(#ah-amber)"/>
-<rect x="545" y="374.5" width="68" height="20" rx="6" fill="#fdf1e6"/>
-<text x="579" y="388.5" font-size="12" fill="#c2410c" font-weight="600" text-anchor="middle" font-style="italic">reads live</text>
-<path d="M309,526 L309,551" fill="none" stroke="#c2410c" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.08"/>
-<path d="M309,526 L309,551" fill="none" stroke="#c2410c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-amber)"/>
-<path d="M309,626 L309,651" fill="none" stroke="#c2410c" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.08"/>
-<path d="M309,626 L309,651" fill="none" stroke="#c2410c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-amber)"/>
-<rect x="323" y="630" width="198" height="20" rx="6" fill="#faf9f5"/>
-<text x="422" y="644" font-size="12" fill="#c2410c" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">save-queue, then run-epic</text>
-<path d="M633,785.5 L715,785.5" fill="none" stroke="#5b4fa3" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.08"/>
-<path d="M633,785.5 L715,785.5" fill="none" stroke="#5b4fa3" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-slate)"/>
-<rect x="631.9" y="758.5" width="86.2" height="20" rx="6" fill="#faf9f5"/>
-<text x="675" y="772.5" font-size="12" fill="#5b4fa3" font-weight="600" text-anchor="middle" font-style="italic">writes queue</text>
-<path d="M633,1113.5 L715,1113.5" fill="none" stroke="#047857" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.08"/>
-<path d="M633,1113.5 L715,1113.5" fill="none" stroke="#047857" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-emerald)" marker-start="url(#ahs-emerald)"/>
-<rect x="636.3" y="1086.5" width="77.4" height="20" rx="6" fill="#faf9f5"/>
-<text x="675" y="1100.5" font-size="12" fill="#047857" font-weight="600" text-anchor="middle" font-style="italic">code in VM</text>
-<path d="M633,1335.5 L715,1335.5" fill="none" stroke="#4338ca" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.08"/>
-<path d="M633,1335.5 L715,1335.5" fill="none" stroke="#4338ca" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-indigo)"/>
-<rect x="631.2" y="1308.5" width="87.6" height="20" rx="6" fill="#faf9f5"/>
-<text x="675" y="1322.5" font-size="12" fill="#4338ca" font-weight="600" text-anchor="middle" font-style="italic">PR → merge</text>
-<path d="M341,1402 L341,1443" fill="none" stroke="#5b4fa3" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.08"/>
-<path d="M341,1402 L341,1443" fill="none" stroke="#5b4fa3" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-slate)"/>
-<rect x="355" y="1413" width="145.9" height="20" rx="6" fill="#faf9f5"/>
-<text x="428" y="1427" font-size="12" fill="#5b4fa3" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">workflow.run_ended</text>
-<path d="M49,1591 L38,1591 Q28,1591 28,1581 L28,411.5 Q28,401.5 38,401.5 L47,401.5" fill="none" stroke="#c2410c" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.08"/>
-<path d="M49,1591 L38,1591 Q28,1591 28,1581 L28,411.5 Q28,401.5 38,401.5 L47,401.5" fill="none" stroke="#c2410c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-amber)"/>
-<g transform="translate(28,996.3) rotate(-90)"><rect x="-102.6" y="-10" width="205.2" height="20" rx="6" fill="#faf9f5"/><text x="0" y="4" text-anchor="middle" font-size="12" font-style="italic" font-weight="600" fill="#c2410c">one wake → fresh Claude thread</text></g>
-<circle cx="675" cy="1355.5" r="13" fill="#faf9f5"/>
-<circle cx="675" cy="1355.5" r="10" fill="#18181b"/>
-<text x="675" y="1355.5" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="800" fill="#fff">4</text>
-<circle cx="321" cy="1423" r="13" fill="#faf9f5"/>
-<circle cx="321" cy="1423" r="10" fill="#18181b"/>
-<text x="321" y="1423" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="800" fill="#fff">5</text>
-<circle cx="28" cy="1557" r="13" fill="#faf9f5"/>
-<circle cx="28" cy="1557" r="10" fill="#18181b"/>
-<text x="28" y="1557" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="800" fill="#fff">6</text>
+<text x="56" y="85.7" font-size="13.5" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">Claude</tspan> <tspan font-weight="700" fill="#18181b">Projects</tspan> orchestrate the queue · an <tspan font-weight="700" fill="#18181b">always-on</tspan> <tspan font-weight="700" fill="#18181b">Mac</tspan> runs the T3 Code Workflows ·</text>
+<text x="56" y="104.7" font-size="13.5" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">Boat.dev</tspan> <tspan font-weight="700" fill="#18181b">VMs</tspan> execute the code · <tspan font-weight="700" fill="#18181b">GitHub</tspan> enforces the merge rules · three modes: <tspan font-weight="700" fill="#18181b">SWARM</tspan>, <tspan font-weight="700" fill="#18181b">YOLO</tspan>, <tspan font-weight="700" fill="#18181b">SAFE</tspan></text>
+<rect x="842" y="30" width="13" height="13" rx="4" fill="#fdf1e6" stroke="#c2410c" stroke-width="1.5"/>
+<text x="863" y="41" font-size="11.5" fill="#3f3f46">Cloud · outer loop</text>
+<rect x="842" y="49" width="13" height="13" rx="4" fill="#eef0fd" stroke="#4338ca" stroke-width="1.5"/>
+<text x="863" y="60" font-size="11.5" fill="#3f3f46">Always-on Mac · inner loop</text>
+<rect x="842" y="68" width="13" height="13" rx="4" fill="#fdf2f8" stroke="#be185d" stroke-width="1.5"/>
+<text x="863" y="79" font-size="11.5" fill="#3f3f46">SWARM · direct-to-trunk path</text>
+<rect x="842" y="87" width="13" height="13" rx="4" fill="#e9f7f1" stroke="#047857" stroke-width="1.5"/>
+<text x="863" y="98" font-size="11.5" fill="#3f3f46">Boat.dev · disposable VMs</text>
+<rect x="842" y="106" width="13" height="13" rx="4" fill="#f1f0f7" stroke="#5b4fa3" stroke-width="1.5"/>
+<text x="863" y="117" font-size="11.5" fill="#3f3f46">GitHub · policy, state, deploy</text>
+<line x1="56" y1="132" x2="1024" y2="132" stroke="#18181b" stroke-width="2"/>
+<rect x="59" y="156" width="968" height="132" rx="14" fill="#18181b" opacity="0.07"/>
+<rect x="56" y="152" width="968" height="132" rx="14" fill="#ffffff" stroke="#18181b" stroke-width="2" stroke-dasharray="7 5"/>
+<circle cx="86" cy="183" r="15" fill="#faf9f5"/>
+<circle cx="86" cy="183" r="12" fill="#18181b"/>
+<text x="86" y="183" dy="0.35em" text-anchor="middle" font-size="12.5" font-weight="800" fill="#fff">1</text>
+<text x="110" y="179" font-size="15" fill="#18181b" font-weight="800">You</text>
+<text x="110" y="197" font-size="12" fill="#71717a">desktop, laptop or iPhone</text>
+<rect x="292" y="166" width="319.5" height="34" rx="12" fill="#fdf1e6" stroke="#f8d9bf" stroke-width="1.5"/>
+<text x="306" y="187.5" font-size="13.5" fill="#18181b">“start the next epic, wave or queue in <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.6" fill="#18181b">&lt;repo&gt;</tspan>”</text>
+<text x="627.5" y="187.5" font-size="13" fill="#3f3f46">→ 4-question <tspan font-weight="700" fill="#18181b">Launch</tspan> <tspan font-weight="700" fill="#18181b">Card</tspan> → you reply <tspan font-weight="700" fill="#18181b">Launch</tspan></text>
+<rect x="110" y="214" width="201.5" height="26" rx="13" fill="#fff" stroke="#f8d9bf" stroke-width="1.3"/>
+<circle cx="124" cy="227" r="8" fill="#c2410c"/>
+<text x="124" y="227" dy="0.35em" text-anchor="middle" font-size="10" font-weight="800" fill="#fff">1</text>
+<text x="138" y="231.5" font-size="12" fill="#71717a"><tspan font-weight="700" fill="#18181b">Scope</tspan> epic · wave · queue</text>
+<rect x="321.5" y="214" width="225.5" height="26" rx="13" fill="#fff" stroke="#f8d9bf" stroke-width="1.3"/>
+<circle cx="335.5" cy="227" r="8" fill="#c2410c"/>
+<text x="335.5" y="227" dy="0.35em" text-anchor="middle" font-size="10" font-weight="800" fill="#fff">2</text>
+<text x="349.5" y="231.5" font-size="12" fill="#71717a"><tspan font-weight="700" fill="#18181b">Mode</tspan> SWARM · YOLO · SAFE</text>
+<rect x="557" y="214" width="219.1" height="26" rx="13" fill="#fff" stroke="#f8d9bf" stroke-width="1.3"/>
+<circle cx="571" cy="227" r="8" fill="#c2410c"/>
+<text x="571" y="227" dy="0.35em" text-anchor="middle" font-size="10" font-weight="800" fill="#fff">3</text>
+<text x="585" y="231.5" font-size="12" fill="#71717a"><tspan font-weight="700" fill="#18181b">Workers &amp; Budget</tspan> or Builder</text>
+<rect x="786.1" y="214" width="219.9" height="26" rx="13" fill="#fff" stroke="#f8d9bf" stroke-width="1.3"/>
+<circle cx="800.1" cy="227" r="8" fill="#c2410c"/>
+<text x="800.1" y="227" dy="0.35em" text-anchor="middle" font-size="10" font-weight="800" fill="#fff">4</text>
+<text x="814.1" y="231.5" font-size="12" fill="#71717a"><tspan font-weight="700" fill="#18181b">QA reviewer</tspan> Neon · Astra 6.3</text>
+<text x="110" y="265" font-size="12.5" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">First</tspan> <tspan font-weight="700" fill="#18181b">SWARM</tspan> <tspan font-weight="700" fill="#18181b">run:</tspan> Claude confirms the trunk and deployment goal first: <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">main</tspan> auto-deploys to prod · staging trunk <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">swarm-trunk</tspan> · open-source fork <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">lab</tspan>.</text>
+<path d="M309,290 L309,320" fill="none" stroke="#18181b" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.08"/>
+<path d="M309,290 L309,320" fill="none" stroke="#18181b" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-ink)"/>
+<rect x="323" y="298" width="59.2" height="20" rx="6" fill="#faf9f5"/>
+<text x="352.6" y="312" font-size="12" fill="#18181b" font-weight="600" text-anchor="middle" font-style="italic">Launch</text>
+<rect x="59" y="332" width="968" height="294.4" rx="14" fill="#18181b" opacity="0.07"/>
+<rect x="56" y="328" width="968" height="294.4" rx="14" fill="#fdf1e6" stroke="#c2410c" stroke-width="2"/>
+<text x="74" y="354" font-size="10.5" fill="#c2410c" font-weight="700" letter-spacing="1.3">ZONE A · OUTER LOOP · CLOUD</text>
+<rect x="74" y="368" width="520" height="236.4" rx="10" fill="#ffffff" stroke="#f8d9bf" stroke-width="1.5"/>
+<text x="88" y="395" font-size="16" fill="#18181b" font-weight="800">Claude Projects</text>
+<rect x="319.1" y="380" width="260.9" height="20" rx="6" fill="#fff5f5" stroke="#b91c1c" stroke-width="1.3"/>
+<text x="449.6" y="390" dy="0.35em" text-anchor="middle" font-size="9.5" font-weight="700" fill="#b91c1c" letter-spacing="0.6">NO CODE · NO MERGES · NO TRUNK PUSHES</text>
+<text x="88" y="425" font-size="13" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">Per-repo</tspan> <tspan font-weight="700" fill="#18181b">manager</tspan> <tspan font-weight="700" fill="#18181b">project</tspan> holds the repo’s single write lock</text>
+<text x="88" y="442.9" font-size="13" fill="#3f3f46">(<tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">queue.json manager</tspan>), shows the Launch Card, maps the mode to a workflow</text>
+<text x="88" y="460.8" font-size="13" fill="#3f3f46">and chains the queue.</text>
+<text x="88" y="485.8" font-size="13" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">Chief</tspan> <tspan font-weight="700" fill="#18181b">of</tspan> <tspan font-weight="700" fill="#18181b">Staff</tspan> is the watch-only fallback: a health check every 6 h, plus a daily</text>
+<text x="88" y="503.7" font-size="13" fill="#3f3f46">07:00 <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">kit_check_updates</tspan> that posts a <tspan font-weight="700" fill="#18181b">Kit</tspan> <tspan font-weight="700" fill="#18181b">update</tspan> <tspan font-weight="700" fill="#18181b">available</tspan> note.</text>
+<text x="88" y="528.7" font-size="13" fill="#3f3f46">Every project loads the T3 Connect, GitHub and <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">t3-kit-mcp</tspan> connectors; its</text>
+<text x="88" y="546.6" font-size="13" fill="#3f3f46">API-triggered routine is pinned to Sonnet.</text>
+<rect x="664" y="368" width="342" height="236.4" rx="10" fill="#ffffff" stroke="#f8d9bf" stroke-width="1.5"/>
+<text x="678" y="395" font-size="15" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">t3-kit-mcp</text>
+<rect x="871.9" y="380" width="120.1" height="20" rx="6" fill="#fff7ed" stroke="#fdba74" stroke-width="1.3"/>
+<text x="932" y="390" dy="0.35em" text-anchor="middle" font-size="9.5" font-weight="700" fill="#c2410c" letter-spacing="0.6">ALWAYS CURRENT</text>
+<text x="678" y="425" font-size="13" fill="#3f3f46">Hosted, read-only Streamable HTTP MCP on</text>
+<text x="678" y="442.9" font-size="13" fill="#3f3f46">Vercel. Channels: <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">stable</tspan> (release tags) and <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">main</tspan>.</text>
+<text x="678" y="467.9" font-size="13" fill="#3f3f46">Serves the live skill <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">t3-claude-manager</tspan></text>
+<text x="678" y="485.8" font-size="13" fill="#3f3f46">(<tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">skill-rev: 8</tspan>), prompts and all four workflow</text>
+<text x="678" y="503.7" font-size="13" fill="#3f3f46">contracts: <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">run-epic</tspan>, <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">run-swarm</tspan>,</text>
+<text x="678" y="521.6" font-size="13" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">sync-upstream</tspan>, <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">save-queue</tspan>.</text>
+<text x="678" y="546.6" font-size="13" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">kit_check_updates</tspan> tracks the kit, workflow</text>
+<text x="678" y="564.5" font-size="13" fill="#3f3f46">versions and the <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">t3boat</tspan>, <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">t3-relay</tspan> and <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">t3-board</tspan></text>
+<text x="678" y="582.4" font-size="13" fill="#3f3f46">SHAs.</text>
+<path d="M657,486.2 L601,486.2" fill="none" stroke="#c2410c" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.08"/>
+<path d="M657,486.2 L601,486.2" fill="none" stroke="#c2410c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="7 6" marker-end="url(#ah-amber)"/>
+<rect x="592.7" y="459.2" width="72.7" height="20" rx="6" fill="#fdf1e6"/>
+<text x="629" y="473.2" font-size="12" fill="#c2410c" font-weight="600" text-anchor="middle" font-style="italic">reads live</text>
+<path d="M309,626 L309,654" fill="none" stroke="#c2410c" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.08"/>
+<path d="M309,626 L309,654" fill="none" stroke="#c2410c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-amber)"/>
+<rect x="59" y="666.4" width="968" height="59.9" rx="12" fill="#18181b" opacity="0.07"/>
+<rect x="56" y="662.4" width="968" height="59.9" rx="12" fill="#ffffff" stroke="#c2410c" stroke-width="2"/>
+<circle cx="86" cy="692.4" r="15" fill="#faf9f5"/>
+<circle cx="86" cy="692.4" r="12" fill="#18181b"/>
+<text x="86" y="692.4" dy="0.35em" text-anchor="middle" font-size="12.5" font-weight="800" fill="#fff">2</text>
+<text x="114" y="687.4" font-size="13" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">T3</tspan> <tspan font-weight="700" fill="#18181b">Connect</tspan> <tspan font-weight="700" fill="#18181b">MCP</tspan> · one connector per always-on Mac. Claude drives every workflow with the <tspan font-weight="700" fill="#18181b">Workflow</tspan> <tspan font-weight="700" fill="#18181b">runs</tspan> tool (<tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">list</tspan> · <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">read</tspan> · <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">start</tspan>); <tspan font-weight="700" fill="#18181b">Merge</tspan></text>
+<text x="114" y="705.3" font-size="13" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">pull</tspan> <tspan font-weight="700" fill="#18181b">request</tspan> stays on Needs approval, so Claude never merges.</text>
+<path d="M309,726 L309,758" fill="none" stroke="#c2410c" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.08"/>
+<path d="M309,726 L309,758" fill="none" stroke="#c2410c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-amber)"/>
+<rect x="323" y="735.3" width="419.9" height="20" rx="6" fill="#faf9f5"/>
+<text x="532.9" y="749.3" font-size="12" fill="#c2410c" font-weight="600" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">save-queue, then run-epic · run-swarm · sync-upstream</text>
+<rect x="59" y="770.3" width="968" height="1105.8" rx="14" fill="#18181b" opacity="0.07"/>
+<rect x="56" y="766.3" width="968" height="1105.8" rx="14" fill="#eef0fd" stroke="#4338ca" stroke-width="2"/>
+<text x="74" y="792.3" font-size="10.5" fill="#4338ca" font-weight="700" letter-spacing="1.3">ZONE B · INNER LOOP · ALWAYS-ON MAC</text>
+<text x="74" y="814.3" font-size="17" fill="#18181b" font-weight="800">T3 Code Workflows</text>
+<circle cx="994" cy="800.3" r="15" fill="#faf9f5"/>
+<circle cx="994" cy="800.3" r="12" fill="#18181b"/>
+<text x="994" y="800.3" dy="0.35em" text-anchor="middle" font-size="12.5" font-weight="800" fill="#fff">3</text>
+<text x="74" y="835.3" font-size="12.5" fill="#3f3f46">Durable workflows in <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">~/.t3/workflows/</tspan> on a Mac mini, or a primary Mac kept awake. The mode picks the path: <tspan font-weight="700" fill="#18181b">YOLO</tspan> / <tspan font-weight="700" fill="#18181b">SAFE</tspan> → <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">run-epic</tspan> · <tspan font-weight="700" fill="#18181b">SWARM</tspan> →</text>
+<text x="74" y="852.5" font-size="12.5" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">run-swarm</tspan> (waves) and <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">sync-upstream</tspan> (open-source forks).</text>
+<rect x="74" y="868.5" width="458" height="130.8" rx="10" fill="#ffffff" stroke="#d6dafa" stroke-width="1.5"/>
+<text x="86" y="891.5" font-size="14" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">save-queue</text>
+<text x="181.3" y="891.5" font-size="12" fill="#71717a" font-weight="600">v2</text>
+<rect x="354.4" y="877.5" width="40.6" height="20" rx="6" fill="#fff" stroke="#d6dafa" stroke-width="1.3"/>
+<text x="374.7" y="887.5" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#4338ca">CAS</text>
+<rect x="401" y="877.5" width="119" height="20" rx="6" fill="#eef0fd" stroke="#d6dafa" stroke-width="1.3"/>
+<text x="460.5" y="887.5" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#4338ca">deterministic code</text>
+<text x="86" y="914.5" font-size="12.5" fill="#3f3f46">Writes the discriminated <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">queue.json</tspan></text>
+<text x="86" y="931.7" font-size="12.5" fill="#3f3f46">(<tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">type: &quot;epic&quot; | &quot;wave&quot; | &quot;upstream-sync&quot;</tspan>) and a deploys-off</text>
+<text x="86" y="948.9" font-size="12.5" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">vercel.json</tspan> to the unprotected orphan <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">t3-state</tspan> branch, guarded by</text>
+<text x="86" y="966.1" font-size="12.5" fill="#3f3f46">an <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">expectedQueueBlobSha</tspan> compare-and-swap: zero PRs, zero CI, zero</text>
+<text x="86" y="983.3" font-size="12.5" fill="#3f3f46">deploys.</text>
+<rect x="548" y="868.5" width="458" height="130.8" rx="10" fill="#ffffff" stroke="#d6dafa" stroke-width="1.5"/>
+<text x="560" y="891.5" font-size="14" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">repo-trunk</text>
+<text x="655.3" y="891.5" font-size="12" fill="#71717a" font-weight="600">lock</text>
+<rect x="850.3" y="877.5" width="143.7" height="20" rx="6" fill="#fff" stroke="#d6dafa" stroke-width="1.3"/>
+<text x="922.2" y="887.5" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#4338ca">shared by all 3 runners</text>
+<text x="560" y="914.5" font-size="12.5" fill="#3f3f46">One shared T3 <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">within</tspan> pool (limit 1) per repo and trunk serializes</text>
+<text x="560" y="931.7" font-size="12.5" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">run-epic</tspan>, <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">run-swarm</tspan> and <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">sync-upstream</tspan>, so epics, waves and syncs</text>
+<text x="560" y="948.9" font-size="12.5" fill="#3f3f46">never race. <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">run-epic</tspan> re-pins its base SHA and merge policy inside the</text>
+<text x="560" y="966.1" font-size="12.5" fill="#3f3f46">lock.</text>
+<rect x="74" y="1015.3" width="458" height="743.6" rx="12" fill="#f7f8ff" stroke="#4338ca" stroke-width="1.6"/>
+<text x="88" y="1037.3" font-size="10" fill="#4338ca" font-weight="700" letter-spacing="1.2">PR PATH · YOLO / SAFE</text>
+<text x="88" y="1062.3" font-size="15" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">run-epic</text>
+<text x="170.6" y="1062.3" font-size="12" fill="#71717a" font-weight="600">v4</text>
+<rect x="429.7" y="1048.3" width="88.3" height="20" rx="6" fill="#fff" stroke="#d6dafa" stroke-width="1.3"/>
+<text x="473.9" y="1058.3" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#4338ca">1 epic = 1 PR</text>
+<line x1="99" y1="1113.3" x2="99" y2="1210.8" stroke="#4338ca" stroke-width="1.6" stroke-dasharray="3 4" opacity="0.55"/>
+<rect x="86" y="1085.3" width="26" height="26" rx="8" fill="#ffffff" stroke="#4338ca" stroke-width="1.5"/>
+<text x="99" y="1098.3" dy="0.35em" text-anchor="middle" font-size="12" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#4338ca">1</text>
+<rect x="124" y="1085.3" width="396" height="93.4" rx="10" fill="#ffffff" stroke="#d6dafa" stroke-width="1.5"/>
+<text x="136" y="1108.3" font-size="13.5" fill="#18181b" font-weight="700">Preflight</text>
+<rect x="389" y="1094.3" width="119" height="20" rx="6" fill="#eef0fd" stroke="#d6dafa" stroke-width="1.3"/>
+<text x="448.5" y="1104.3" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#4338ca">deterministic code</text>
+<text x="136" y="1129.3" font-size="12.5" fill="#3f3f46">Reads <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">## Merge rules</tspan> on <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">origin/&lt;default&gt;</tspan>:</text>
+<text x="136" y="1146.5" font-size="12.5" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">who: parent</tspan> = <tspan font-weight="700" fill="#18181b">YOLO</tspan>; <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">who: owner-only</tspan> or a missing</text>
+<text x="136" y="1163.7" font-size="12.5" fill="#3f3f46">section = <tspan font-weight="700" fill="#18181b">SAFE</tspan>. Epics on a SWARM repo run as SAFE.</text>
+<line x1="99" y1="1240.8" x2="99" y2="1360.2" stroke="#4338ca" stroke-width="1.6" stroke-dasharray="3 4" opacity="0.55"/>
+<rect x="86" y="1212.8" width="26" height="26" rx="8" fill="#ffffff" stroke="#4338ca" stroke-width="1.5"/>
+<text x="99" y="1225.8" dy="0.35em" text-anchor="middle" font-size="12" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#4338ca">2</text>
+<rect x="124" y="1212.8" width="396" height="115.4" rx="10" fill="#ffffff" stroke="#d6dafa" stroke-width="1.5"/>
+<text x="136" y="1235.8" font-size="13.5" fill="#18181b" font-weight="700">Plan v1 → review → Plan v2</text>
+<rect x="136" y="1246.8" width="45.2" height="20" rx="6" fill="#f0f9ff" stroke="#7dd3fc" stroke-width="1.3"/>
+<text x="158.6" y="1256.8" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#0369a1">Neon</text>
+<text x="194.2" y="1256.8" dy="0.35em" text-anchor="middle" font-size="13" font-weight="700" fill="#71717a">→</text>
+<rect x="207.2" y="1246.8" width="65.2" height="20" rx="6" fill="#fff7ed" stroke="#fdba74" stroke-width="1.3"/>
+<text x="239.8" y="1256.8" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#c2410c">Opus 5.5</text>
+<text x="285.4" y="1256.8" dy="0.35em" text-anchor="middle" font-size="13" font-weight="700" fill="#71717a">→</text>
+<rect x="298.4" y="1246.8" width="45.2" height="20" rx="6" fill="#f0f9ff" stroke="#7dd3fc" stroke-width="1.3"/>
+<text x="321" y="1256.8" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#0369a1">Neon</text>
+<text x="136" y="1278.8" font-size="12.5" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">Antigravity</tspan> <tspan font-weight="700" fill="#18181b">Neon</tspan> (<tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">gemini-4-neon</tspan>) writes the plan, <tspan font-weight="700" fill="#18181b">Claude</tspan></text>
+<text x="136" y="1296" font-size="12.5" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">Opus</tspan> <tspan font-weight="700" fill="#18181b">5.5</tspan> reviews it once, and Neon folds the review into Plan</text>
+<text x="136" y="1313.2" font-size="12.5" fill="#3f3f46">v2.</text>
+<line x1="99" y1="1390.2" x2="99" y2="1487.7" stroke="#4338ca" stroke-width="1.6" stroke-dasharray="3 4" opacity="0.55"/>
+<rect x="86" y="1362.2" width="26" height="26" rx="8" fill="#ffffff" stroke="#4338ca" stroke-width="1.5"/>
+<text x="99" y="1375.2" dy="0.35em" text-anchor="middle" font-size="12" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#4338ca">3</text>
+<rect x="124" y="1362.2" width="396" height="93.4" rx="10" fill="#ffffff" stroke="#047857" stroke-width="1.5"/>
+<text x="136" y="1385.2" font-size="13.5" fill="#18181b" font-weight="700">Build + Draft PR</text>
+<rect x="365.7" y="1371.2" width="142.3" height="20" rx="6" fill="#fff7ed" stroke="#fdba74" stroke-width="1.3"/>
+<text x="436.8" y="1381.2" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#c2410c">Opus 5.5 on a Boat VM</text>
+<text x="136" y="1406.2" font-size="12.5" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">Opus</tspan> <tspan font-weight="700" fill="#18181b">5.5</tspan> codes on one disposable <tspan font-weight="700" fill="#18181b">Boat.dev</tspan> VM through</text>
+<text x="136" y="1423.4" font-size="12.5" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">t3boat</tspan> (or in a local worktree), opens a Draft PR so CI starts,</text>
+<text x="136" y="1440.6" font-size="12.5" fill="#3f3f46">then parks the VM for fix rounds.</text>
+<line x1="99" y1="1517.7" x2="99" y2="1615.1" stroke="#4338ca" stroke-width="1.6" stroke-dasharray="3 4" opacity="0.55"/>
+<rect x="86" y="1489.7" width="26" height="26" rx="8" fill="#ffffff" stroke="#4338ca" stroke-width="1.5"/>
+<text x="99" y="1502.7" dy="0.35em" text-anchor="middle" font-size="12" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#4338ca">4</text>
+<rect x="124" y="1489.7" width="396" height="93.4" rx="10" fill="#ffffff" stroke="#d6dafa" stroke-width="1.5"/>
+<text x="136" y="1512.7" font-size="13.5" fill="#18181b" font-weight="700">Bookend QA · max 3 rounds</text>
+<rect x="371.6" y="1498.7" width="45.2" height="20" rx="6" fill="#f0f9ff" stroke="#7dd3fc" stroke-width="1.3"/>
+<text x="394.2" y="1508.7" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#0369a1">Neon</text>
+<text x="429.7" y="1508.7" dy="0.35em" text-anchor="middle" font-size="13" font-weight="700" fill="#71717a">or</text>
+<rect x="442.7" y="1498.7" width="65.3" height="20" rx="6" fill="#f4f4f5" stroke="#a1a1aa" stroke-width="1.3"/>
+<text x="475.4" y="1508.7" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#3f3f46">Astra 6.3</text>
+<text x="136" y="1533.7" font-size="12.5" fill="#3f3f46">The Launch Card reviewer checks the feature against Plan v2:</text>
+<text x="136" y="1550.9" font-size="12.5" fill="#3f3f46">real blockers only. <tspan font-weight="700" fill="#18181b">Opus</tspan> <tspan font-weight="700" fill="#18181b">5.5</tspan> fixes between rounds on the</text>
+<text x="136" y="1568.1" font-size="12.5" fill="#3f3f46">resumed VM.</text>
+<rect x="86" y="1617.1" width="26" height="26" rx="8" fill="#ffffff" stroke="#4338ca" stroke-width="1.5"/>
+<text x="99" y="1630.1" dy="0.35em" text-anchor="middle" font-size="12" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#4338ca">5</text>
+<rect x="124" y="1617.1" width="396" height="127.8" rx="10" fill="#ffffff" stroke="#d6dafa" stroke-width="1.5"/>
+<text x="136" y="1640.1" font-size="13.5" fill="#18181b" font-weight="700">Ship</text>
+<rect x="389" y="1626.1" width="119" height="20" rx="6" fill="#eef0fd" stroke="#d6dafa" stroke-width="1.3"/>
+<text x="448.5" y="1636.1" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#4338ca">deterministic code</text>
+<text x="136" y="1661.1" font-size="12.5" fill="#3f3f46">Follow-up issues → mark ready → CI wait, then <tspan font-weight="700" fill="#18181b">YOLO</tspan></text>
+<text x="136" y="1678.3" font-size="12.5" fill="#3f3f46">(<tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">who: parent</tspan>): pinned squash-merge</text>
+<text x="136" y="1695.5" font-size="12.5" fill="#3f3f46">(<tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">--match-head-commit &lt;sha&gt;</tspan>), or <tspan font-weight="700" fill="#18181b">SAFE</tspan></text>
+<text x="136" y="1712.7" font-size="12.5" fill="#3f3f46">(<tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">who: owner-only</tspan>): the owner merges on GitHub. <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">onEnd</tspan></text>
+<text x="136" y="1729.9" font-size="12.5" fill="#3f3f46">destroys the VM.</text>
+<rect x="548" y="1015.3" width="458" height="743.6" rx="12" fill="#fdf2f8" stroke="#be185d" stroke-width="1.6"/>
+<text x="562" y="1037.3" font-size="10" fill="#be185d" font-weight="700" letter-spacing="1.2">DIRECT-TO-TRUNK PATH · SWARM</text>
+<text x="562" y="1062.3" font-size="15" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">run-swarm</text>
+<text x="654.2" y="1062.3" font-size="12" fill="#71717a" font-weight="600">v1</text>
+<rect x="892.1" y="1048.3" width="99.9" height="20" rx="6" fill="#fff" stroke="#f6c6dc" stroke-width="1.3"/>
+<text x="942" y="1058.3" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#be185d">1 wave = 0 PRs</text>
+<line x1="573" y1="1113.3" x2="573" y2="1188.7" stroke="#be185d" stroke-width="1.6" stroke-dasharray="3 4" opacity="0.55"/>
+<rect x="560" y="1085.3" width="26" height="26" rx="8" fill="#ffffff" stroke="#be185d" stroke-width="1.5"/>
+<text x="573" y="1098.3" dy="0.35em" text-anchor="middle" font-size="12" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#be185d">1</text>
+<rect x="598" y="1085.3" width="396" height="93.4" rx="10" fill="#ffffff" stroke="#f6c6dc" stroke-width="1.5"/>
+<text x="610" y="1108.3" font-size="13.5" fill="#18181b" font-weight="700">Preflight + baseline</text>
+<rect x="863" y="1094.3" width="119" height="20" rx="6" fill="#eef0fd" stroke="#d6dafa" stroke-width="1.3"/>
+<text x="922.5" y="1104.3" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#4338ca">deterministic code</text>
+<text x="610" y="1129.3" font-size="12.5" fill="#3f3f46">Policy ceiling, Boat env branch + <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">isDefault</tspan> check,</text>
+<text x="610" y="1146.5" font-size="12.5" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">t3-swarm/</tspan> ref namespace guard and a 20 GB disk floor; the</text>
+<text x="610" y="1163.7" font-size="12.5" fill="#3f3f46">baseline verify is cached by SHA.</text>
+<line x1="573" y1="1218.7" x2="573" y2="1294.1" stroke="#be185d" stroke-width="1.6" stroke-dasharray="3 4" opacity="0.55"/>
+<rect x="560" y="1190.7" width="26" height="26" rx="8" fill="#ffffff" stroke="#be185d" stroke-width="1.5"/>
+<text x="573" y="1203.7" dy="0.35em" text-anchor="middle" font-size="12" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#be185d">2</text>
+<rect x="598" y="1190.7" width="396" height="93.4" rx="10" fill="#ffffff" stroke="#f6c6dc" stroke-width="1.5"/>
+<text x="610" y="1213.7" font-size="13.5" fill="#18181b" font-weight="700">plan-wave</text>
+<rect x="846.3" y="1199.7" width="45.2" height="20" rx="6" fill="#f0f9ff" stroke="#7dd3fc" stroke-width="1.3"/>
+<text x="868.8" y="1209.7" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#0369a1">Neon</text>
+<text x="904.4" y="1209.7" dy="0.35em" text-anchor="middle" font-size="13" font-weight="700" fill="#71717a">+</text>
+<rect x="917.4" y="1199.7" width="64.6" height="20" rx="6" fill="#eef0fd" stroke="#d6dafa" stroke-width="1.3"/>
+<text x="949.7" y="1209.7" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#4338ca">validator</text>
+<text x="610" y="1234.7" font-size="12.5" fill="#3f3f46"><tspan font-weight="700" fill="#18181b">Neon</tspan> splits the wave into disjoint slices with a cross-slice</text>
+<text x="610" y="1251.9" font-size="12.5" fill="#3f3f46">export contract; a deterministic validator rejects any allowlist</text>
+<text x="610" y="1269.1" font-size="12.5" fill="#3f3f46">overlap.</text>
+<line x1="573" y1="1324.1" x2="573" y2="1399.5" stroke="#be185d" stroke-width="1.6" stroke-dasharray="3 4" opacity="0.55"/>
+<rect x="560" y="1296.1" width="26" height="26" rx="8" fill="#ffffff" stroke="#be185d" stroke-width="1.5"/>
+<text x="573" y="1309.1" dy="0.35em" text-anchor="middle" font-size="12" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#be185d">3</text>
+<rect x="598" y="1296.1" width="396" height="93.4" rx="10" fill="#ffffff" stroke="#047857" stroke-width="1.5"/>
+<text x="610" y="1319.1" font-size="13.5" fill="#18181b" font-weight="700">Parallel workers · 1–6 Boat VMs</text>
+<rect x="907" y="1305.1" width="75" height="20" rx="6" fill="#fff7ed" stroke="#fdba74" stroke-width="1.3"/>
+<text x="944.5" y="1315.1" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#c2410c">Sonnet 5.5</text>
+<text x="610" y="1340.1" font-size="12.5" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">claude-sonnet-5-5</tspan> codes every slice at once, one VM each,</text>
+<text x="610" y="1357.3" font-size="12.5" fill="#3f3f46">and pushes <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">t3-swarm/&lt;wave&gt;/&lt;run&gt;/&lt;slice&gt;/a1</tspan>. Each VM</text>
+<text x="610" y="1374.5" font-size="12.5" fill="#3f3f46">parks at $0/hr the moment it pushes.</text>
+<line x1="573" y1="1429.5" x2="573" y2="1522.1" stroke="#be185d" stroke-width="1.6" stroke-dasharray="3 4" opacity="0.55"/>
+<rect x="560" y="1401.5" width="26" height="26" rx="8" fill="#ffffff" stroke="#be185d" stroke-width="1.5"/>
+<text x="573" y="1414.5" dy="0.35em" text-anchor="middle" font-size="12" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#be185d">4</text>
+<rect x="598" y="1401.5" width="396" height="110.6" rx="10" fill="#ffffff" stroke="#f6c6dc" stroke-width="1.5"/>
+<text x="610" y="1424.5" font-size="13.5" fill="#18181b" font-weight="700">Deterministic Refinery</text>
+<rect x="872" y="1410.5" width="110" height="20" rx="6" fill="#eef0fd" stroke="#d6dafa" stroke-width="1.3"/>
+<text x="927" y="1420.5" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#4338ca">refinery-land.mjs</text>
+<text x="610" y="1445.5" font-size="12.5" fill="#3f3f46">One writer squashes each slice onto an unpublished candidate:</text>
+<text x="610" y="1462.7" font-size="12.5" fill="#3f3f46">policy guard, Base-Test Replay, exact-commit verify. A</text>
+<text x="610" y="1479.9" font-size="12.5" fill="#3f3f46">bounced slice gets one <tspan font-weight="700" fill="#18181b">Opus</tspan> <tspan font-weight="700" fill="#18181b">5.5</tspan> repair (<tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">a2</tspan>) on its resumed</text>
+<text x="610" y="1497.1" font-size="12.5" fill="#3f3f46">VM; then an uncached full verify + bisect.</text>
+<line x1="573" y1="1552.1" x2="573" y2="1649.5" stroke="#be185d" stroke-width="1.6" stroke-dasharray="3 4" opacity="0.55"/>
+<rect x="560" y="1524.1" width="26" height="26" rx="8" fill="#ffffff" stroke="#be185d" stroke-width="1.5"/>
+<text x="573" y="1537.1" dy="0.35em" text-anchor="middle" font-size="12" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#be185d">5</text>
+<rect x="598" y="1524.1" width="396" height="115.4" rx="10" fill="#ffffff" stroke="#f6c6dc" stroke-width="1.5"/>
+<text x="610" y="1547.1" font-size="13.5" fill="#18181b" font-weight="700">Wave bookend QA · max 2 rounds</text>
+<rect x="610" y="1558.1" width="45.2" height="20" rx="6" fill="#f0f9ff" stroke="#7dd3fc" stroke-width="1.3"/>
+<text x="632.6" y="1568.1" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#0369a1">Neon</text>
+<text x="668.1" y="1568.1" dy="0.35em" text-anchor="middle" font-size="13" font-weight="700" fill="#71717a">or</text>
+<rect x="681.1" y="1558.1" width="65.3" height="20" rx="6" fill="#f4f4f5" stroke="#a1a1aa" stroke-width="1.3"/>
+<text x="713.8" y="1568.1" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#3f3f46">Astra 6.3</text>
+<text x="610" y="1590.1" font-size="12.5" fill="#3f3f46">Neon for UI waves, Astra 6.3 for systems and forks:</text>
+<text x="610" y="1607.3" font-size="12.5" fill="#3f3f46">real-browser QA on the exact candidate SHA, one stabilization</text>
+<text x="610" y="1624.5" font-size="12.5" fill="#3f3f46">fix, follow-up issues filed.</text>
+<rect x="560" y="1651.5" width="26" height="26" rx="8" fill="#ffffff" stroke="#be185d" stroke-width="1.5"/>
+<text x="573" y="1664.5" dy="0.35em" text-anchor="middle" font-size="12" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#be185d">6</text>
+<rect x="598" y="1651.5" width="396" height="93.4" rx="10" fill="#ffffff" stroke="#f6c6dc" stroke-width="1.5"/>
+<text x="610" y="1674.5" font-size="13.5" fill="#18181b" font-weight="700">Atomic publish</text>
+<rect x="910.3" y="1660.5" width="71.7" height="20" rx="6" fill="#fff" stroke="#f6c6dc" stroke-width="1.3"/>
+<text x="946.1" y="1670.5" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#be185d">CAS push</text>
+<text x="610" y="1695.5" font-size="12.5" fill="#3f3f46">One compare-and-swap push to trunk → <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">landed</tspan> or</text>
+<text x="610" y="1712.7" font-size="12.5" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">partial-land</tspan> (the host may auto-deploy, e.g. Vercel Preview</text>
+<text x="610" y="1729.9" font-size="12.5" fill="#3f3f46">or Prod). Every VM is torn down in <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">cleanup</tspan> / <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">onEnd</tspan>.</text>
+<rect x="74" y="1774.9" width="932" height="79.2" rx="10" fill="#ffffff" stroke="#be185d" stroke-width="1.5"/>
+<text x="86" y="1797.9" font-size="14" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sync-upstream</text>
+<text x="208.1" y="1797.9" font-size="12" fill="#71717a" font-weight="600">v1</text>
+<text x="230.1" y="1797.9" font-size="12.5" fill="#71717a">direct-to-trunk for SWARM open-source forks</text>
+<rect x="771.6" y="1783.9" width="144.7" height="20" rx="6" fill="#f4f4f5" stroke="#a1a1aa" stroke-width="1.3"/>
+<text x="844" y="1793.9" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#3f3f46">Astra 6.3 resolver + QA</text>
+<rect x="922.3" y="1783.9" width="71.7" height="20" rx="6" fill="#fff" stroke="#f6c6dc" stroke-width="1.3"/>
+<text x="958.1" y="1793.9" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#be185d">CAS push</text>
+<text x="86" y="1820.9" font-size="12.5" fill="#3f3f46">Merges the newest green upstream commit into <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">lab</tspan> as one validated two-parent merge that keeps the <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">lab-dirs</tspan> seams, runs full verify and regression</text>
+<text x="86" y="1838.1" font-size="12.5" fill="#3f3f46">QA, then CAS-pushes <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">lab</tspan> and fast-forwards the mirror branch.</text>
+<path d="M288,1878.1 L288,1924.1" fill="none" stroke="#047857" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.08"/>
+<path d="M288,1878.1 L288,1924.1" fill="none" stroke="#047857" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-emerald)" marker-start="url(#ahs-emerald)"/>
+<rect x="304" y="1894.1" width="88.2" height="20" rx="6" fill="#faf9f5"/>
+<text x="348.1" y="1908.1" font-size="12" fill="#047857" font-weight="600" text-anchor="middle" font-style="italic">code in VMs</text>
+<path d="M794,1878.1 L794,1924.1" fill="none" stroke="#5b4fa3" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.08"/>
+<path d="M794,1878.1 L794,1924.1" fill="none" stroke="#5b4fa3" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-slate)"/>
+<circle cx="772" cy="1902.1" r="13" fill="#faf9f5"/>
+<circle cx="772" cy="1902.1" r="10" fill="#18181b"/>
+<text x="772" y="1902.1" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="800" fill="#fff">4</text>
+<rect x="810" y="1894.1" width="192.8" height="20" rx="6" fill="#faf9f5"/>
+<text x="906.4" y="1908.1" font-size="12" fill="#5b4fa3" font-weight="600" text-anchor="middle" font-style="italic">queue · PR merge · CAS push</text>
+<rect x="59" y="1936.1" width="464" height="364.8" rx="14" fill="#18181b" opacity="0.07"/>
+<rect x="56" y="1932.1" width="464" height="364.8" rx="14" fill="#e9f7f1" stroke="#047857" stroke-width="2"/>
+<text x="74" y="1958.1" font-size="10.5" fill="#047857" font-weight="700" letter-spacing="1.3">ZONE C · BOAT.DEV · DISPOSABLE VMS</text>
+<text x="74" y="1981.1" font-size="15" fill="#18181b" font-weight="800">Boat.dev VMs</text>
+<text x="74" y="2001.1" font-size="11" fill="#047857" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">create → park ($0/hr) → resume → destroy</text>
+<text x="74" y="2026.1" font-size="12.5" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">run-epic</tspan>: one builder VM, parked during QA and resumed for fix</text>
+<text x="74" y="2043.3" font-size="12.5" fill="#3f3f46">rounds.</text>
+<text x="74" y="2065.3" font-size="12.5" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">run-swarm</tspan>: 1–6 worker VMs in parallel, each parked the moment it</text>
+<text x="74" y="2082.5" font-size="12.5" fill="#3f3f46">pushes; a bounced slice resumes its own VM for the <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">a2</tspan> repair.</text>
+<text x="74" y="2104.5" font-size="12.5" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">t3boat</tspan> (pinned <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">90eda6b</tspan>) restarts <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">t3 serve</tspan> on resume, and the Boat</text>
+<text x="74" y="2121.7" font-size="12.5" fill="#3f3f46">AI credentials proxy keeps real keys off the VMs. Every VM is destroyed</text>
+<text x="74" y="2138.9" font-size="12.5" fill="#3f3f46">in <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">cleanup</tspan> / <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">onEnd</tspan>; t3boat’s TTL and 24 h parked GC are the safety net.</text>
+<text x="74" y="2234.9" font-size="11" fill="#047857" font-weight="700">run-swarm worker VMs · maxWorkers default 3, cap 6</text>
+<rect x="74" y="2244.9" width="42" height="26" rx="8" fill="#ffffff" stroke="#047857" stroke-width="1.4"/>
+<text x="95" y="2257.9" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#047857">w1</text>
+<rect x="122" y="2244.9" width="42" height="26" rx="8" fill="#ffffff" stroke="#047857" stroke-width="1.4"/>
+<text x="143" y="2257.9" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#047857">w2</text>
+<rect x="170" y="2244.9" width="42" height="26" rx="8" fill="#ffffff" stroke="#047857" stroke-width="1.4"/>
+<text x="191" y="2257.9" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#047857">w3</text>
+<rect x="218" y="2244.9" width="42" height="26" rx="8" fill="#e9f7f1" stroke="#047857" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="239" y="2257.9" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#5f9e86">w4</text>
+<rect x="266" y="2244.9" width="42" height="26" rx="8" fill="#e9f7f1" stroke="#047857" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="287" y="2257.9" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#5f9e86">w5</text>
+<rect x="314" y="2244.9" width="42" height="26" rx="8" fill="#e9f7f1" stroke="#047857" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="335" y="2257.9" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" fill="#5f9e86">w6</text>
+<rect x="366" y="2244.9" width="136" height="26" rx="8" fill="#ffffff" stroke="#18181b" stroke-width="1.4"/>
+<text x="434" y="2257.9" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#18181b">run-epic builder</text>
+<rect x="567" y="1936.1" width="460" height="364.8" rx="14" fill="#18181b" opacity="0.07"/>
+<rect x="564" y="1932.1" width="460" height="364.8" rx="14" fill="#f1f0f7" stroke="#5b4fa3" stroke-width="2"/>
+<text x="582" y="1958.1" font-size="10.5" fill="#5b4fa3" font-weight="700" letter-spacing="1.3">ZONE D · GITHUB POLICY, STATE AND DEPLOY</text>
+<text x="582" y="1997.1" font-size="13.5" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">AGENTS.md ## Merge rules</text>
+<rect x="798.8" y="1984.1" width="120.8" height="18" rx="6" fill="#fff" stroke="#5b4fa3" stroke-width="1.3"/>
+<text x="859.2" y="1993.1" dy="0.35em" text-anchor="middle" font-size="9.5" font-weight="700" fill="#5b4fa3" letter-spacing="0.6">ON origin/&lt;default&gt;</text>
+<text x="582" y="2022.1" font-size="12.5" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">who:</tspan> sets the mode ceiling, strictest first: <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">owner-only</tspan> &gt; <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">manager-bot</tspan></text>
+<text x="582" y="2039.3" font-size="12.5" fill="#3f3f46">&gt; <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">parent</tspan> &gt; <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">swarm</tspan>. A malformed section counts as <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">owner-only</tspan>.</text>
+<text x="582" y="2076.3" font-size="13.5" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">t3-state</text>
+<rect x="660.9" y="2063.3" width="99.2" height="18" rx="6" fill="#fff" stroke="#5b4fa3" stroke-width="1.3"/>
+<text x="710.5" y="2072.3" dy="0.35em" text-anchor="middle" font-size="9.5" font-weight="700" fill="#5b4fa3" letter-spacing="0.6">UNPROTECTED</text>
+<text x="582" y="2101.3" font-size="12.5" fill="#3f3f46">Orphan branch holding only <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">queue.json</tspan> and a deploys-off</text>
+<text x="582" y="2118.5" font-size="12.5" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">vercel.json</tspan>.</text>
+<text x="582" y="2155.5" font-size="13.5" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">t3-swarm/*</text>
+<rect x="678.2" y="2142.5" width="102.6" height="18" rx="6" fill="#fff" stroke="#be185d" stroke-width="1.3"/>
+<text x="729.5" y="2151.5" dy="0.35em" text-anchor="middle" font-size="9.5" font-weight="700" fill="#be185d" letter-spacing="0.6">WORKING REFS</text>
+<text x="582" y="2180.5" font-size="12.5" fill="#3f3f46">Worker slices, candidates and probes; trunk never sees them.</text>
+<text x="582" y="2217.5" font-size="13.5" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">trunk</text>
+<rect x="635.1" y="2204.5" width="83.5" height="18" rx="6" fill="#18181b" stroke="#18181b" stroke-width="1.3"/>
+<text x="676.8" y="2213.5" dy="0.35em" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff" letter-spacing="0.6">PROTECTED</text>
+<text x="582" y="2242.5" font-size="12.5" fill="#3f3f46">Moves only by a pinned PR merge (YOLO / SAFE) or one Refinery CAS</text>
+<text x="582" y="2259.7" font-size="12.5" fill="#3f3f46">push (SWARM). Optional host auto-deploy, e.g. Vercel Preview or Prod</text>
+<text x="582" y="2276.9" font-size="12.5" fill="#3f3f46">on push.</text>
+<path d="M542,1878.1 L542,2348.9" fill="none" stroke="#5b4fa3" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.08"/>
+<path d="M542,1878.1 L542,2348.9" fill="none" stroke="#5b4fa3" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-slate)"/>
+<circle cx="542" cy="2326.9" r="13" fill="#faf9f5"/>
+<circle cx="542" cy="2326.9" r="10" fill="#18181b"/>
+<text x="542" y="2326.9" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="800" fill="#fff">5</text>
+<rect x="560" y="2316.9" width="151.8" height="20" rx="6" fill="#faf9f5"/>
+<text x="635.9" y="2330.9" font-size="12" fill="#5b4fa3" font-weight="600" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">workflow.run_ended</text>
+<rect x="59" y="2360.9" width="968" height="281.8" rx="14" fill="#18181b" opacity="0.07"/>
+<rect x="56" y="2356.9" width="968" height="281.8" rx="14" fill="#f1f0f7" stroke="#5b4fa3" stroke-width="2"/>
+<text x="74" y="2382.9" font-size="10.5" fill="#5b4fa3" font-weight="700" letter-spacing="1.3">DOORBELL AND VISIBILITY</text>
+<text x="74" y="2405.9" font-size="17" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">t3-relay</text>
+<text x="170.8" y="2405.9" font-size="12.5" fill="#71717a">LaunchAgent on the same Mac · forwards workflow events to two targets; payloads are treated as untrusted data</text>
+<rect x="74" y="2422.9" width="457" height="197.8" rx="10" fill="#fff8f1" stroke="#dcd8ef" stroke-width="1.5"/>
+<text x="88" y="2448.9" font-size="14" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">claude-routine</text>
+<text x="221.1" y="2448.9" font-size="13" fill="#18181b" font-weight="700">target</text>
+<rect x="380.4" y="2433.9" width="136.6" height="20" rx="6" fill="#fff" stroke="#5b4fa3" stroke-width="1.3"/>
+<text x="448.7" y="2443.9" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="700" fill="#5b4fa3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">filter: "workflow"</text>
+<text x="88" y="2475.9" font-size="13" fill="#3f3f46">IDs-only workflow transitions, PR wakes and relay health events fire</text>
+<text x="88" y="2493.8" font-size="13" fill="#3f3f46">the project’s Sonnet routine. A fresh Claude Project thread reads</text>
+<text x="88" y="2511.7" font-size="13" fill="#3f3f46">ground truth, updates <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">t3-state</tspan> and chains the next epic, wave or</text>
+<text x="88" y="2529.6" font-size="13" fill="#3f3f46">sync.</text>
+<text x="88" y="2602.7" font-size="12.5" fill="#c2410c" font-weight="700">≈ 1 routine fire per epic, wave or sync · ≈ 2 per SAFE epic</text>
+<rect x="549" y="2422.9" width="457" height="197.8" rx="10" fill="#ffffff" stroke="#dcd8ef" stroke-width="1.5"/>
+<text x="563" y="2448.9" font-size="14" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">t3-board</text>
+<text x="642.5" y="2448.9" font-size="13" fill="#18181b" font-weight="700">on Vercel</text>
+<rect x="895.6" y="2433.9" width="96.4" height="20" rx="6" fill="#fff" stroke="#5b4fa3" stroke-width="1.3"/>
+<text x="943.8" y="2443.9" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="700" fill="#5b4fa3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">enrich: true</text>
+<text x="563" y="2475.9" font-size="13" fill="#3f3f46">Enriched events add the step, model, where it runs (Mac or Boat VM),</text>
+<text x="563" y="2493.8" font-size="13" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">publishedSha</tspan> and <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.1" fill="#18181b">compareUrl</tspan>. The <tspan font-weight="700" fill="#18181b">Mission</tspan> <tspan font-weight="700" fill="#18181b">Control</tspan> PWA shows</text>
+<text x="563" y="2511.7" font-size="13" fill="#3f3f46">a 6-stage epic bar and a 5-stage wave bar.</text>
+<text x="563" y="2541.7" font-size="11" fill="#71717a" font-weight="700">epic</text>
+<rect x="607" y="2527.7" width="37.5" height="20" rx="10" fill="#fff" stroke="#4338ca" stroke-width="1.2"/>
+<text x="625.8" y="2537.7" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="700" fill="#4338ca">Plan</text>
+<text x="650.5" y="2537.7" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#71717a">›</text>
+<rect x="656.5" y="2527.7" width="52.4" height="20" rx="10" fill="#fff" stroke="#4338ca" stroke-width="1.2"/>
+<text x="682.7" y="2537.7" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="700" fill="#4338ca">Review</text>
+<text x="714.9" y="2537.7" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#71717a">›</text>
+<rect x="720.9" y="2527.7" width="41.8" height="20" rx="10" fill="#fff" stroke="#4338ca" stroke-width="1.2"/>
+<text x="741.8" y="2537.7" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="700" fill="#4338ca">Build</text>
+<text x="768.7" y="2537.7" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#71717a">›</text>
+<rect x="774.7" y="2527.7" width="30.7" height="20" rx="10" fill="#fff" stroke="#4338ca" stroke-width="1.2"/>
+<text x="790" y="2537.7" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="700" fill="#4338ca">QA</text>
+<text x="811.4" y="2537.7" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#71717a">›</text>
+<rect x="817.4" y="2527.7" width="25.1" height="20" rx="10" fill="#fff" stroke="#4338ca" stroke-width="1.2"/>
+<text x="829.9" y="2537.7" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="700" fill="#4338ca">CI</text>
+<text x="848.5" y="2537.7" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#71717a">›</text>
+<rect x="854.5" y="2527.7" width="38.1" height="20" rx="10" fill="#fff" stroke="#4338ca" stroke-width="1.2"/>
+<text x="873.6" y="2537.7" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="700" fill="#4338ca">Ship</text>
+<text x="563" y="2567.7" font-size="11" fill="#71717a" font-weight="700">wave</text>
+<rect x="607" y="2553.7" width="37.5" height="20" rx="10" fill="#fff" stroke="#be185d" stroke-width="1.2"/>
+<text x="625.8" y="2563.7" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="700" fill="#be185d">Plan</text>
+<text x="650.5" y="2563.7" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#71717a">›</text>
+<rect x="656.5" y="2553.7" width="41.8" height="20" rx="10" fill="#fff" stroke="#be185d" stroke-width="1.2"/>
+<text x="677.4" y="2563.7" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="700" fill="#be185d">Build</text>
+<text x="704.3" y="2563.7" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#71717a">›</text>
+<rect x="710.3" y="2553.7" width="44.9" height="20" rx="10" fill="#fff" stroke="#be185d" stroke-width="1.2"/>
+<text x="732.8" y="2563.7" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="700" fill="#be185d">Verify</text>
+<text x="761.3" y="2563.7" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#71717a">›</text>
+<rect x="767.3" y="2553.7" width="30.7" height="20" rx="10" fill="#fff" stroke="#be185d" stroke-width="1.2"/>
+<text x="782.6" y="2563.7" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="700" fill="#be185d">QA</text>
+<text x="804" y="2563.7" dy="0.35em" text-anchor="middle" font-size="11" font-weight="700" fill="#71717a">›</text>
+<rect x="810" y="2553.7" width="54.2" height="20" rx="10" fill="#fff" stroke="#be185d" stroke-width="1.2"/>
+<text x="837" y="2563.7" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="700" fill="#be185d">Publish</text>
+<rect x="874.1" y="2553.7" width="74" height="20" rx="6" fill="#fff7ed" stroke="#f59e0b" stroke-width="1.3"/>
+<text x="911.1" y="2563.7" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="700" fill="#b45309">Partial land</text>
+<text x="563" y="2602.7" font-size="12.5" fill="#5b4fa3" font-weight="700">Live view only · off the critical path · 10,000-char event cap</text>
+<path d="M49,2521.8 L38,2521.8 Q28,2521.8 28,2511.8 L28,496.2 Q28,486.2 38,486.2 L47,486.2" fill="none" stroke="#c2410c" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.08"/>
+<path d="M49,2521.8 L38,2521.8 Q28,2521.8 28,2511.8 L28,496.2 Q28,486.2 38,486.2 L47,486.2" fill="none" stroke="#c2410c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-amber)"/>
+<g transform="translate(28,1319.2) rotate(-90)"><rect x="-104.5" y="-10" width="209" height="20" rx="6" fill="#faf9f5"/><text x="0" y="4" text-anchor="middle" font-size="12" font-style="italic" font-weight="600" fill="#c2410c">one wake → fresh Claude thread</text></g>
+<circle cx="28" cy="2487.8" r="13" fill="#faf9f5"/>
+<circle cx="28" cy="2487.8" r="10" fill="#18181b"/>
+<text x="28" y="2487.8" dy="0.35em" text-anchor="middle" font-size="10.5" font-weight="800" fill="#fff">6</text>
+<rect x="56" y="2682.7" width="968" height="255.2" rx="14" fill="#ffffff" stroke="#18181b" stroke-width="2" stroke-dasharray="7 5"/>
+<rect x="76" y="2670.7" width="218.3" height="24" rx="12" fill="#18181b" stroke="#18181b" stroke-width="1.3"/>
+<text x="185.1" y="2682.7" dy="0.35em" text-anchor="middle" font-size="10" font-weight="700" fill="#fff" letter-spacing="0.7">LOCAL SYNC AND MAINTENANCE</text>
+<text x="74" y="2720.7" font-size="14" fill="#18181b" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">node scripts/sync.mjs --channel stable --all</text>
+<text x="74" y="2742.7" font-size="12.5" fill="#3f3f46">One command keeps the always-on Mac current. Optional: a daily 05:00 idle LaunchAgent from <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.6" fill="#18181b">scripts/install-sync-agent.sh --prune</tspan>, which runs the</text>
+<text x="74" y="2759.9" font-size="12.5" fill="#3f3f46">same sync plus host cleanup.</text>
+<rect x="74" y="2777.9" width="222.5" height="116" rx="10" fill="#faf9f5" stroke="#d4d4d8" stroke-width="1.5"/>
+<text x="86" y="2799.9" font-size="13.5" fill="#18181b" font-weight="700">Workflows</text>
+<text x="86" y="2819.9" font-size="12" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.2" fill="#18181b">run-epic</tspan>, <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.2" fill="#18181b">run-swarm</tspan>,</text>
+<text x="86" y="2836.4" font-size="12" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.2" fill="#18181b">sync-upstream</tspan> and <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.2" fill="#18181b">save-queue</tspan></text>
+<text x="86" y="2852.9" font-size="12" fill="#3f3f46">are copied to <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.2" fill="#18181b">~/.t3/workflows/</tspan>,</text>
+<text x="86" y="2869.4" font-size="12" fill="#3f3f46">where T3 hot-reloads them.</text>
+<rect x="310.5" y="2777.9" width="222.5" height="116" rx="10" fill="#faf9f5" stroke="#d4d4d8" stroke-width="1.5"/>
+<text x="322.5" y="2799.9" font-size="13.5" fill="#18181b" font-weight="700">Skills</text>
+<text x="322.5" y="2819.9" font-size="12" fill="#3f3f46">Symlinked for every agent,</text>
+<text x="322.5" y="2836.4" font-size="12" fill="#3f3f46">including</text>
+<text x="322.5" y="2852.9" font-size="12" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.2" fill="#18181b">mac-browser-computer-use</tspan></text>
+<text x="322.5" y="2869.4" font-size="12" fill="#3f3f46">(OpenCode <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.2" fill="#18181b">browse</tspan> + embedded</text>
+<text x="322.5" y="2885.9" font-size="12" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.2" fill="#18181b">cua-driver</tspan>).</text>
+<rect x="547" y="2777.9" width="222.5" height="116" rx="10" fill="#faf9f5" stroke="#d4d4d8" stroke-width="1.5"/>
+<text x="559" y="2799.9" font-size="13.5" fill="#18181b" font-weight="700">Companion repos</text>
+<text x="559" y="2819.9" font-size="12" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.2" fill="#18181b">t3boat</tspan>, <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.2" fill="#18181b">t3-relay</tspan> and <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.2" fill="#18181b">t3-board</tspan></text>
+<text x="559" y="2836.4" font-size="12" fill="#3f3f46">move to their <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.2" fill="#18181b">versions.json</tspan></text>
+<text x="559" y="2852.9" font-size="12" fill="#3f3f46">pins, with tests and rollback.</text>
+<rect x="783.5" y="2777.9" width="222.5" height="116" rx="10" fill="#faf9f5" stroke="#d4d4d8" stroke-width="1.5"/>
+<text x="795.5" y="2799.9" font-size="13.5" fill="#18181b" font-weight="700">Host cleanup</text>
+<text x="795.5" y="2819.9" font-size="12" fill="#3f3f46"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.2" fill="#18181b">scripts/prune-host.mjs</tspan> (#40)</text>
+<text x="795.5" y="2836.4" font-size="12" fill="#3f3f46">previews or removes old, finished</text>
+<text x="795.5" y="2852.9" font-size="12" fill="#3f3f46">T3 worktrees and Refinery runs;</text>
+<text x="795.5" y="2869.4" font-size="12" fill="#3f3f46">fail-closed live, Git and lock</text>
+<text x="795.5" y="2885.9" font-size="12" fill="#3f3f46">checks.</text>
+<text x="74" y="2919.9" font-size="12" fill="#71717a">Sync refuses to run while a workflow or a Boat VM is active, and never touches local config or Keychain secrets.</text>
+<text x="56" y="2961.9" font-size="11" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">t3-boat-kit · workflow flowchart</text>
+<text x="1024" y="2961.9" font-size="11" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="end">steps 2 → 6 repeat for every epic, wave or sync in the queue</text>
 </svg>
