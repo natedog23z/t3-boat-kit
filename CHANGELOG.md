@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- SWARM now waits for every VM in a stage before starting workers. It checks remaining time and retries a transient network setup failure once after confirmed deletion, within the original limits. SWARM and upstream sync can recover the exact VM ID or confirmed deletion from a local create receipt after workflow interruption. Unknown outcomes retain the cleanup guard.
+
 - **SWARM v2 and Claude skill revision 9.** Freeze project-specific acceptance criteria at launch. Run dependent stages on one candidate, protect inherited tests, and require per-criterion evidence before publication. Failed behavior can trigger corrective stages within the original budget. Relay and Board pins include stage counts and verification status. Update the installed workflow and manager together while idle. Existing v1 queue items need a checklist before relaunch.
 
 - `run-swarm` now tags the repository before preflight so Mission Control can show the wave in its project tab during setup.

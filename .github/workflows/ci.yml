@@ -206,6 +206,7 @@ jobs:
         run: |
           node scripts/fixtures/swarm/run.mjs
           node scripts/fixtures/swarm/completion.mjs
+          node scripts/fixtures/swarm/recovery.mjs
 
       - name: t3-kit-mcp typecheck and tests
         working-directory: mcp

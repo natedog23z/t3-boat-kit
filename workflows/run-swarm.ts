@@ -1141,8 +1141,10 @@ function admitVm(ctx: VmContext, slotId: string, desiredMinutes: number, create:
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
       const current = latestLease(l, slotId);
-      if (create && l.creates >= ctx.limits.maxVmCreates) {
-        decision = { ok: false, message: `maxVmCreates ${ctx.limits.maxVmCreates} reached (${l.creates} VM creates this run)` };
+      const reserveCreate = ctx.reserveVerifier === true && slotId !== "verifier" &&
+        !l.leases.some((lease) => lease.slotId === "verifier" && (lease.state === "ready" || lease.state === "parked"));
+      if (create && l.creates + Number(reserveCreate) >= ctx.limits.maxVmCreates) {
+        decision = { ok: false, message: `maxVmCreates ${ctx.limits.maxVmCreates} reached (${l.creates} used, ${Number(reserveCreate)} reserved)` };
         return l;
       }
       if (!create && !current) {
@@ -1193,10 +1195,13 @@ function admitVm(ctx: VmContext, slotId: string, desiredMinutes: number, create:
 const normRepoName = (r: string): string =>
   r.trim().toLowerCase().replace(/^https?:\/\/github\.com\//, "").replace(/\.git$/, "").replace(/\/+$/, "");
 
-async function boatList(): Promise<BoatSandbox[]> {
+async function boatList(requireTracked = false): Promise<BoatSandbox[]> {
   const r = await boatCli(["list"], 120_000);
   if (r.code !== 0 || !r.json || typeof r.json !== "object") throw new Error(`t3boat list failed: ${tailText(r.stderr || r.stdout, 800)}`);
-  const rows = (r.json as Record<string, unknown>).sandboxes;
+  const { sandboxes: rows, untracked } = r.json as Record<string, unknown>;
+  if (requireTracked && (!Array.isArray(untracked) || untracked.length)) {
+    throw new Error("Cannot rule out untracked Boat sandboxes for an interrupted create");
+  }
   // A malformed answer is never read as "no sandboxes": recovery and cleanup would then close leases blind.
   if (!Array.isArray(rows)) throw new Error(`t3boat list returned no sandboxes array: ${tailText(r.stdout, 800)}`);
   const parsed = rows.map(asSandbox);
@@ -1294,6 +1299,46 @@ function discardVm(ctx: VmContext, lease: VmLease, kind: string, message: string
   });
 }
 
+// A workflow replay can interrupt the Effect while its detached CLI promise keeps running.
+// Record only a definitive result inside that promise, before returning to the Effect.
+// Never use a repo/SHA match alone to assign ownership across concurrent creates.
+function receiptDir(ctx: VmContext): string {
+  const run = createHash("sha256").update(ctx.ledgerKey).digest("hex");
+  return path.join(os.homedir(), ".local", "state", "t3-workflow", "creates", run);
+}
+
+function receiptFile(ctx: VmContext, lease: VmLease): string {
+  const key = [lease.ownerRunId, lease.slotId, lease.leaseGeneration, lease.requestedAt, lease.repo, lease.expectedSha];
+  return path.join(receiptDir(ctx), createHash("sha256").update(JSON.stringify(key)).digest("hex") + ".json");
+}
+
+async function recordCreate(ctx: VmContext, lease: VmLease, result: ProcResult & { json: unknown }) {
+  const sandbox = asSandbox(result.json);
+  const deleted = !sandbox && BOAT_SETUP_DELETED_RE.test(result.stderr) && classifyBoatError("create", result) === "setup";
+  if (!deleted && !(result.code === 0 && sandbox)) return;
+  await mkdir(receiptDir(ctx), { recursive: true, mode: 0o700 });
+  await writeFile(receiptFile(ctx, lease), JSON.stringify({ sandboxId: sandbox?.sandboxId ?? null, deleted }),
+    { mode: 0o600, flag: "wx" });
+}
+
+function reconcileReceipt(ctx: VmContext, lease: VmLease) {
+  return Effect.gen(function* () {
+    if (lease.sandboxId || lease.state !== "creating" || lease.ownerRunId !== ctx.runId) return lease;
+    const receipt = yield* safePromise("read create receipt", async () => {
+      const data = JSON.parse(await readFile(receiptFile(ctx, lease), "utf8"));
+      if (data.deleted === true && data.sandboxId === null) return { deleted: true, sandboxId: null };
+      if (data.deleted === false && typeof data.sandboxId === "string" && data.sandboxId) return { deleted: false, sandboxId: data.sandboxId };
+      return null;
+    }, () => null);
+    if (!receipt) return lease;
+    const recovered: VmLease = receipt.deleted
+      ? { ...settleMinutes(lease, Date.now()), state: "destroyed", error: "t3boat confirmed deletion after setup failed" }
+      : { ...lease, sandboxId: receipt.sandboxId };
+    yield* updateLedger(ctx, (l) => replaceLease(l, recovered));
+    return recovered;
+  });
+}
+
 /** Admits, creates and validates a new VM for the slot; the sandbox id is stored as soon as t3boat returns one. */
 function createVm(ctx: VmContext, slotId: string, desiredMinutes: number, keepAlive: boolean) {
   return Effect.gen(function* () {
@@ -1302,7 +1347,12 @@ function createVm(ctx: VmContext, slotId: string, desiredMinutes: number, keepAl
     const intent = adm.lease;
     const r = yield* safePromise(
       "t3boat create",
-      () => boatCli(createArgs(ctx.spec, adm.grant, adm.remaining, keepAlive), Math.min(CREATE_TIMEOUT_MS, adm.remaining * 60_000)),
+      async () => {
+        const result = await boatCli(createArgs(ctx.spec, adm.grant, adm.remaining, keepAlive), Math.min(CREATE_TIMEOUT_MS, adm.remaining * 60_000));
+        // A disk error must not swallow the actual create result. The ledger remains authoritative.
+        await recordCreate(ctx, intent, result).catch(() => undefined);
+        return result;
+      },
       (e) => ({ code: -1, stdout: "", stderr: errText(e), json: null }),
     );
     const sb = asSandbox(r.json);
@@ -1323,6 +1373,10 @@ function createVm(ctx: VmContext, slotId: string, desiredMinutes: number, keepAl
         // t3boat refused before creating anything (start limit, size cap, credentials), or confirmed on
       // stderr that it deleted the sandbox of a failed setup; a retained or undeleted sandbox is "ambiguous".
         yield* updateLedger(ctx, (l) => replaceLease(l, { ...settleMinutes(intent, Date.now()), state: "destroyed", error: message }));
+        // Retry only an explicit transient transport failure after confirmed deletion.
+        if (kind === "setup" && /^\[t3boat\] setup failed, sandbox deleted:.*\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN)\b/m.test(r.stderr)) {
+          return vmFail("transient-setup", message);
+        }
         return vmFail(kind, message);
       }
       // Unknown whether a VM exists: the intent stays "creating" (no sandbox id) so cleanup reconciles it,
@@ -1404,12 +1458,17 @@ function resumeVm(ctx: VmContext, slotId: string, desiredMinutes: number) {
 
 /**
  * Replay of a lease left "creating". With a recorded sandbox id the VM is looked up by that id and
- * adopted, discarded or (when gone) replaced. Without one the run fails closed: it never guesses
- * which parallel slot owns an unclaimed sandbox, and names the candidates for manual cleanup.
+ * adopted or discarded. A missing local record alone cannot authorize a replacement. Never guess
+ * which parallel slot owns an unclaimed sandbox. Name the candidates for manual cleanup.
  */
-function recoverCreate(ctx: VmContext, ledger: VmLedger, prior: VmLease, desiredMinutes: number, opts: { create: boolean; keepAlive: boolean }) {
+function recoverCreate(ctx: VmContext, ledger: VmLedger, intent: VmLease, desiredMinutes: number) {
   return Effect.gen(function* () {
+    const initial: VmLease = yield* reconcileReceipt(ctx, intent);
+    if (initial.state === "destroyed") return vmFail("setup", initial.error ?? "setup failed", initial);
     const rows: BoatSandbox[] = yield* promise("t3boat list", () => boatList());
+    // A slow list may overlap the original command finishing.
+    const prior: VmLease = yield* reconcileReceipt(ctx, initial);
+    if (prior.state === "destroyed") return vmFail("setup", prior.error ?? "setup failed", prior);
     if (!prior.sandboxId) {
       const ids = unclaimedFor(rows, ledger, prior).map((s) => `${s.sandboxId} (${s.phase}, created ${s.createdAt || "?"})`);
       return vmFail(
@@ -1420,11 +1479,7 @@ function recoverCreate(ctx: VmContext, ledger: VmLedger, prior: VmLease, desired
     }
     const sb = rows.find((s) => s.sandboxId === prior.sandboxId);
     if (!sb) {
-      yield* updateLedger(ctx, (l) =>
-        replaceLease(l, { ...settleMinutes(prior, Date.now()), state: "destroyed", error: `${prior.sandboxId} is not in t3boat list after an interrupted create` }),
-      );
-      if (!opts.create) return vmFail("error", `VM ${prior.sandboxId} for slot ${prior.slotId} no longer exists`);
-      return yield* createVm(ctx, prior.slotId, desiredMinutes, opts.keepAlive);
+      return vmFail("vm-recovery-ambiguous", `slot ${prior.slotId}: recorded VM absent from local list, awaiting exact-ID cleanup`, prior);
     }
     if (SETUP_PHASES.has(sb.phase)) return vmFail("error", `VM ${sb.sandboxId} for slot ${prior.slotId} is still ${sb.phase} after an interrupted create`, prior);
     const usable =
@@ -1459,7 +1514,7 @@ function ensureVm(ctx: VmContext, slotId: string, desiredMinutes: number, opts: 
       return (yield* resumeVm(ctx, slotId, desiredMinutes)) as VmStepOut;
     }
     if (prior && prior.ownerRunId === ctx.runId && prior.state === "creating") {
-      return (yield* recoverCreate(ctx, ledger, prior, desiredMinutes, opts)) as VmStepOut;
+      return (yield* recoverCreate(ctx, ledger, prior, desiredMinutes)) as VmStepOut;
     }
     if (!opts.create) return vmFail("error", prior ? `VM for slot ${slotId} is ${prior.state}` : `no VM lease for slot ${slotId}`, prior);
     return (yield* createVm(ctx, slotId, desiredMinutes, opts.keepAlive)) as VmStepOut;
@@ -1477,11 +1532,13 @@ function destroyAllVms(ctx: VmContext) {
     const failures: string[] = [];
     let rows: BoatSandbox[] | null = null;
     let listError: string | null = null;
-    for (const lease of ledger.leases) {
-      if (lease.state === "destroyed" || lease.ownerRunId !== ctx.runId) continue;
+    for (const entry of ledger.leases) {
+      if (entry.state === "destroyed" || entry.ownerRunId !== ctx.runId) continue;
+      const lease: VmLease = yield* reconcileReceipt(ctx, entry);
+      if (lease.state === "destroyed") continue;
       if (!lease.sandboxId) {
         if (rows === null && listError === null) {
-          const got: BoatSandbox[] | string = yield* safePromise<BoatSandbox[] | string>("t3boat list", () => boatList(), (e) => errText(e));
+          const got: BoatSandbox[] | string = yield* safePromise<BoatSandbox[] | string>("t3boat list", () => boatList(true), (e) => errText(e));
           if (typeof got === "string") listError = got;
           else rows = got;
         }
@@ -1499,7 +1556,9 @@ function destroyAllVms(ctx: VmContext) {
         }
         const ageMs = Date.now() - Date.parse(lease.requestedAt);
         if (!(ageMs > CREATE_TIMEOUT_MS + 5 * 60_000)) {
-          failures.push(`${lease.slotId}: its create started ${Math.round(Math.max(0, ageMs) / 60_000)} min ago and may still be running`);
+          const deadline = Date.parse(lease.requestedAt) + CREATE_TIMEOUT_MS + 5 * 60_000;
+          const when = Number.isFinite(deadline) ? new Date(deadline).toISOString() : "unknown";
+          failures.push(`${lease.slotId}: create outcome unknown; waiting for a receipt or reconciliation after ${when}`);
           continue;
         }
         yield* updateLedger(ctx, (l) =>
@@ -2311,7 +2370,10 @@ export default workflow(
         const result: { ok: boolean; failures: string[] } = yield* destroyAllVms(ctx);
         const ledger: VmLedger = yield* readLedger(ctx);
         // Keep the ledger while anything is unresolved, so the VM can be recovered; drop it when clean.
-        if (result.ok && ledger.leases.every((l) => l.state === "destroyed")) yield* ledgerEntry(ctx.ledgerKey).delete;
+        if (result.ok && ledger.leases.every((l) => l.state === "destroyed")) {
+          yield* ledgerEntry(ctx.ledgerKey).delete;
+          yield* safePromise("remove create receipts", () => rm(receiptDir(ctx), { recursive: true, force: true }), () => undefined);
+        }
         if (end.outcome !== "completed") {
           yield* reviseSnapshot(end.id, (s) => ({ ...s, phase: "stopped", stopReason: end.reason ?? end.outcome }));
         }
@@ -2645,33 +2707,58 @@ export default workflow(
           const slot = (slice: SliceT) => `worker-${slices.indexOf(slice)}`;
           const model = corrective ? info.models.workerEscalation : info.models.worker;
           yield* snap(`${stageKey}-of-${stages.length}/goals-${input.acceptanceCriteria.length}`, (s) => ({ ...s, stage, totalStages: stages.length, phase: "workers" }));
-          const workerFiber = (slice: SliceT) =>
-            Effect.gen(function* () {
-              const vm = yield* step(
-                `vm-create/${slice.slug}`,
+          // A fast agent completing can replay the workflow while a sibling create is still
+          // in flight. Finish the entire provisioning batch before opening any agent wait.
+          const first: ReadonlyArray<VmStepOut> = yield* Effect.all(
+            slices.map((slice) => step(
+              `vm-create/${slice.slug}`,
+              { returns: VmStepResult },
+              ensureVm(workerContext, slot(slice), WORKER_VM_MINUTES, { create: true, keepAlive: false }),
+            )),
+            { concurrency: info.maxWorkers },
+          );
+          const provisioned = [...first];
+          if (first.every((vm) => (vm.ok && vm.lease) || vm.kind === "transient-setup")) {
+            for (const [i, vm] of first.entries()) {
+              if (vm.kind !== "transient-setup") continue;
+              provisioned[i] = yield* step(
+                `vm-retry/${slices[i].slug}`,
                 { returns: VmStepResult },
-                ensureVm(workerContext, slot(slice), WORKER_VM_MINUTES, { create: true, keepAlive: false }),
+                ensureVm(workerContext, slot(slices[i]), WORKER_VM_MINUTES, { create: true, keepAlive: false }),
               );
-              if (!vm.ok || !vm.lease) {
-                yield* snap(`work/${slice.slug}/vm-failed`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
-                return { slug: slice.slug, handoff: null, failure: vm.message, kind: vm.kind } as WorkerOut;
-              }
-              const lease = vm.lease;
-              // Fail closed: once any slot's create ended with an unknown outcome (a "creating" lease with no
-              // sandbox id and an error), no other worker starts; the wave stops as vm-recovery-ambiguous.
-              const gate = yield* step(
-                `vm-gate/${slice.slug}`,
-                { returns: Schema.Struct({ blocked: Schema.NullOr(Schema.String) }) },
-                Effect.map(readLedger(vctx), (l: VmLedger) => {
-                  const u = l.leases.find((x) => x.ownerRunId === vctx.runId && x.state === "creating" && !x.sandboxId && x.error !== null);
-                  return { blocked: u ? `slot ${u.slotId} has an unresolved VM create (${u.error}); ${slice.slug} did not start` : null };
-                }),
-              );
-              if (gate.blocked !== null) {
-                yield* step(`vm-park/${slice.slug}/gate`, { returns: VmStepResult }, parkVm(workerContext, slot(slice)));
-                yield* snap(`work/${slice.slug}/vm-gate`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
-                return { slug: slice.slug, handoff: null, failure: gate.blocked, kind: "vm-recovery-ambiguous" } as WorkerOut;
-              }
+              if (!provisioned[i].ok) break;
+            }
+          }
+          const failures = provisioned.flatMap((vm, i) => vm.ok && vm.lease ? [] : [{ slice: slices[i], vm }]);
+          if (failures.length) {
+            for (const { slice } of failures) {
+              yield* snap(`work/${slice.slug}/vm-failed`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
+            }
+            const ambiguous = failures.find(({ vm }) => vm.kind === "vm-recovery-ambiguous");
+            const reason = failures.map(({ slice, vm }) => `${slice.slug}: ${vm.message}`).join("; ");
+            return yield* stop(ambiguous ? `vm-recovery-ambiguous: ${reason}` : `blocked: ${failures[0].vm.kind}; ${reason}`);
+          }
+          // A VM that finished first spent part of its reservation waiting for the others.
+          // Journal one budget decision for the whole batch so replay cannot change it.
+          const budgets: ReadonlyArray<number> = yield* step(
+            `vm-gate/${stageKey}`,
+            { returns: Schema.Array(Schema.Number) },
+            Effect.map(readLedger(vctx), (ledger: VmLedger) => {
+              const now = Date.now();
+              return slices.map((slice, i) => {
+                const lease = latestLease(ledger, slot(slice));
+                return lease?.state === "ready" && lease.ownerRunId === vctx.runId && lease.sandboxId &&
+                  lease.sandboxId === provisioned[i].lease?.sandboxId
+                  ? Math.floor(leaseBudget(lease, now)) : 0;
+              });
+            }),
+          );
+          const exhausted = slices.find((_, i) => !(budgets[i] >= MIN_VM_USABLE_MINUTES));
+          if (exhausted) return yield* stop(`blocked: vm-budget; ${exhausted.slug} has no usable reservation after provisioning`);
+
+          const workerFiber = (slice: SliceT, index: number) =>
+            Effect.gen(function* () {
+              const lease = provisioned[index].lease!;
               yield* snap(`work/${slice.slug}/a1/start`, (s) => withSlice(s, slice.slug, { state: "working", attempts: 1 }));
               const branch = branchFor(slice.slug, 1);
               const res = yield* agent.try(`work/${slice.slug}/a1`, {
@@ -2680,7 +2767,7 @@ export default workflow(
                 title: `[${tag}] ${slice.slug} a1 (${model.model} / Boat)`,
                 model,
                 runtimeMode: "full-access",
-                timeout: agentTimeout(vm.budgetMinutes, WORKER_TURN_MINUTES),
+                timeout: agentTimeout(budgets[index], WORKER_TURN_MINUTES),
                 returns: WorkerHandoff,
                 brief: [
                   `You are a SWARM worker for slice \`${slice.slug}\` of [${tag}] in ${input.repo}. You run on an isolated Boat VM.`,
@@ -2723,8 +2810,6 @@ export default workflow(
             });
 
           const workerOuts: ReadonlyArray<WorkerOut> = yield* Effect.all(slices.map(workerFiber), { concurrency: info.maxWorkers });
-          const ambiguousVm = workerOuts.find((w) => w.kind === "vm-recovery-ambiguous");
-          if (ambiguousVm) return yield* stop(`vm-recovery-ambiguous: worker VM for ${ambiguousVm.slug}: ${ambiguousVm.failure}`);
           if (workerOuts.every((w) => w.handoff === null)) {
             const hard = workerOuts.find((w) => w.kind === "capacity" || w.kind === "quota" || w.kind === "setup");
             if (hard) return yield* stop(`blocked: ${hard.kind}; ${workerOuts.map((w) => `${w.slug}: ${w.failure}`).join("; ")}`);

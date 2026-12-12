@@ -43,8 +43,19 @@ function* step(name) {
   if (name === "baseline-cache") return true;
   if (name.startsWith("plan-validate")) return []; // Real validator covered separately below.
   if (name.startsWith("snapshot/") || name.startsWith("vm-park/")) return;
-  if (name.startsWith("vm-create/")) return { ok: true, lease: {}, budgetMinutes: 20 };
-  if (name.startsWith("vm-gate/")) return { blocked: null };
+  if (name.startsWith("vm-create/")) {
+    if (scenario.startsWith("batch-") && name === "vm-create/cli") {
+      yield "slow-create";
+      record("cli-ready");
+      if (scenario.startsWith("batch-retry")) return { ok: false, kind: "transient-setup", message: "fixture" };
+      if (scenario === "batch-ambiguous" || scenario === "batch-setup") {
+        return { ok: false, kind: scenario === "batch-setup" ? "setup" : "vm-recovery-ambiguous", message: "fixture" };
+      }
+    }
+    return { ok: true, lease: {}, budgetMinutes: 20 };
+  }
+  if (name === "vm-retry/cli") return scenario === "batch-retry-pass" ? { ok: true, lease: {} } : { ok: false, kind: "transient-setup", message: "failed again" };
+  if (name.startsWith("vm-gate/")) return scenario === "batch-expired" ? [20, 4] : [20, 12];
   if (name.startsWith("land/")) {
     const candidateSha = sha(++current);
     return { candidateSha, ok: true, commitSha: candidateSha };
@@ -77,7 +88,16 @@ agent.try = agent;
 globalThis.Schema = new Proxy({}, { get: () => empty });
 globalThis.Schedule = { exponential: empty };
 globalThis.Effect = { gen: (fn) => fn(), fn: (fn) => fn, tryPromise: empty, suspend: empty, map: empty,
-  *all(tasks) { const rows = []; for (const task of tasks) rows.push(yield* task); return rows; } };
+  *all(tasks) {
+    // Start all siblings before completing a suspended create.
+    const first = tasks.map((task) => task.next());
+    const rows = [];
+    for (const [i, result] of first.entries()) {
+      if (!result.done) assert.equal(result.value, "slow-create");
+      rows.push(result.done ? result.value : yield* tasks[i]);
+    }
+    return rows;
+  } };
 globalThis.T3 = {
   workflow: (_name, _spec, body) => body, step, agent, within: (_key, _opts, body) => body,
   title: value, tags: value, subject: value, stop: (reason) => { throw new Error(reason); },
@@ -111,6 +131,13 @@ try {
   assert.equal(reserve("worker-1").ok, false);
   assert.equal(reserve("verifier").grant, 10);
   assert.equal(ledger.creates, 2);
+  ledger = undefined;
+  ctx.limits = { maxVmCreates: 2, maxVmMinutes: 200 };
+  assert(reserve("worker-0").ok);
+  assert.equal(reserve("worker-1").ok, false);
+  assert(reserve("verifier").ok);
+  delete ctx.reserveVerifier;
+  assert.equal(reserve("worker-2").ok, false);
   globalThis.T3.store.entry = () => ({ update: empty });
   assert.deepEqual(validatePlan(plan, opts), []);
   assert(goalProblems([], 4).length);
@@ -147,6 +174,29 @@ try {
       assert.throws(execute, /qa-failed|bounced|incomplete-goal/);
       assert(!calls.includes("publish"));
       assert(!calls.some((key) => key.startsWith("plan-repair")));
+    }
+  }
+  plan.slices[1].stage = 1;
+  plan.slices[1].allowlist = ["web/"];
+  assert.deepEqual(validatePlan(plan, opts), []);
+  for (scenario of ["batch-pass", "batch-setup", "batch-ambiguous", "batch-expired", "batch-retry-pass", "batch-retry-fail"]) {
+    current = 0;
+    calls = [];
+    const execute = () => run({ repo: "example/test", goal: "Export and read", maxStages: 4, acceptanceCriteria: criteria, waveSlug: "batch" }, { id: "fixture" }).next().value;
+    if (scenario === "batch-retry-pass") {
+      execute();
+      assert.deepEqual(calls.filter((k) => k.startsWith("vm-retry/")), ["vm-retry/cli"]);
+      assert(calls.indexOf("vm-retry/cli") < calls.indexOf("work/web/a1"));
+      assert(calls.includes("publish"));
+    } else if (scenario === "batch-pass") {
+      execute();
+      assert.deepEqual(calls.filter((k) => /^(vm-create|cli-ready|vm-gate|work\/)/.test(k)),
+        ["vm-create/cli", "vm-create/web", "cli-ready", "vm-gate/stage-1", "work/cli/a1", "work/web/a1"]);
+      assert(calls.includes("publish"));
+    } else {
+      assert.throws(execute, /blocked: (setup|transient-setup|vm-budget)|vm-recovery-ambiguous:/);
+      assert(calls.includes("cli-ready"));
+      assert(!calls.some((k) => k.startsWith("work/") || k.startsWith("land/") || k === "publish"));
     }
   }
   console.log("SWARM completion fixtures passed");
