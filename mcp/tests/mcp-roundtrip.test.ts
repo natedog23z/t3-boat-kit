@@ -257,8 +257,34 @@ describe("MCP round trip against this repository's own checkout", () => {
       assert.match(data.release, /^(unreleased|\d{4}\.\d{2}\.\d+)$/);
       assert.ok(data.t3Skills.length >= 1, "at least one T3 skill");
       assert.ok(data.claudeSkills.length >= 1, "at least one Claude skill");
-      assert.ok(data.workflows.some((w: { name: string; version: number }) => w.name === "run-epic" && w.version === 3), "run-epic v3 present in real manifest");
-      assert.ok(data.workflows.some((w: { name: string; version: number }) => w.name === "save-queue" && w.version === 1), "save-queue v1 present in real manifest");
+      const versions = new Map(data.workflows.map((w: { name: string; version: number }) => [w.name, w.version]));
+      assert.equal(versions.get("run-epic"), 4, "run-epic v4 present in real manifest");
+      assert.equal(versions.get("run-swarm"), 1, "run-swarm v1 present in real manifest");
+      assert.equal(versions.get("save-queue"), 2, "save-queue v2 present in real manifest");
+      assert.equal(versions.get("sync-upstream"), 1, "sync-upstream v1 present in real manifest");
+
+      const swarm = JSON.parse(textOf(await client.callTool({ name: "kit_get_workflow_contract", arguments: { name: "run-swarm" } }), 0));
+      assert.equal(swarm.workflow.name, "run-swarm");
+      assert.equal(swarm.workflow.version, 1);
+      assert.equal(swarm.workflow.file, "workflows/run-swarm.ts");
+      assert.deepEqual(swarm.workflow.output.outcome.enum, ["landed", "partial-land"]);
+      for (const key of ["project", "repo", "itemId", "attempt", "waveSlug", "title", "goal"]) {
+        assert.equal(swarm.workflow.input[key]?.required, true, `run-swarm input ${key} is required`);
+      }
+      for (const key of ["maxWorkers", "vmSize", "maxVmCreates", "maxVmMinutes", "qaModel", "allowProtectedPaths", "baseTestCmd"]) {
+        assert.equal(swarm.workflow.input[key]?.required, false, `run-swarm input ${key} is optional`);
+      }
+      assert.equal(swarm.workflow.output.publishedSha.nullable, true);
+
+      const syncUp = JSON.parse(textOf(await client.callTool({ name: "kit_get_workflow_contract", arguments: { name: "sync-upstream" } }), 0));
+      assert.equal(syncUp.workflow.name, "sync-upstream");
+      assert.equal(syncUp.workflow.version, 1);
+      assert.equal(syncUp.workflow.file, "workflows/sync-upstream.ts");
+      assert.deepEqual(syncUp.workflow.output.outcome.enum, ["synced", "already-up-to-date"]);
+      for (const key of ["project", "repo", "itemId", "attempt", "slug"]) {
+        assert.equal(syncUp.workflow.input[key]?.required, true, `sync-upstream input ${key} is required`);
+      }
+      assert.equal(syncUp.workflow.output.publishedLabSha.nullable, true);
       for (const skill of [...data.claudeSkills, ...data.t3Skills]) {
         assert.ok(skill.name && skill.description, `${skill.path} has name and description`);
         const got = await client.callTool({ name: "kit_get_skill", arguments: { name: skill.name, surface: skill.surface } });

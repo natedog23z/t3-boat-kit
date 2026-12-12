@@ -1,0 +1,2923 @@
+// run-swarm (v1): one SWARM wave, end to end, as a T3 workflow (docs/plans/swarm-mode-spec.md sections 3-8).
+//
+// preflight (policy ceiling from AGENTS.md on origin/<default>, kit + refinery pin, disk, t3boat doctor,
+// per-run Refinery clone) -> repo-trunk lock (shared with run-epic and sync-upstream) -> baseline health
+// check (cached by SHA) -> plan-wave (planner, disjoint slices) -> bounded parallel workers, one Boat VM
+// per slice, parked as soon as the turn settles -> deterministic Refinery loop in plan order onto the
+// run's candidate ref (one escalated repair per bounced slice) -> uncached wave full verify (+ bisect)
+// -> amortized wave bookend QA (max 2 rounds, one stabilization fix landed through the Refinery) ->
+// one compare-and-swap push of the candidate to trunk -> destroy VMs and the per-run clone.
+//
+// Returns only "landed" or "partial-land"; every hard block ends the run with stop(), and nothing is
+// published without a strictly validated wave QA pass on the exact candidate SHA. onEnd is an
+// idempotent fallback destroyer that keeps unresolved VM leases in T3.store and fails (so T3 retries
+// it) while any cleanup is outstanding.
+//
+// Models come from ~/.config/t3-workflow/local.json (optional; see resolveModels) and fall back to the
+// "multi-model" profile. Installed by scripts/sync.mjs into ~/.t3/workflows/. Only node:* imports;
+// T3, Effect, Schema, Option, Duration and Schedule are T3 globals.
+
+import { execFile, spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+const { workflow, step, agent, within, title, tags, subject, stop, store } = T3;
+
+const DEFAULT_MAX_WORKERS = 3;
+const MAX_WORKERS_CAP = 6;
+const DEFAULT_MAX_VM_CREATES = 6;
+const DEFAULT_MAX_VM_MINUTES = 180;
+const MIN_FREE_DISK_GB = 20;
+const MAX_QA_ROUNDS = 2;
+const AFFECTED_VERIFY_TIMEOUT_MS = 45 * 60_000;
+const FULL_VERIFY_TIMEOUT_MS = 90 * 60_000;
+const BASE_TEST_TIMEOUT_MS = 30 * 60_000;
+const BISECT_TIMEOUT_MS = 8 * 3600_000;
+/** Worker turns (and repair / stabilization turns) are capped at this and at the VM budget left. */
+const WORKER_TURN_MINUTES = 45;
+/** VM minutes reserved per worker activation: the turn plus park and push slack. */
+const WORKER_VM_MINUTES = WORKER_TURN_MINUTES + 5;
+/** VM minutes the verifier asks for per use (a land step, a full verify, a bisect). */
+const VERIFIER_LAND_MINUTES = Math.ceil((AFFECTED_VERIFY_TIMEOUT_MS + BASE_TEST_TIMEOUT_MS) / 60_000) + 10;
+const VERIFIER_FULL_MINUTES = Math.ceil(FULL_VERIFY_TIMEOUT_MS / 60_000) + 10;
+const VERIFIER_BISECT_MINUTES = Math.ceil(BISECT_TIMEOUT_MS / 60_000);
+const MIN_VM_MINUTES_BUDGET = 10;
+const MAX_VM_CREATES_CAP = 50;
+const MAX_VM_MINUTES_CAP = 24 * 60;
+const SHA_RE = /^[0-9a-f]{40}$/;
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const WAVE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const SLICE_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+// Slice slugs that would collide with the run's own refs (refs/heads/swarm/<wave>/<run>/<name>) or VM slots.
+const RESERVED_SLUGS = new Set(["candidate", "probe", "verifier", "stabilize", "sync"]);
+const SIZES = ["small", "medium", "large"];
+const INFRA_MARKER = "T3-SWARM-INFRA";
+const PROTECTED_RULES: Array<{ re: RegExp; label: string }> = [
+  { re: /^agents\.md$/i, label: "AGENTS.md" },
+  { re: /^\.github(\/|$)/i, label: ".github/**" },
+  { re: /^tsconfig[^/]*\.json$/i, label: "root tsconfig*.json" },
+  { re: /^vitest\.config\.[^/]+$/i, label: "root vitest.config.*" },
+  { re: /^\.?eslint[^/]*$/i, label: "root eslint*" },
+  { re: /^biome\.jsonc?$/i, label: "root biome.json" },
+];
+
+const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+const tailText = (s: string, n = 3000): string => (s.length > n ? s.slice(-n) : s);
+const shq = (s: string): string => `'${String(s).replace(/'/g, `'\\''`)}'`;
+
+// ---------- Models ----------
+
+interface ModelSelection {
+  instanceId: string;
+  model: string;
+  options: Array<{ id: string; value: string }>;
+}
+
+interface SwarmModelSet {
+  planner: ModelSelection;
+  worker: ModelSelection;
+  workerEscalation: ModelSelection;
+  qaUi: ModelSelection;
+  qaSystems: ModelSelection;
+  upstreamSync: ModelSelection;
+}
+
+type ModelProfile = "multi-model" | "claude-codex" | "claude-only";
+
+const neon = (level: "medium" | "high" = "medium", modelId = "gemini-4-neon"): ModelSelection => ({
+  instanceId: "antigravity",
+  model: modelId,
+  options: [{ id: "thought_level", value: level }],
+});
+
+const claudeModel = (modelId: string, effort: "medium" | "high"): ModelSelection => ({
+  instanceId: "claudeAgent",
+  model: modelId,
+  options: [{ id: "effort", value: effort }],
+});
+
+const codex = (modelId: string, effort: "medium" | "high" = "high"): ModelSelection => ({
+  instanceId: "codex",
+  model: modelId,
+  options: [{ id: "reasoningEffort", value: effort }],
+});
+
+const SONNET = "claude-sonnet-5-5";
+const OPUS = "claude-opus-5-5";
+const ASTRA = "gpt-6.3-astra";
+
+function resolveQaOverride(modelId: string): ModelSelection {
+  if (modelId.startsWith("gemini-")) return neon("medium", modelId);
+  if (modelId.startsWith("claude-")) return claudeModel(modelId, "high");
+  return codex(modelId, "high");
+}
+
+const MODEL_PROFILES: Record<ModelProfile, SwarmModelSet> = {
+  "multi-model": {
+    planner: neon("medium"),
+    worker: claudeModel(SONNET, "high"),
+    workerEscalation: claudeModel(OPUS, "high"),
+    qaUi: neon("medium"),
+    qaSystems: codex(ASTRA, "high"),
+    upstreamSync: codex(ASTRA, "high"),
+  },
+  "claude-codex": {
+    planner: claudeModel(OPUS, "medium"),
+    worker: claudeModel(SONNET, "high"),
+    workerEscalation: claudeModel(OPUS, "high"),
+    qaUi: codex(ASTRA, "high"),
+    qaSystems: codex(ASTRA, "high"),
+    upstreamSync: codex(ASTRA, "high"),
+  },
+  "claude-only": {
+    planner: claudeModel(OPUS, "medium"),
+    worker: claudeModel(SONNET, "high"),
+    workerEscalation: claudeModel(OPUS, "high"),
+    qaUi: claudeModel(OPUS, "high"),
+    qaSystems: claudeModel(OPUS, "high"),
+    upstreamSync: claudeModel(OPUS, "high"),
+  },
+};
+
+function asModelSelection(raw: unknown): ModelSelection | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.instanceId !== "string" || !r.instanceId.trim()) return null;
+  if (typeof r.model !== "string" || !r.model.trim()) return null;
+  const options: Array<{ id: string; value: string }> = [];
+  if (r.options !== undefined) {
+    if (!Array.isArray(r.options)) return null;
+    for (const o of r.options) {
+      if (!o || typeof o !== "object") return null;
+      const { id, value } = o as Record<string, unknown>;
+      if (typeof id !== "string" || typeof value !== "string") return null;
+      options.push({ id, value });
+    }
+  }
+  return { instanceId: r.instanceId.trim(), model: r.model.trim(), options };
+}
+
+/**
+ * Reads ~/.config/t3-workflow/local.json (fail-open, same shape as run-epic):
+ *   { "modelProfile": "multi-model" | "claude-codex" | "claude-only",
+ *     "models": { "planner", "worker", "workerEscalation", "qa", "upstreamSync", "builder": {instanceId, model, options?} } }
+ * "worker" falls back to "builder" when unset. Precedence: input.qaModel (QA only) -> models.<role>
+ * -> modelProfile -> multi-model. Without an explicit qa model, UI waves on greenfield repos get the
+ * profile's UI QA model and every other wave the systems QA model (Astra 6.3 in multi-model).
+ */
+async function resolveModels(qaModelOverride: string | undefined) {
+  let config: Record<string, unknown> = {};
+  try {
+    const raw = await readFile(path.join(os.homedir(), ".config", "t3-workflow", "local.json"), "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) config = parsed as Record<string, unknown>;
+  } catch {
+    config = {};
+  }
+  const isProfile = (v: unknown): v is ModelProfile => typeof v === "string" && v in MODEL_PROFILES;
+  const profile: ModelProfile = isProfile(config.modelProfile)
+    ? config.modelProfile
+    : isProfile(config.models)
+      ? config.models
+      : "multi-model";
+  const base = MODEL_PROFILES[profile];
+  const overrides =
+    config.models && typeof config.models === "object" && !Array.isArray(config.models)
+      ? (config.models as Record<string, unknown>)
+      : {};
+  const plannerOverride = asModelSelection(overrides.planner);
+  const qaOverride = qaModelOverride?.trim() ? resolveQaOverride(qaModelOverride.trim()) : asModelSelection(overrides.qa);
+  return {
+    profile,
+    plannerExplicit: plannerOverride !== null,
+    planner: plannerOverride ?? base.planner,
+    worker: asModelSelection(overrides.worker) ?? asModelSelection(overrides.builder) ?? base.worker,
+    workerEscalation: asModelSelection(overrides.workerEscalation) ?? base.workerEscalation,
+    qaExplicit: qaOverride !== null,
+    qaUi: qaOverride ?? base.qaUi,
+    qaSystems: qaOverride ?? base.qaSystems,
+    upstreamSync: asModelSelection(overrides.upstreamSync) ?? base.upstreamSync,
+  };
+}
+
+// ---------- Commands ----------
+
+function commandEnv(): NodeJS.ProcessEnv {
+  const home = os.homedir();
+  const extra = [path.join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"];
+  const current = process.env.PATH ?? "/usr/bin:/bin";
+  return { ...process.env, PATH: [...extra, current].join(":"), BOAT_NO_UPDATE: "1", GIT_TERMINAL_PROMPT: "0" };
+}
+
+async function runCmd(cmd: string, args: ReadonlyArray<string>, timeoutMs = 120_000, cwd?: string): Promise<string> {
+  const { stdout } = await execFileAsync(cmd, [...args], {
+    env: commandEnv(),
+    timeout: timeoutMs,
+    maxBuffer: 32 * 1024 * 1024,
+    ...(cwd ? { cwd } : {}),
+  });
+  return stdout.trim();
+}
+
+interface ProcResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+/** Runs a command to completion and reports its exit code (never throws on a non-zero exit). */
+function runProc(cmd: string, args: ReadonlyArray<string>, opts: { timeoutMs: number; cwd?: string }): Promise<ProcResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, [...args], {
+      env: commandEnv(),
+      cwd: opts.cwd,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    const cap = (buf: string, chunk: string) => {
+      const s = buf + chunk;
+      return s.length > 16 * 1024 * 1024 ? s.slice(-8 * 1024 * 1024) : s;
+    };
+    child.stdout.setEncoding("utf8").on("data", (c: string) => (stdout = cap(stdout, c)));
+    child.stderr.setEncoding("utf8").on("data", (c: string) => (stderr = cap(stderr, c)));
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        process.kill(-(child.pid ?? 0), "SIGTERM");
+      } catch {}
+      setTimeout(() => {
+        try {
+          process.kill(-(child.pid ?? 0), "SIGKILL");
+        } catch {}
+      }, 5_000).unref();
+    }, opts.timeoutMs);
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        reject(new Error(`${path.basename(cmd)} ${args[0] ?? ""} timed out after ${opts.timeoutMs}ms: ${tailText(stderr, 800)}`));
+        return;
+      }
+      resolve({ code: code ?? -1, stdout, stderr });
+    });
+  });
+}
+
+function promise<A>(label: string, f: () => Promise<A>) {
+  return Effect.tryPromise({ try: f, catch: (e: unknown) => new Error(`${label}: ${errText(e)}`) });
+}
+
+/** Like promise(), but never fails: a rejection becomes fallback(error). */
+function safePromise<A>(label: string, f: () => Promise<A>, fallback: (e: unknown) => A) {
+  return promise(label, async () => {
+    try {
+      return await f();
+    } catch (e) {
+      return fallback(e);
+    }
+  });
+}
+
+// ---------- Merge rules + allowlists (inlined from scripts/lib/allowlist.mjs; keep identical) ----------
+
+const GLOB_RE = /[*?[\]]/;
+
+function normPath(p: unknown): string {
+  let s = String(p ?? "").trim();
+  while (s.startsWith("./")) s = s.slice(2);
+  if (s.endsWith("/**")) s = s.slice(0, -2);
+  return s;
+}
+
+function hasGlobChars(p: unknown): boolean {
+  return GLOB_RE.test(String(p ?? ""));
+}
+
+function isUnder(p: string, entry: string): boolean {
+  if (p === entry) return true;
+  const dir = entry.endsWith("/") ? entry : `${entry}/`;
+  return p.startsWith(dir);
+}
+
+function entriesOverlap(a: string, b: string): boolean {
+  const x = normPath(a).toLowerCase();
+  const y = normPath(b).toLowerCase();
+  if (!x || !y) return false;
+  return isUnder(x, y) || isUnder(y, x);
+}
+
+function coveredBy(p: string, entries: ReadonlyArray<string>): boolean {
+  const x = normPath(p).toLowerCase();
+  if (!x) return false;
+  return entries.some((e) => {
+    const y = normPath(e).toLowerCase();
+    return y !== "" && isUnder(x, y);
+  });
+}
+
+interface DisjointViolation {
+  code: string;
+  message: string;
+}
+
+function findDisjointViolations(slices: ReadonlyArray<{ slug?: unknown; allowlist?: unknown }>): DisjointViolation[] {
+  const violations: DisjointViolation[] = [];
+  const seen = new Set<string>();
+  const clean: Array<{ slug: string; entries: string[] }> = [];
+  slices.forEach((s, idx) => {
+    const slug = typeof s?.slug === "string" && s.slug.trim() ? s.slug.trim() : null;
+    if (!slug) violations.push({ code: "missing-slug", message: `slice #${idx + 1} has no slug` });
+    else if (seen.has(slug)) violations.push({ code: "duplicate-slug", message: `slug "${slug}" is used by more than one slice` });
+    if (slug) seen.add(slug);
+    const label = slug ?? `#${idx + 1}`;
+    const raw = Array.isArray(s?.allowlist) ? (s.allowlist as unknown[]) : [];
+    const entries = raw.map(normPath).filter(Boolean);
+    if (entries.length === 0) violations.push({ code: "empty-allowlist", message: `slice ${label} has an empty allowlist` });
+    for (const e of entries) {
+      if (hasGlobChars(e)) {
+        violations.push({ code: "allowlist-glob", message: `slice ${label} allowlist entry "${e}" uses a glob; name files or directories` });
+      }
+    }
+    clean.push({ slug: label, entries: entries.filter((e) => !hasGlobChars(e)) });
+  });
+  for (let i = 0; i < clean.length; i++) {
+    for (let j = i + 1; j < clean.length; j++) {
+      for (const a of clean[i].entries) {
+        for (const b of clean[j].entries) {
+          if (entriesOverlap(a, b)) {
+            violations.push({
+              code: "allowlist-overlap",
+              message: `slices ${clean[i].slug} and ${clean[j].slug} overlap: ${a === b ? a : `${a} ~ ${b}`}`,
+            });
+          }
+        }
+      }
+    }
+  }
+  return violations;
+}
+
+const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
+const MERGE_HEADING_RE = /^\s{0,3}##\s+Merge rules\s*#*\s*$/i;
+const SECTION_END_RE = /^\s{0,3}#{1,2}\s/;
+const KEY_LINE_RE = /^\s*[-*]\s+([A-Za-z][A-Za-z0-9-]*)\s*:\s*(.*)$/;
+
+interface MergeRules {
+  found: boolean;
+  block: string | null;
+  keys: Record<string, string>;
+  duplicateKeys: string[];
+  headingLines: number[];
+  fencedHeadingLines: number[];
+  malformedLines: number[];
+}
+
+/** Same contract as scripts/lib/allowlist.mjs: a repeated key keeps its FIRST value and is listed in duplicateKeys. */
+function extractMergeRulesBlock(agentsMdText: string | null): MergeRules {
+  const empty: MergeRules = { found: false, block: null, keys: {}, duplicateKeys: [], headingLines: [], fencedHeadingLines: [], malformedLines: [] };
+  if (typeof agentsMdText !== "string") return empty;
+  const lines = agentsMdText.replace(/\r\n?/g, "\n").split("\n");
+  let fence: string | null = null;
+  const sections: Array<{ start: number; lines: string[] }> = [];
+  const fencedHeadingLines: number[] = [];
+  let current: { start: number; lines: string[] } | null = null;
+  lines.forEach((line, idx) => {
+    const f = line.match(FENCE_RE);
+    let fenceLine = false;
+    if (f && !fence) {
+      fence = f[1];
+      fenceLine = true;
+    } else if (f && fence && f[1][0] === fence[0] && f[1].length >= fence.length && f[2].trim() === "") {
+      fence = null;
+      fenceLine = true;
+    }
+    if (!fenceLine && !fence && MERGE_HEADING_RE.test(line)) {
+      current = { start: idx, lines: [line] };
+      sections.push(current);
+      return;
+    }
+    if (!fenceLine && fence === null && SECTION_END_RE.test(line)) {
+      current = null;
+      return;
+    }
+    if (!fenceLine && fence && MERGE_HEADING_RE.test(line)) fencedHeadingLines.push(idx + 1);
+    if (current) current.lines.push(line);
+  });
+  if (sections.length === 0) return { ...empty, fencedHeadingLines };
+  const normalize = (ls: string[]) => {
+    const out = ls.map((l) => l.replace(/[ \t]+$/, ""));
+    while (out.length > 0 && out[out.length - 1] === "") out.pop();
+    return out.join("\n");
+  };
+  const keys: Record<string, string> = {};
+  const duplicateKeys: string[] = [];
+  const malformedLines: number[] = [];
+  const first = sections[0];
+  first.lines.slice(1).forEach((line, i) => {
+    if (line.trim() === "") return;
+    const m = line.match(KEY_LINE_RE);
+    if (!m) {
+      malformedLines.push(first.start + i + 2);
+      return;
+    }
+    const key = m[1].toLowerCase();
+    if (Object.hasOwn(keys, key)) {
+      if (!duplicateKeys.includes(key)) duplicateKeys.push(key);
+      return;
+    }
+    keys[key] = m[2].trim();
+  });
+  return {
+    found: true,
+    block: sections.map((s) => normalize(s.lines)).join("\n\n"),
+    keys,
+    duplicateKeys,
+    headingLines: sections.map((s) => s.start + 1),
+    fencedHeadingLines,
+    malformedLines,
+  };
+}
+
+// Same key list as scripts/preflight.mjs; SWARM additionally requires a pinned verify command.
+const MERGE_RULE_KEYS = [
+  "who",
+  "conditions",
+  "deploy-on-merge",
+  "docs-only-qa-exemption",
+  "status-only-qa-exemption",
+  "verify",
+  "affected-verify",
+  "verify-location",
+  "prepare",
+  "upstream-repo",
+  "upstream-branch",
+  "mirror-branch",
+  "lab-dirs",
+  "qa-isolation",
+];
+const MERGE_RULE_REQUIRED = ["who", "conditions", "deploy-on-merge", "verify"];
+
+/** Every reason the "## Merge rules" section cannot authorize SWARM; any one means owner-only. */
+function mergeRulesProblems(rules: MergeRules): string[] {
+  const p: string[] = [];
+  if (rules.headingLines.length > 1) p.push(`${rules.headingLines.length} "## Merge rules" headings (lines ${rules.headingLines.join(", ")})`);
+  if (rules.fencedHeadingLines.length > 0) p.push(`a "## Merge rules" heading inside a code fence (line ${rules.fencedHeadingLines.join(", ")})`);
+  if (rules.malformedLines.length > 0) p.push(`lines that are not "- key: value" (line ${rules.malformedLines.join(", ")})`);
+  if (rules.duplicateKeys.length > 0) p.push(`duplicate keys: ${rules.duplicateKeys.join(", ")}`);
+  const unknown = Object.keys(rules.keys).filter((k) => !MERGE_RULE_KEYS.includes(k));
+  if (unknown.length > 0) p.push(`unknown keys: ${unknown.join(", ")}`);
+  const missing = MERGE_RULE_REQUIRED.filter((k) => !(rules.keys[k] ?? "").trim());
+  if (missing.length > 0) p.push(`missing required keys: ${missing.join(", ")}`);
+  return p;
+}
+
+const splitList = (v: string | undefined): string[] =>
+  (v ?? "")
+    .split(",")
+    .map((s) => normPath(s))
+    .filter(Boolean);
+
+const isProtectedPath = (p: string): boolean => PROTECTED_RULES.some((r) => r.re.test(normPath(p)));
+
+/**
+ * Splits a slice allowlist for refinery-land.mjs: on an oss-fork, entries under lab-dirs stay directory
+ * entries and every other entry is an exact single file (--exact-allowlist, never covering anything
+ * below it); on greenfield everything is a directory-or-file entry.
+ */
+function splitAllowlist(allowlist: ReadonlyArray<string>, topology: string, labDirs: ReadonlyArray<string>): { dir: string[]; exact: string[] } {
+  const entries = [...new Set(allowlist.map(normPath).filter(Boolean))];
+  if (topology !== "oss-fork") return { dir: entries, exact: [] };
+  return { dir: entries.filter((e) => coveredBy(e, labDirs)), exact: entries.filter((e) => !coveredBy(e, labDirs)) };
+}
+
+/** Every file path in the startSha tree (from the per-run Refinery clone). */
+async function treeFiles(repoDir: string, sha: string): Promise<string[]> {
+  const out = await runCmd("git", ["-C", repoDir, "ls-tree", "-r", "-z", "--name-only", sha], 5 * 60_000);
+  return out.split("\0").filter(Boolean);
+}
+
+/**
+ * Every reason a wave QA result cannot pass the candidate: it must be for the exact candidate SHA,
+ * say "pass", carry no blockers and no majors, and (when the wave changed UI) have run browser QA.
+ */
+function qaProblems(qa: QaVerdictT, opts: { headSha: string; browserRequired: boolean }): string[] {
+  const p: string[] = [];
+  if (!SHA_RE.test(qa.headSha) || qa.headSha !== opts.headSha) p.push(`QA reported headSha ${qa.headSha || "(empty)"}, not the exact candidate ${opts.headSha}`);
+  if (qa.verdict !== "pass") p.push(`verdict is "${qa.verdict}"`);
+  if (qa.blockers.length > 0) p.push(`${qa.blockers.length} blocker(s): ${qa.blockers.map((f) => f.title).join("; ")}`);
+  if (qa.majors.length > 0) p.push(`${qa.majors.length} major(s): ${qa.majors.map((f) => f.title).join("; ")}`);
+  if (opts.browserRequired && qa.browserQaRan !== true) p.push("browser QA was required (the wave changed UI) but browserQaRan is false");
+  return p;
+}
+
+// ---------- T3 project resolution (same resolver as run-epic) ----------
+
+interface T3ProjectRow {
+  project_id: string;
+  title: string;
+  workspace_root: string;
+}
+
+function normalizeGitHubRepo(remoteUrl: string): string | null {
+  const trimmed = remoteUrl.trim().replace(/\.git$/i, "").replace(/\/+$/, "");
+  const httpsMatch = trimmed.match(/^https?:\/\/(?:[^@]+@)?github\.com\/([^/]+\/[^/]+)$/i);
+  if (httpsMatch) return httpsMatch[1].toLowerCase();
+  const sshMatch = trimmed.match(/^git@github\.com:([^/]+\/[^/]+)$/i);
+  if (sshMatch) return sshMatch[1].toLowerCase();
+  const sshUrlMatch = trimmed.match(/^ssh:\/\/git@github\.com\/([^/]+\/[^/]+)$/i);
+  if (sshUrlMatch) return sshUrlMatch[1].toLowerCase();
+  return null;
+}
+
+function slugifyProjectName(name: string): string {
+  return name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+async function listT3Projects(): Promise<ReadonlyArray<T3ProjectRow>> {
+  const dbPath = path.join(os.homedir(), ".t3", "userdata", "statev2.sqlite");
+  const raw = await runCmd(
+    "sqlite3",
+    ["-readonly", "-json", "-cmd", ".timeout 3000", dbPath, "SELECT project_id, title, workspace_root FROM projection_projects WHERE deleted_at IS NULL;"],
+    10_000,
+  );
+  if (!raw) return [];
+  const parsed = JSON.parse(raw) as unknown;
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter(
+    (row): row is T3ProjectRow =>
+      !!row &&
+      typeof row === "object" &&
+      typeof (row as T3ProjectRow).project_id === "string" &&
+      typeof (row as T3ProjectRow).title === "string" &&
+      typeof (row as T3ProjectRow).workspace_root === "string",
+  );
+}
+
+async function readOriginRepo(workspaceRoot: string): Promise<string | null> {
+  try {
+    return normalizeGitHubRepo(await runCmd("git", ["-C", workspaceRoot, "remote", "get-url", "origin"], 5_000));
+  } catch {
+    return null;
+  }
+}
+
+async function resolveT3Project(rawProject: string, repo: string): Promise<{ project: string | null; error: string | null }> {
+  const trimmed = rawProject.trim();
+  const projects = await listT3Projects();
+  if (projects.length === 0) {
+    return trimmed ? { project: trimmed, error: null } : { project: null, error: "No T3 projects found and input.project was empty." };
+  }
+  const byId = projects.find((p) => p.project_id === trimmed);
+  if (byId) return { project: byId.project_id, error: null };
+  const normPathInput = trimmed.replace(/\/+$/, "");
+  if (normPathInput.startsWith("/")) {
+    const byPath = projects.find((p) => p.workspace_root.replace(/\/+$/, "") === normPathInput);
+    if (byPath) return { project: byPath.project_id, error: null };
+  }
+  const targetRepo = repo.trim().toLowerCase();
+  const repoName = targetRepo.includes("/") ? targetRepo.split("/")[1] : targetRepo;
+  const inputLower = trimmed.toLowerCase();
+  const inputSlug = slugifyProjectName(trimmed);
+  const matchesHint = (p: T3ProjectRow): boolean => {
+    if (!inputLower) return false;
+    const base = path.basename(p.workspace_root.replace(/\/+$/, "")).toLowerCase();
+    return (
+      p.title.trim().toLowerCase() === inputLower ||
+      (inputSlug.length > 0 && slugifyProjectName(p.title) === inputSlug) ||
+      base === inputLower ||
+      (inputSlug.length > 0 && slugifyProjectName(base) === inputSlug)
+    );
+  };
+  if (targetRepo.includes("/")) {
+    const withRemotes = await Promise.all(projects.map(async (p) => ({ project: p, originRepo: await readOriginRepo(p.workspace_root) })));
+    const remoteMatches = withRemotes.filter((e) => e.originRepo === targetRepo).map((e) => e.project);
+    if (remoteMatches.length === 1) return { project: remoteMatches[0].project_id, error: null };
+    if (remoteMatches.length > 1) return { project: (remoteMatches.find(matchesHint) ?? remoteMatches[0]).project_id, error: null };
+  }
+  const hintMatches = projects.filter(matchesHint);
+  if (hintMatches.length === 1) return { project: hintMatches[0].project_id, error: null };
+  if (hintMatches.length > 1 && repoName) {
+    const byRepoBase = hintMatches.find((p) => path.basename(p.workspace_root.replace(/\/+$/, "")).toLowerCase() === repoName);
+    if (byRepoBase) return { project: byRepoBase.project_id, error: null };
+  }
+  const available = projects.map((p) => `${p.title} (${p.project_id} -> ${p.workspace_root})`).join("; ");
+  return { project: null, error: `Project "${rawProject}" (repo "${repo}") did not match any registered T3 project. Registered: ${available}` };
+}
+
+// ---------- Host checks ----------
+
+async function freeDiskGb(dir: string): Promise<number> {
+  const out = await runCmd("df", ["-kP", dir], 10_000);
+  const line = out.split("\n").filter(Boolean)[1] ?? "";
+  const avail = Number(line.trim().split(/\s+/)[3]);
+  if (!Number.isFinite(avail)) throw new Error(`could not parse df output: ${out}`);
+  return avail / (1024 * 1024);
+}
+
+function boatRunner(): string {
+  return process.env.T3BOAT_RUN_SCRIPT?.trim() || path.join(os.homedir(), "t3boat-run", "run-mcp.sh");
+}
+
+/** Finds the t3-boat-kit checkout that holds scripts/refinery-land.mjs (never a hardcoded user path). */
+function locateKit(): string | null {
+  const candidates = [
+    process.env.T3_KIT_DIR?.trim(),
+    path.join(os.homedir(), "t3-workflow", "repos", "t3-boat-kit"),
+    path.join(os.homedir(), "Projects", "t3-boat-kit"),
+  ].filter((p): p is string => typeof p === "string" && p.length > 0);
+  for (const dir of candidates) {
+    if (existsSync(path.join(dir, "scripts", "refinery-land.mjs")) && existsSync(path.join(dir, "scripts", "lib", "allowlist.mjs"))) {
+      return dir;
+    }
+  }
+  return null;
+}
+
+async function sha256File(file: string): Promise<string> {
+  return createHash("sha256").update(await readFile(file)).digest("hex");
+}
+
+async function readAgentsMd(repo: string, sha: string): Promise<string | null> {
+  try {
+    return await runCmd("gh", ["api", `repos/${repo}/contents/AGENTS.md?ref=${sha}`, "-H", "Accept: application/vnd.github.raw"], 20_000);
+  } catch {
+    return null;
+  }
+}
+
+// ---------- t3boat CLI (~/t3boat-run/run-mcp.sh) ----------
+
+interface BoatSandbox {
+  sandboxId: string;
+  phase: string;
+  createdAt: string;
+  environmentId: string | null;
+  projectId: string | null;
+  workspacePath: string | null;
+  repo: string | null;
+  expectedSha: string | null;
+  headSha: string | null;
+}
+
+function asSandbox(raw: unknown): BoatSandbox | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.sandboxId !== "string" || !r.sandboxId) return null;
+  const str = (v: unknown) => (typeof v === "string" && v ? v : null);
+  return {
+    sandboxId: r.sandboxId,
+    phase: typeof r.phase === "string" ? r.phase : "unknown",
+    createdAt: typeof r.createdAt === "string" ? r.createdAt : "",
+    environmentId: str(r.environmentId),
+    projectId: str(r.projectId),
+    workspacePath: str(r.workspacePath),
+    repo: str(r.repo),
+    expectedSha: str(r.expectedSha),
+    headSha: str(r.headSha),
+  };
+}
+
+type BoatErrorKind = "capacity" | "setup" | "error";
+
+function classifyBoatError(text: string): BoatErrorKind {
+  if (/start limit:|concurrency limit|nextStartAt/i.test(text)) return "capacity";
+  if (/repo-not-on-boat-env|exceeds the cap|T3BOAT_MAX_SIZE|BOAT_API_KEY|T3BOAT_ALLOWED_OWNERS|not allowed/i.test(text)) return "setup";
+  return "error";
+}
+
+async function boatCli(args: ReadonlyArray<string>, timeoutMs: number): Promise<ProcResult & { json: unknown }> {
+  const r = await runProc(boatRunner(), args, { timeoutMs });
+  let json: unknown = null;
+  try {
+    json = JSON.parse(r.stdout.trim());
+  } catch {
+    json = null;
+  }
+  return { ...r, json };
+}
+
+// ---------- Crash-safe VM leases (T3.store) ----------
+//
+// Every VM is a lease in T3.store. Spend admission (maxVmCreates, maxVmMinutes) is ONE atomic
+// read-modify-write of the ledger that also records the activation and its minute reservation, so
+// parallel workers can never collectively overshoot. Minutes count from acquisition (provisioning
+// included); a running lease holds max(elapsed, reservation) until it is parked or destroyed. The
+// sandbox id is persisted the moment `t3boat create` returns it, before anything else is checked.
+
+const CREATE_TIMEOUT_MS = 40 * 60_000;
+const RESUME_TIMEOUT_MS = 20 * 60_000;
+/** The smallest activation the ledger admits; a smaller remainder of maxVmMinutes counts as exhausted. */
+const MIN_VM_GRANT_MINUTES = 10;
+/** A VM handed out with less usable budget than this (after provisioning) is parked and reported as quota. */
+const MIN_VM_USABLE_MINUTES = 5;
+const SETUP_PHASES = new Set(["creating", "installing", "starting", "linking"]);
+
+const VmLeaseSchema = Schema.Struct({
+  slotId: Schema.String,
+  sandboxId: Schema.NullOr(Schema.String),
+  environmentId: Schema.NullOr(Schema.String),
+  projectId: Schema.NullOr(Schema.String),
+  workspacePath: Schema.NullOr(Schema.String),
+  ownerRunId: Schema.String,
+  leaseGeneration: Schema.Number,
+  state: Schema.Literals(["creating", "ready", "parked", "destroyed", "delete-failed"]),
+  repo: Schema.String,
+  expectedSha: Schema.String,
+  requestedAt: Schema.String,
+  activeSince: Schema.NullOr(Schema.String),
+  activeMinutes: Schema.Number,
+  reservedMinutes: Schema.Number,
+  error: Schema.NullOr(Schema.String),
+});
+
+const VmLedgerSchema = Schema.Struct({ creates: Schema.Number, leases: Schema.Array(VmLeaseSchema) });
+
+const VmStepResult = Schema.Struct({
+  ok: Schema.Boolean,
+  kind: Schema.String,
+  message: Schema.String,
+  lease: Schema.NullOr(VmLeaseSchema),
+  /** Whole minutes the caller may still use this VM for (0 unless ok); recorded, so replay sees the same value. */
+  budgetMinutes: Schema.Number,
+});
+
+interface VmLease {
+  slotId: string;
+  sandboxId: string | null;
+  environmentId: string | null;
+  projectId: string | null;
+  workspacePath: string | null;
+  ownerRunId: string;
+  leaseGeneration: number;
+  state: "creating" | "ready" | "parked" | "destroyed" | "delete-failed";
+  repo: string;
+  expectedSha: string;
+  requestedAt: string;
+  /** Start of the current activation (acquisition or resume request); null while parked or gone. */
+  activeSince: string | null;
+  /** Minutes banked by settled activations. */
+  activeMinutes: number;
+  /** Minutes reserved for the current activation (0 when settled). */
+  reservedMinutes: number;
+  error: string | null;
+}
+
+interface VmLedger {
+  creates: number;
+  leases: ReadonlyArray<VmLease>;
+}
+
+interface VmStepOut {
+  ok: boolean;
+  kind: string;
+  message: string;
+  lease: VmLease | null;
+  budgetMinutes: number;
+}
+
+interface VmContext {
+  runId: string;
+  ledgerKey: string;
+  spec: { repo: string; ref: string; expectedSha: string; size: string };
+  limits: { maxVmCreates: number; maxVmMinutes: number };
+  onChange: (ledger: VmLedger) => any;
+}
+
+const EMPTY_LEDGER: VmLedger = { creates: 0, leases: [] };
+const vmOk = (lease: VmLease | null, message = "ok", budgetMinutes = 0): VmStepOut => ({ ok: true, kind: "ok", message, lease, budgetMinutes });
+const vmFail = (kind: string, message: string, lease: VmLease | null = null): VmStepOut => ({ ok: false, kind, message, lease, budgetMinutes: 0 });
+
+/** The run's stop reason for a VM step that failed. */
+function vmStopReason(out: VmStepOut, what: string): string {
+  return out.kind === "vm-recovery-ambiguous" ? `vm-recovery-ambiguous: ${what}: ${out.message}` : `blocked: ${out.kind}; ${what}: ${out.message}`;
+}
+
+/** A T3 agent timeout that never outlives the VM minutes the lease was granted. */
+function agentTimeout(budgetMinutes: number, capMinutes: number): string {
+  return `${Math.max(1, Math.min(capMinutes, Math.floor(budgetMinutes) - 2))} minutes`;
+}
+
+function latestLease(ledger: VmLedger, slotId: string): VmLease | null {
+  let best: VmLease | null = null;
+  for (const l of ledger.leases) if (l.slotId === slotId && (!best || l.leaseGeneration > best.leaseGeneration)) best = l;
+  return best;
+}
+
+function replaceLease(ledger: VmLedger, lease: VmLease): VmLedger {
+  return {
+    creates: ledger.creates,
+    leases: ledger.leases.map((l) => (l.slotId === lease.slotId && l.leaseGeneration === lease.leaseGeneration ? lease : l)),
+  };
+}
+
+function elapsedMinutes(since: string | null, nowMs: number): number {
+  if (!since) return 0;
+  const t = Date.parse(since);
+  return Number.isFinite(t) ? Math.max(0, (nowMs - t) / 60_000) : 0;
+}
+
+/**
+ * Minutes the run has used or holds: banked minutes plus, per running lease, max(elapsed, reservation).
+ * "Running" covers creating, ready and delete-failed leases (a VM whose deletion failed may still run,
+ * so its reservation is released only once it is confirmed parked or destroyed), plus a parked lease
+ * whose resume was just admitted.
+ */
+function vmMinutesCommitted(ledger: VmLedger, nowMs: number): number {
+  return ledger.leases.reduce(
+    (sum, l) => sum + l.activeMinutes + (l.activeSince ? Math.max(elapsedMinutes(l.activeSince, nowMs), l.reservedMinutes) : 0),
+    0,
+  );
+}
+
+/** A lease that stopped running: its minutes are banked and its activation and reservation cleared. */
+function settleMinutes(lease: VmLease, nowMs: number): VmLease {
+  return { ...lease, activeMinutes: lease.activeMinutes + elapsedMinutes(lease.activeSince, nowMs), activeSince: null, reservedMinutes: 0 };
+}
+
+/** Minutes left of the lease's current reservation. */
+function leaseBudget(lease: VmLease, nowMs: number): number {
+  return lease.activeSince ? lease.reservedMinutes - elapsedMinutes(lease.activeSince, nowMs) : 0;
+}
+
+function ledgerEntry(key: string) {
+  return store.entry(key, VmLedgerSchema);
+}
+
+function readLedger(ctx: VmContext) {
+  return Effect.map(ledgerEntry(ctx.ledgerKey).get, (o: any) => (Option.isSome(o) ? (o.value as VmLedger) : EMPTY_LEDGER));
+}
+
+function updateLedger(ctx: VmContext, f: (l: VmLedger) => VmLedger) {
+  return Effect.gen(function* () {
+    const res = yield* ledgerEntry(ctx.ledgerKey).update((cur: any) => f(Option.isSome(cur) ? (cur.value as VmLedger) : EMPTY_LEDGER));
+    const next: VmLedger = Option.isSome(res) ? (res.value as VmLedger) : EMPTY_LEDGER;
+    yield* ctx.onChange(next);
+    return next;
+  });
+}
+
+type Admission = { ok: true; lease: VmLease; grant: number; remaining: number } | { ok: false; message: string };
+
+/**
+ * Spend admission in ONE atomic ledger update: checks maxVmCreates (create) and the minutes left of
+ * maxVmMinutes after every running lease's commitment, then records the activation with its
+ * reservation: a new "creating" intent (create) or the slot's latest lease re-activated (resume or
+ * renew; it banks what it used so far first). Nothing is written when admission is refused.
+ */
+function admitVm(ctx: VmContext, slotId: string, desiredMinutes: number, create: boolean) {
+  return Effect.gen(function* () {
+    let decision = { ok: false, message: "the VM ledger update did not run" } as Admission;
+    yield* updateLedger(ctx, (l) => {
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const current = latestLease(l, slotId);
+      if (create && l.creates >= ctx.limits.maxVmCreates) {
+        decision = { ok: false, message: `maxVmCreates ${ctx.limits.maxVmCreates} reached (${l.creates} VM creates this run)` };
+        return l;
+      }
+      if (!create && !current) {
+        decision = { ok: false, message: `no VM lease for slot ${slotId}` };
+        return l;
+      }
+      const base = !create && current ? replaceLease(l, settleMinutes(current, nowMs)) : l;
+      const remaining = ctx.limits.maxVmMinutes - vmMinutesCommitted(base, nowMs);
+      const grant = Math.floor(Math.min(desiredMinutes, remaining));
+      if (grant < MIN_VM_GRANT_MINUTES) {
+        decision = {
+          ok: false,
+          message: `maxVmMinutes ${ctx.limits.maxVmMinutes} exhausted (${Math.ceil(ctx.limits.maxVmMinutes - remaining)} committed, ${Math.max(0, Math.floor(remaining))} left; an activation needs >= ${MIN_VM_GRANT_MINUTES})`,
+        };
+        return l;
+      }
+      if (create) {
+        const intent: VmLease = {
+          slotId,
+          sandboxId: null,
+          environmentId: null,
+          projectId: null,
+          workspacePath: null,
+          ownerRunId: ctx.runId,
+          leaseGeneration: (current?.leaseGeneration ?? 0) + 1,
+          state: "creating",
+          repo: ctx.spec.repo,
+          expectedSha: ctx.spec.expectedSha,
+          requestedAt: nowIso,
+          activeSince: nowIso,
+          activeMinutes: 0,
+          reservedMinutes: grant,
+          error: null,
+        };
+        decision = { ok: true, lease: intent, grant, remaining };
+        return { creates: l.creates + 1, leases: [...l.leases, intent] };
+      }
+      const activated: VmLease = { ...settleMinutes(current as VmLease, nowMs), activeSince: nowIso, reservedMinutes: grant };
+      decision = { ok: true, lease: activated, grant, remaining };
+      return replaceLease(l, activated);
+    });
+    return decision;
+  });
+}
+
+const normRepoName = (r: string): string =>
+  r.trim().toLowerCase().replace(/^https?:\/\/github\.com\//, "").replace(/\.git$/, "").replace(/\/+$/, "");
+
+async function boatList(): Promise<BoatSandbox[]> {
+  const r = await boatCli(["list"], 120_000);
+  if (r.code !== 0 || !r.json || typeof r.json !== "object") throw new Error(`t3boat list failed: ${tailText(r.stderr || r.stdout, 800)}`);
+  const rows = (r.json as Record<string, unknown>).sandboxes;
+  // A malformed answer is never read as "no sandboxes": recovery and cleanup would then close leases blind.
+  if (!Array.isArray(rows)) throw new Error(`t3boat list returned no sandboxes array: ${tailText(r.stdout, 800)}`);
+  const parsed = rows.map(asSandbox);
+  if (parsed.some((s) => s === null)) throw new Error(`t3boat list returned a sandbox row without a sandboxId: ${tailText(r.stdout, 800)}`);
+  return parsed as BoatSandbox[];
+}
+
+/**
+ * Sandboxes in `t3boat list` that could be the one an interrupted create made for `lease`: same repo
+ * and pinned commit (or unknown), created since its intent (or unknown), and claimed by no lease of the
+ * run. Ownership across parallel slots is never guessed from this list; it only names candidates.
+ */
+function unclaimedFor(rows: ReadonlyArray<BoatSandbox>, ledger: VmLedger, lease: VmLease): BoatSandbox[] {
+  const claimed = new Set(ledger.leases.filter((l) => l.sandboxId).map((l) => l.sandboxId as string));
+  const since = Date.parse(lease.requestedAt) - 120_000;
+  return rows.filter(
+    (s) =>
+      (s.repo === null || normRepoName(s.repo) === normRepoName(lease.repo)) &&
+      (s.expectedSha === null || s.expectedSha === lease.expectedSha) &&
+      s.phase !== "destroying" &&
+      !(Date.parse(s.createdAt) < since) &&
+      !claimed.has(s.sandboxId),
+  );
+}
+
+/**
+ * `t3boat destroy`; only when t3boat says the sandbox is not one it manages does this fall back to
+ * `boat delete`. A refusal (protected, unverifiable, transport error) is never bypassed.
+ */
+async function destroyOne(sandboxId: string): Promise<{ ok: boolean; message: string }> {
+  const first = await boatCli(["destroy", sandboxId], 10 * 60_000);
+  if (first.code === 0) return { ok: true, message: "destroyed" };
+  const firstText = `${first.stderr}${first.stdout}`.trim();
+  if (!/no managed sandbox/i.test(firstText)) return { ok: false, message: tailText(`t3boat destroy refused or failed: ${firstText}`, 1500) };
+  let second: ProcResult;
+  try {
+    second = await runProc("boat", ["delete", "--yes", "--no-update", sandboxId], { timeoutMs: 120_000 });
+  } catch (e) {
+    return { ok: false, message: tailText(`t3boat destroy: ${firstText} | boat delete error: ${errText(e)}`, 1500) };
+  }
+  if (second.code === 0) return { ok: true, message: "deleted with boat delete (not managed by t3boat)" };
+  const secondText = `${second.stderr}${second.stdout}`.trim();
+  // Only an explicit sandbox-specific not-found answer means the sandbox is gone; DNS, proxy, config
+  // and transport errors ("no such host", "proxyconnect tcp: 404", "profile does not exist", ...) fail cleanup.
+  const transport = /proxyconnect|no such host|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|network|dial tcp|i\/o timeout|TLS handshake|\bdns\b|configuration|profile/i;
+  const notFound = /sandbox(?:\s+[A-Za-z0-9._-]+)?\s+(?:not found|does not exist)|no such sandbox|no managed sandbox|(?:\b404\b[^\n]*sandbox|sandbox[^\n]*\b404\b)/i;
+  if (notFound.test(secondText) && !transport.test(secondText)) return { ok: true, message: "already gone" };
+  return { ok: false, message: tailText(`t3boat destroy: ${firstText} | boat delete: ${secondText}`, 1500) };
+}
+
+function createArgs(spec: VmContext["spec"], grant: number, remaining: number, keepAlive: boolean): string[] {
+  const minutes = (n: number) => Math.min(24 * 60, Math.max(5, Math.floor(n)));
+  // A keep-alive VM (verifier) renews its TTL even while idle, up to a ceiling of the run's remaining
+  // budget; a worker VM is renewed only while its thread is busy, up to its own reservation.
+  const maxTtl = minutes(keepAlive ? remaining : grant);
+  const ttl = Math.min(maxTtl, minutes(keepAlive ? grant : Math.min(60, grant)));
+  return [
+    "create",
+    "--repo",
+    `https://github.com/${spec.repo}.git`,
+    "--ref",
+    spec.ref,
+    "--expected-sha",
+    spec.expectedSha,
+    "--size",
+    spec.size,
+    "--ttl",
+    String(ttl),
+    "--max-ttl",
+    String(maxTtl),
+    "--no-snapshot",
+    ...(keepAlive ? ["--keep-alive"] : []),
+  ];
+}
+
+/** Hands a running lease to the caller with its remaining budget; too little left parks it as quota. */
+function handOut(ctx: VmContext, lease: VmLease, message: string) {
+  return Effect.gen(function* () {
+    const budget = Math.floor(leaseBudget(lease, Date.now()));
+    if (budget >= MIN_VM_USABLE_MINUTES) return vmOk(lease, message, budget);
+    yield* parkVm(ctx, lease.slotId);
+    return vmFail("quota", `only ${Math.max(0, budget)} of the VM's reserved minutes are left (maxVmMinutes ${ctx.limits.maxVmMinutes})`, lease);
+  });
+}
+
+/** Destroys a VM the run cannot use and records the result on its lease. */
+function discardVm(ctx: VmContext, lease: VmLease, kind: string, message: string) {
+  return Effect.gen(function* () {
+    const id = lease.sandboxId as string;
+    const res: { ok: boolean; message: string } = yield* safePromise("destroy VM", () => destroyOne(id), (e) => ({ ok: false, message: errText(e) }));
+    const settled = settleMinutes(lease, Date.now());
+    yield* updateLedger(ctx, (l) =>
+      replaceLease(l, res.ok ? { ...settled, state: "destroyed", error: message } : { ...lease, state: "delete-failed", error: `${message}; destroy failed: ${res.message}` }),
+    );
+    return vmFail(kind, res.ok ? message : `${message} (destroying ${id} failed: ${res.message})`, lease);
+  });
+}
+
+/** Admits, creates and validates a new VM for the slot; the sandbox id is stored as soon as t3boat returns one. */
+function createVm(ctx: VmContext, slotId: string, desiredMinutes: number, keepAlive: boolean) {
+  return Effect.gen(function* () {
+    const adm: Admission = yield* admitVm(ctx, slotId, desiredMinutes, true);
+    if (!adm.ok) return vmFail("quota", adm.message);
+    const intent = adm.lease;
+    const r = yield* safePromise(
+      "t3boat create",
+      () => boatCli(createArgs(ctx.spec, adm.grant, adm.remaining, keepAlive), Math.min(CREATE_TIMEOUT_MS, adm.remaining * 60_000)),
+      (e) => ({ code: -1, stdout: "", stderr: errText(e), json: null }),
+    );
+    const sb = asSandbox(r.json);
+    let lease: VmLease = intent;
+    if (sb) {
+      lease = { ...intent, sandboxId: sb.sandboxId, workspacePath: sb.workspacePath };
+      const persisted = lease;
+      yield* updateLedger(ctx, (l) => replaceLease(l, persisted));
+    }
+    const text = `${r.stderr}\n${r.stdout}`;
+    if (r.code !== 0 || !sb) {
+      const kind = r.code > 0 ? classifyBoatError(text) : "error";
+      const message = r.code !== 0 ? tailText(text.trim(), 1500) : `t3boat create returned no sandbox: ${tailText(r.stdout, 800)}`;
+      if (sb) return yield* discardVm(ctx, lease, kind, message);
+      if (kind === "capacity" || kind === "setup") {
+        // t3boat refused before creating anything (start limit, size cap, credentials).
+        yield* updateLedger(ctx, (l) => replaceLease(l, { ...settleMinutes(intent, Date.now()), state: "destroyed", error: message }));
+        return vmFail(kind, message);
+      }
+      // Unknown whether a VM exists: the intent stays "creating" (no sandbox id) so cleanup reconciles it,
+      // and the run stops as vm-recovery-ambiguous instead of treating it as an ordinary failure.
+      const unresolved: VmLease = { ...intent, error: message };
+      yield* updateLedger(ctx, (l) => replaceLease(l, unresolved));
+      return vmFail(
+        "vm-recovery-ambiguous",
+        `slot ${slotId}: t3boat create ended without a sandbox id and its outcome is unknown (${message}). A VM may exist: inspect \`run-mcp.sh list\` and destroy orphans by hand.`,
+        unresolved,
+      );
+    }
+    if (!sb.environmentId || !sb.projectId) {
+      return yield* discardVm(ctx, lease, "error", `t3boat create returned no environment/project for ${sb.sandboxId}: ${tailText(r.stdout, 800)}`);
+    }
+    if (sb.headSha && sb.headSha !== ctx.spec.expectedSha) {
+      return yield* discardVm(ctx, lease, "error", `VM ${sb.sandboxId} checked out ${sb.headSha}, expected ${ctx.spec.expectedSha}`);
+    }
+    const ready: VmLease = { ...lease, environmentId: sb.environmentId, projectId: sb.projectId, workspacePath: sb.workspacePath, state: "ready", error: null };
+    yield* updateLedger(ctx, (l) => replaceLease(l, ready));
+    return yield* handOut(ctx, ready, "created");
+  });
+}
+
+/** Parks the slot's ready VM (guarded by owner run and lease generation); a no-op otherwise. */
+function parkVm(ctx: VmContext, slotId: string) {
+  return Effect.gen(function* () {
+    const ledger: VmLedger = yield* readLedger(ctx);
+    const lease = latestLease(ledger, slotId);
+    if (!lease || lease.ownerRunId !== ctx.runId || lease.state !== "ready" || !lease.sandboxId) return vmOk(lease, "nothing to park");
+    const r = yield* promise("t3boat park", () => boatCli(["park", lease.sandboxId as string], 10 * 60_000));
+    if (r.code !== 0) {
+      const message = tailText(`${r.stderr}${r.stdout}`.trim(), 1000);
+      yield* updateLedger(ctx, (l) => replaceLease(l, { ...lease, error: `park failed: ${message}` }));
+      return vmFail("error", message, lease);
+    }
+    const parked: VmLease = { ...settleMinutes(lease, Date.now()), state: "parked", error: null };
+    yield* updateLedger(ctx, (l) => replaceLease(l, parked));
+    return vmOk(parked);
+  });
+}
+
+/**
+ * Re-activates the slot's VM with a fresh reservation (atomic admission first): a ready VM is renewed
+ * in place, a parked one is resumed (boat hands back a NEW environmentId/projectId, recorded on the
+ * lease). Resume keeps the create's keep-alive and per-activation --max-ttl.
+ */
+function resumeVm(ctx: VmContext, slotId: string, desiredMinutes: number) {
+  return Effect.gen(function* () {
+    const ledger: VmLedger = yield* readLedger(ctx);
+    const lease = latestLease(ledger, slotId);
+    if (!lease || lease.ownerRunId !== ctx.runId || !lease.sandboxId) return vmFail("error", `no VM lease for slot ${slotId}`);
+    if (lease.state !== "ready" && lease.state !== "parked") return vmFail("error", `VM for slot ${slotId} is ${lease.state}`, lease);
+    const adm: Admission = yield* admitVm(ctx, slotId, desiredMinutes, false);
+    if (!adm.ok) return vmFail("quota", adm.message, lease);
+    if (lease.state === "ready") return yield* handOut(ctx, adm.lease, "renewed");
+    const r = yield* promise("t3boat resume", () => boatCli(["resume", lease.sandboxId as string], Math.min(RESUME_TIMEOUT_MS, adm.remaining * 60_000)));
+    const text = `${r.stderr}\n${r.stdout}`;
+    const sb = r.code === 0 ? asSandbox(r.json) : null;
+    if (!sb || !sb.environmentId || !sb.projectId) {
+      const kind = r.code === 0 ? "error" : classifyBoatError(text);
+      const message = tailText(text.trim(), 1500);
+      // The provisioning minutes are banked; the lease stays parked.
+      yield* updateLedger(ctx, (l) => replaceLease(l, { ...settleMinutes(adm.lease, Date.now()), error: `resume failed: ${message}` }));
+      return vmFail(kind, message, lease);
+    }
+    const ready: VmLease = {
+      ...adm.lease,
+      environmentId: sb.environmentId,
+      projectId: sb.projectId,
+      workspacePath: sb.workspacePath ?? lease.workspacePath,
+      state: "ready",
+      error: null,
+    };
+    yield* updateLedger(ctx, (l) => replaceLease(l, ready));
+    return yield* handOut(ctx, ready, "resumed");
+  });
+}
+
+/**
+ * Replay of a lease left "creating". With a recorded sandbox id the VM is looked up by that id and
+ * adopted, discarded or (when gone) replaced. Without one the run fails closed: it never guesses
+ * which parallel slot owns an unclaimed sandbox, and names the candidates for manual cleanup.
+ */
+function recoverCreate(ctx: VmContext, ledger: VmLedger, prior: VmLease, desiredMinutes: number, opts: { create: boolean; keepAlive: boolean }) {
+  return Effect.gen(function* () {
+    const rows: BoatSandbox[] = yield* promise("t3boat list", () => boatList());
+    if (!prior.sandboxId) {
+      const ids = unclaimedFor(rows, ledger, prior).map((s) => `${s.sandboxId} (${s.phase}, created ${s.createdAt || "?"})`);
+      return vmFail(
+        "vm-recovery-ambiguous",
+        `slot ${prior.slotId}: a t3boat create started at ${prior.requestedAt} was interrupted before it returned a sandbox id. Unclaimed ${prior.repo}@${prior.expectedSha.slice(0, 12)} sandboxes: ${ids.join(", ") || "none listed yet (the create may still be running)"}. The run does not guess which slot owns one: inspect them with \`run-mcp.sh list\` and destroy orphans by hand.`,
+        prior,
+      );
+    }
+    const sb = rows.find((s) => s.sandboxId === prior.sandboxId);
+    if (!sb) {
+      yield* updateLedger(ctx, (l) =>
+        replaceLease(l, { ...settleMinutes(prior, Date.now()), state: "destroyed", error: `${prior.sandboxId} is not in t3boat list after an interrupted create` }),
+      );
+      if (!opts.create) return vmFail("error", `VM ${prior.sandboxId} for slot ${prior.slotId} no longer exists`);
+      return yield* createVm(ctx, prior.slotId, desiredMinutes, opts.keepAlive);
+    }
+    if (SETUP_PHASES.has(sb.phase)) return vmFail("error", `VM ${sb.sandboxId} for slot ${prior.slotId} is still ${sb.phase} after an interrupted create`, prior);
+    const usable =
+      (sb.phase === "ready" || sb.phase === "parked") &&
+      Boolean(sb.environmentId && sb.projectId) &&
+      (!sb.headSha || sb.headSha === prior.expectedSha) &&
+      (!sb.expectedSha || sb.expectedSha === prior.expectedSha);
+    if (!usable) return yield* discardVm(ctx, prior, "error", `VM ${sb.sandboxId} (${sb.phase}) from an interrupted create is unusable`);
+    const adopted: VmLease = {
+      ...prior,
+      environmentId: sb.environmentId,
+      projectId: sb.projectId,
+      workspacePath: sb.workspacePath ?? prior.workspacePath,
+      state: sb.phase === "parked" ? "parked" : "ready",
+      error: null,
+    };
+    const recorded = adopted.state === "parked" ? settleMinutes(adopted, Date.now()) : adopted;
+    yield* updateLedger(ctx, (l) => replaceLease(l, recorded));
+    return yield* resumeVm(ctx, prior.slotId, desiredMinutes);
+  });
+}
+
+/**
+ * Hands the slot a running VM with a fresh reservation of up to desiredMinutes: renews a ready lease,
+ * resumes a parked one, recovers an interrupted create, or (when opts.create) creates a new VM.
+ */
+function ensureVm(ctx: VmContext, slotId: string, desiredMinutes: number, opts: { create: boolean; keepAlive: boolean }) {
+  return Effect.gen(function* () {
+    const ledger: VmLedger = yield* readLedger(ctx);
+    const prior = latestLease(ledger, slotId);
+    if (prior && prior.ownerRunId === ctx.runId && (prior.state === "ready" || prior.state === "parked")) {
+      return (yield* resumeVm(ctx, slotId, desiredMinutes)) as VmStepOut;
+    }
+    if (prior && prior.ownerRunId === ctx.runId && prior.state === "creating") {
+      return (yield* recoverCreate(ctx, ledger, prior, desiredMinutes, opts)) as VmStepOut;
+    }
+    if (!opts.create) return vmFail("error", prior ? `VM for slot ${slotId} is ${prior.state}` : `no VM lease for slot ${slotId}`, prior);
+    return (yield* createVm(ctx, slotId, desiredMinutes, opts.keepAlive)) as VmStepOut;
+  });
+}
+
+/**
+ * Destroys every live lease of the run. Failed deletions stay "delete-failed"; an interrupted create
+ * without a sandbox id is only closed when a working `t3boat list` shows no unclaimed candidate and
+ * the create has surely timed out. Anything unresolved is returned as a failure, never as destroyed.
+ */
+function destroyAllVms(ctx: VmContext) {
+  return Effect.gen(function* () {
+    const ledger: VmLedger = yield* readLedger(ctx);
+    const failures: string[] = [];
+    let rows: BoatSandbox[] | null = null;
+    let listError: string | null = null;
+    for (const lease of ledger.leases) {
+      if (lease.state === "destroyed" || lease.ownerRunId !== ctx.runId) continue;
+      if (!lease.sandboxId) {
+        if (rows === null && listError === null) {
+          const got: BoatSandbox[] | string = yield* safePromise<BoatSandbox[] | string>("t3boat list", () => boatList(), (e) => errText(e));
+          if (typeof got === "string") listError = got;
+          else rows = got;
+        }
+        if (rows === null) {
+          failures.push(`${lease.slotId}: t3boat list failed (${listError}); its interrupted create stays unresolved`);
+          continue;
+        }
+        const current: VmLedger = yield* readLedger(ctx);
+        const unclaimed = unclaimedFor(rows, current, lease);
+        if (unclaimed.length > 0) {
+          const message = `vm-recovery-ambiguous: unclaimed sandboxes ${unclaimed.map((s) => s.sandboxId).join(", ")} may come from the interrupted create of slot ${lease.slotId}; inspect them and destroy orphans by hand`;
+          failures.push(message);
+          yield* updateLedger(ctx, (l) => replaceLease(l, { ...lease, error: message }));
+          continue;
+        }
+        const ageMs = Date.now() - Date.parse(lease.requestedAt);
+        if (!(ageMs > CREATE_TIMEOUT_MS + 5 * 60_000)) {
+          failures.push(`${lease.slotId}: its create started ${Math.round(Math.max(0, ageMs) / 60_000)} min ago and may still be running`);
+          continue;
+        }
+        yield* updateLedger(ctx, (l) =>
+          replaceLease(l, { ...settleMinutes(lease, Date.now()), state: "destroyed", error: lease.error ?? "never created: no unclaimed sandbox in t3boat list after the create timeout" }),
+        );
+        continue;
+      }
+      const id = lease.sandboxId;
+      const res: { ok: boolean; message: string } = yield* safePromise("destroy VM", () => destroyOne(id), (e) => ({ ok: false, message: errText(e) }));
+      const now = Date.now();
+      if (res.ok) {
+        yield* updateLedger(ctx, (l) => replaceLease(l, { ...settleMinutes(lease, now), state: "destroyed", error: null }));
+      } else {
+        failures.push(`${lease.slotId} (${id}): ${res.message}`);
+        // The VM may still run: a delete-failed lease keeps its activation, so its minutes stay committed.
+        yield* updateLedger(ctx, (l) => replaceLease(l, { ...lease, state: "delete-failed", error: res.message }));
+      }
+    }
+    return { ok: failures.length === 0, failures };
+  });
+}
+
+function vmCounts(ledger: VmLedger): { active: number; parked: number } {
+  let active = 0;
+  let parked = 0;
+  for (const l of ledger.leases) {
+    if (l.state === "ready" || l.state === "creating" || l.state === "delete-failed") active++;
+    else if (l.state === "parked") parked++;
+  }
+  return { active, parked };
+}
+
+// ---------- Wave snapshot (T3.store, read by t3-relay / t3-board) ----------
+
+const SliceSnapshot = Schema.Struct({
+  slug: Schema.String,
+  state: Schema.String,
+  attempts: Schema.Number,
+  commitSha: Schema.NullOr(Schema.String),
+});
+
+const WaveSnapshotSchema = Schema.Struct({
+  version: Schema.Number,
+  revision: Schema.Number,
+  runId: Schema.String,
+  phase: Schema.String,
+  trunk: Schema.String,
+  startSha: Schema.String,
+  candidateSha: Schema.NullOr(Schema.String),
+  publishedSha: Schema.NullOr(Schema.String),
+  slices: Schema.Array(SliceSnapshot),
+  qa: Schema.Struct({ round: Schema.Number, passed: Schema.NullOr(Schema.Boolean) }),
+  vms: Schema.Struct({ active: Schema.Number, parked: Schema.Number }),
+  stopReason: Schema.NullOr(Schema.String),
+  updatedAt: Schema.String,
+});
+
+interface SliceSnap {
+  slug: string;
+  state: string;
+  attempts: number;
+  commitSha: string | null;
+}
+
+interface WaveSnapshot {
+  version: number;
+  revision: number;
+  runId: string;
+  phase: string;
+  trunk: string;
+  startSha: string;
+  candidateSha: string | null;
+  publishedSha: string | null;
+  slices: ReadonlyArray<SliceSnap>;
+  qa: { round: number; passed: boolean | null };
+  vms: { active: number; parked: number };
+  stopReason: string | null;
+  updatedAt: string;
+}
+
+function waveEntry(runId: string) {
+  return store.entry(`run-swarm/wave/${runId}`, WaveSnapshotSchema);
+}
+
+/** Applies `f` to the stored snapshot (if any), bumping the revision monotonically in one transaction. */
+function reviseSnapshot(runId: string, f: (s: WaveSnapshot) => WaveSnapshot) {
+  return Effect.map(
+    waveEntry(runId).update((cur: any) => {
+      if (!Option.isSome(cur)) return undefined;
+      const prev = cur.value as WaveSnapshot;
+      return { ...f(prev), revision: prev.revision + 1, updatedAt: new Date().toISOString() };
+    }),
+    () => undefined,
+  );
+}
+
+function withSlice(s: WaveSnapshot, slug: string, patch: Partial<SliceSnap>): WaveSnapshot {
+  return { ...s, slices: s.slices.map((x) => (x.slug === slug ? { ...x, ...patch } : x)) };
+}
+
+// ---------- Refinery (scripts/refinery-land.mjs, pinned per run) ----------
+
+interface RunPaths {
+  runRoot: string;
+  repoDir: string;
+  kitScript: string;
+  bridge: string;
+  verifierConfig: string;
+  tmpDir: string;
+}
+
+function runPaths(repo: string, runId: string): RunPaths {
+  const [owner, name] = repo.split("/");
+  const runRoot = path.join(os.homedir(), "t3-refinery", owner, name, runId);
+  return {
+    runRoot,
+    repoDir: path.join(runRoot, "repo"),
+    kitScript: path.join(runRoot, "kit", "scripts", "refinery-land.mjs"),
+    bridge: path.join(runRoot, "kit", "boat-verify.cjs"),
+    verifierConfig: path.join(runRoot, "kit", "verifier.json"),
+    tmpDir: path.join(runRoot, "tmp"),
+  };
+}
+
+/** Runs one refinery-land.mjs subcommand with a temp --input file and returns its stdout JSON verdict. */
+async function refinery(
+  paths: RunPaths,
+  pin: { nodeBin: string; refineryHash: string },
+  sub: string,
+  input: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<Record<string, unknown>> {
+  const hash = await sha256File(paths.kitScript);
+  if (hash !== pin.refineryHash) throw new Error(`pinned refinery copy ${paths.kitScript} changed (sha256 ${hash}, pinned ${pin.refineryHash})`);
+  await mkdir(paths.tmpDir, { recursive: true });
+  const file = path.join(paths.tmpDir, `${sub}-${Date.now()}-${randomBytes(4).toString("hex")}.json`);
+  await writeFile(file, JSON.stringify({ repoDir: paths.repoDir, ...input }), "utf8");
+  try {
+    const r = await runProc(pin.nodeBin, [paths.kitScript, sub, "--input", file], { timeoutMs, cwd: paths.runRoot });
+    if (r.code !== 0) throw new Error(`refinery-land ${sub} exited ${r.code}: ${tailText(r.stderr.trim() || r.stdout.trim(), 2000)}`);
+    const line = r.stdout.trim().split("\n").filter(Boolean).pop() ?? "";
+    const parsed = JSON.parse(line) as Record<string, unknown>;
+    // A Boat verifier bridge failure is infrastructure, never a verdict on the slice.
+    if (JSON.stringify(parsed).includes(INFRA_MARKER)) {
+      throw new Error(`Boat verifier infrastructure failure during ${sub}: ${tailText(String(parsed.stderrTail ?? JSON.stringify(parsed)), 1500)}`);
+    }
+    return parsed;
+  } finally {
+    await rm(file, { force: true });
+  }
+}
+
+function refineryDetail(r: Record<string, unknown>): string {
+  const parts: string[] = [];
+  if (Array.isArray(r.violations)) {
+    for (const v of r.violations as Array<Record<string, unknown>>) parts.push(String(v.message ?? v.code ?? ""));
+  }
+  if (Array.isArray(r.conflictedFiles) && r.conflictedFiles.length > 0) parts.push(`conflicted: ${(r.conflictedFiles as string[]).join(", ")}`);
+  if (typeof r.message === "string") parts.push(r.message);
+  if (typeof r.failingCommand === "string") parts.push(`command: ${r.failingCommand}`);
+  if (r.timedOut === true) parts.push("timed out");
+  if (typeof r.stderrTail === "string" && r.stderrTail.trim()) parts.push(`stderr: ${tailText(r.stderrTail.trim(), 1500)}`);
+  if (typeof r.stdoutTail === "string" && r.stdoutTail.trim()) parts.push(`stdout: ${tailText(r.stdoutTail.trim(), 800)}`);
+  return tailText(parts.filter(Boolean).join("\n") || String(r.reason ?? r.verdict ?? ""), 3500);
+}
+
+// The Boat verifier bridge. refinery-land.mjs runs it as its --verify-cmd / --base-test-cmd inside a
+// clean detached worktree; it pushes that exact commit (or a probe commit holding the worktree's
+// local changes, e.g. replayed base tests) to the run's probe ref and runs the pinned command on the
+// run's Boat verifier VM, so untrusted test code and postinstall scripts never run on the Mac.
+// Infrastructure failures print the INFRA marker and exit 97 so they are never read as a verdict.
+const BOAT_VERIFY_BRIDGE = String.raw`"use strict";
+const childProcess = require("node:child_process");
+const fs = require("node:fs");
+const nodePath = require("node:path");
+
+const INFRA = "T3-SWARM-INFRA";
+const cfg = JSON.parse(fs.readFileSync(nodePath.join(__dirname, "verifier.json"), "utf8"));
+const mode = process.argv[2];
+const files = process.argv.slice(3);
+const shq = (s) => "'" + String(s).split("'").join("'\\''") + "'";
+const b64 = (s) => Buffer.from(s, "utf8").toString("base64");
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+// t3boat answers that mean the VM itself stopped, expired or vanished: infrastructure, never a verdict.
+const VM_GONE = /no managed sandbox|is being destroyed|sandbox (?:is )?(?:stopped|parked|paused|not running|expired|terminated|deleted|destroyed)|(?:vm|sandbox|ttl) (?:has )?expired/i;
+
+function fail(msg, code) {
+  process.stderr.write(INFRA + ": " + msg + "\n");
+  process.exit(code || 97);
+}
+function vmGone(msg) {
+  fail("vm-expired: the Boat verifier VM stopped or expired: " + msg, 98);
+}
+function run(cmd, args, opts) {
+  const r = childProcess.spawnSync(cmd, args, Object.assign({ encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }, opts || {}));
+  return { code: r.status === null ? -1 : r.status, out: r.stdout || "", err: (r.stderr || "") + (r.error ? " " + r.error.message : "") };
+}
+function git(args) {
+  const r = run("git", ["-c", "core.hooksPath=/dev/null", "-c", "user.name=T3 Refinery", "-c", "user.email=refinery@localhost"].concat(args));
+  if (r.code !== 0) fail("git " + args[0] + " failed: " + (r.err || r.out).trim().slice(-800));
+  return r.out.trim();
+}
+function boat(args) {
+  let last = "";
+  for (let i = 0; i < 3; i++) {
+    const r = run(cfg.runner, args, { timeout: 720000 });
+    if (r.code === 0) {
+      try {
+        return JSON.parse(r.out);
+      } catch (e) {
+        last = "unparseable output: " + r.out.slice(-400);
+      }
+    } else {
+      last = (r.err || r.out).trim().slice(-800);
+      if (VM_GONE.test(last)) vmGone("t3boat " + args[0] + ": " + last);
+    }
+    sleep(5000 * (i + 1));
+  }
+  fail("t3boat " + args[0] + " failed: " + last);
+}
+// verdict: the command's exit code is the verification result (only the job itself, run in the foreground).
+function vmExec(script, verdict) {
+  const res = boat(["exec", cfg.sandboxId, "printf '%s' '" + b64(script) + "' | base64 -d | sh"]);
+  const out = { exitCode: Number(res.exitCode), stdout: String(res.stdout || ""), stderr: String(res.stderr || "") };
+  if (!Number.isFinite(out.exitCode)) fail("t3boat exec returned no exit code");
+  if (out.exitCode !== 0 && VM_GONE.test(out.stderr + "\n" + out.stdout)) vmGone((out.stderr || out.stdout).slice(-800));
+  if (!verdict && out.exitCode !== 0) fail("control command on the Boat VM exited " + out.exitCode + ": " + (out.stderr || out.stdout).slice(-800));
+  return out;
+}
+
+let sha = git(["rev-parse", "HEAD"]);
+if (git(["status", "--porcelain", "--untracked-files=all"]) !== "") {
+  git(["add", "-A"]);
+  sha = git(["commit-tree", git(["write-tree"]), "-p", sha, "-m", "t3 swarm verify probe"]);
+}
+git(["push", "--quiet", "--force", "--no-verify", cfg.remote, sha + ":" + cfg.probeRef]);
+
+let command;
+if (mode === "full") command = "export TURBO_FORCE=1 TURBO_CACHE=remote:r,local:r; " + cfg.verify;
+else if (mode === "verify") command = cfg.verify;
+else if (mode === "affected") command = cfg.affectedVerify || cfg.verify;
+else if (mode === "base-test") {
+  if (!cfg.baseTest) fail("no base-test command configured");
+  const list = files.map(shq).join(" ");
+  command = cfg.baseTest.indexOf("{files}") >= 0 ? cfg.baseTest.split("{files}").join(list) : cfg.baseTest;
+} else fail("unknown mode " + mode);
+
+const dir = "/tmp/t3-swarm-verify";
+const job = dir + "/" + "j" + Date.now() + "-" + process.pid;
+const stamp = dir + "/deps.stamp";
+const setupFail = (n, what) => "|| { echo " + shq(what) + " > " + job + ".setup; exit " + n + "; }";
+// Dependencies: the owner-pinned prepare command (AGENTS.md "prepare") runs on EVERY verify, after
+// git clean -ffdx (which deletes ignored outputs such as .venv, so a stamp cannot vouch for them). Only
+// the fallback lockfile frozen install is skipped when its lockfile stamp matches and node_modules
+// (kept by the clean) exists. A failure here is the commit's verdict (exit 1).
+const prepare = [
+  "T3_PREP=" + shq(cfg.prepare || ""),
+  "T3_LOCK=; T3_INSTALL=",
+  "if [ -f pnpm-lock.yaml ]; then T3_LOCK=pnpm-lock.yaml; T3_INSTALL='pnpm install --frozen-lockfile'",
+  "elif [ -f package-lock.json ]; then T3_LOCK=package-lock.json; T3_INSTALL='npm ci'",
+  "elif [ -f bun.lock ]; then T3_LOCK=bun.lock; T3_INSTALL='bun install --frozen-lockfile'",
+  "elif [ -f yarn.lock ]; then T3_LOCK=yarn.lock; T3_INSTALL='yarn install --frozen-lockfile'; fi",
+  "t3_hash() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }",
+  "if [ -n \"$T3_PREP\" ]; then",
+  "  rm -f " + stamp,
+  "  echo \"t3 swarm verify: prepare: $T3_PREP\"; sh -c \"$T3_PREP\" || { echo 't3 swarm verify: dependency preparation failed'; exit 1; }",
+  "elif [ -n \"$T3_LOCK\" ]; then",
+  "  T3_KEY=$( { printf '%s\\n' \"install:$T3_INSTALL\"; cat \"$T3_LOCK\"; } | t3_hash )",
+  "  if [ \"$(cat " + stamp + " 2>/dev/null)\" != \"$T3_KEY\" ] || [ ! -d node_modules ]; then",
+  "    rm -f " + stamp,
+  "    echo \"t3 swarm verify: $T3_INSTALL\"; sh -c \"$T3_INSTALL\" || { echo 't3 swarm verify: dependency preparation failed'; exit 1; }",
+  "    printf '%s' \"$T3_KEY\" > " + stamp,
+  "  fi",
+  "fi",
+];
+const inner = [
+  "cd " + shq(cfg.workspacePath) + " " + setupFail(90, "cd workspace"),
+  "git fetch --quiet --no-tags " + shq(cfg.remote) + " " + shq("+" + cfg.probeRef + ":refs/t3-swarm/probe") + " " + setupFail(91, "fetch probe ref"),
+  "git checkout --quiet --force --detach " + sha + " " + setupFail(92, "checkout"),
+  // Generated artifacts (dist, .next, .turbo, ...) never carry over between verified revisions.
+  "git clean -ffdxq -e node_modules -e .pnpm-store " + setupFail(93, "clean"),
+  "test \"$(git rev-parse HEAD)\" = " + sha + " " + setupFail(94, "HEAD mismatch"),
+  "unset GITHUB_TOKEN GH_TOKEN",
+  "export CI=1 TURBO_CONCURRENCY=2",
+].concat(prepare, ["sh -c " + shq(command)]).join("\n");
+const wrapper = [
+  "echo $$ > " + dir + "/current.pid",
+  "sh " + job + ".sh > " + job + ".log 2>&1",
+  "echo $? > " + job + ".code.tmp && mv " + job + ".code.tmp " + job + ".code",
+].join("\n");
+const start = [
+  "mkdir -p " + dir,
+  "if [ -f " + dir + "/current.pid ]; then p=$(cat " + dir + "/current.pid); kill -TERM -- -$p 2>/dev/null || kill -TERM $p 2>/dev/null; fi",
+  "printf '%s' '" + b64(inner) + "' | base64 -d > " + job + ".sh",
+  "printf '%s' '" + b64(wrapper) + "' | base64 -d > " + job + ".run",
+  "if command -v setsid >/dev/null 2>&1; then (setsid sh " + job + ".run </dev/null >/dev/null 2>&1 &); else (nohup sh " + job + ".run </dev/null >/dev/null 2>&1 &); fi",
+  "sleep 2; echo started",
+].join("\n");
+
+vmExec(start, false);
+
+let code = null;
+for (let polls = 0; code === null; polls++) {
+  sleep(polls === 0 ? 3000 : 15000);
+  const st = vmExec(
+    "if [ -f " + job + ".setup ]; then echo SETUP $(cat " + job + ".setup); " +
+      "elif [ -f " + job + ".code ]; then echo DONE $(cat " + job + ".code); " +
+      "elif [ -f " + dir + "/current.pid ] && kill -0 $(cat " + dir + "/current.pid) 2>/dev/null; then echo RUNNING; " +
+      "else echo DEAD; fi",
+    false,
+  ).stdout.trim();
+  if (st.startsWith("DONE")) {
+    code = Number(st.split(/\s+/)[1]);
+    if (!Number.isFinite(code)) fail("the verify job wrote no readable exit code: " + st);
+  } else if (st.startsWith("SETUP")) {
+    vmExec("sleep 1", false);
+    const tailSetup = vmExec("tail -c 2000 " + job + ".log 2>/dev/null; cat " + job + ".setup 2>/dev/null; true", false).stdout;
+    fail("verifier setup failed: " + tailSetup.slice(-1500));
+  } else if (st.startsWith("DEAD")) {
+    if (polls > 0) fail("the verify job on the Boat VM died without an exit code");
+    // Background jobs are not kept by this VM: run it in the foreground once (t3boat exec caps at 600 s).
+    const direct = vmExec(inner, true);
+    process.stdout.write(direct.stdout.slice(-6000));
+    process.stderr.write(direct.stderr.slice(-6000));
+    if (direct.exitCode >= 90 && direct.exitCode <= 94) fail("verifier setup failed (exit " + direct.exitCode + ")");
+    process.exit(direct.exitCode === 0 ? 0 : 1);
+  } else if (!st.startsWith("RUNNING")) {
+    fail("unexpected verify job status: " + st.slice(-400));
+  }
+}
+const log = vmExec("tail -c 6000 " + job + ".log 2>/dev/null; rm -f " + job + ".sh " + job + ".run " + job + ".code " + job + ".log " + job + ".setup; true", false).stdout;
+process.stderr.write(log);
+process.exit(code === 0 ? 0 : 1);
+`;
+
+// ---------- Schemas ----------
+
+const RunSwarmInput = Schema.Struct({
+  /** T3 project id, absolute repo path, project title, or repo slug (resolved like run-epic). */
+  project: Schema.String,
+  /** GitHub owner/repo. */
+  repo: Schema.String,
+  /** queue.json item id (part of the idempotency key). */
+  itemId: Schema.String,
+  /** 1, 2, ...: a retry bumps it so its idempotency key launches a new run. */
+  attempt: Schema.Number,
+  /** Bare wave slug; a leading "wave-" is stripped. */
+  waveSlug: Schema.String,
+  title: Schema.String,
+  goal: Schema.String,
+  /** Parallel workers and the slice cap (default 3, max 6). */
+  maxWorkers: Schema.optional(Schema.Number),
+  /** Boat VM size; default small (greenfield) / medium (oss-fork). Checked against T3BOAT_MAX_SIZE. */
+  vmSize: Schema.optional(Schema.Literals(["small", "medium"])),
+  /** Spend guardrail: VM creates this run (default 6). */
+  maxVmCreates: Schema.optional(Schema.Number),
+  /** Spend guardrail: running VM minutes this run (default 180). */
+  maxVmMinutes: Schema.optional(Schema.Number),
+  /** Wave QA model id override ("gemini-4-neon" | "gpt-6.3-astra" | ...). */
+  qaModel: Schema.optional(Schema.String),
+  /** Owner-explicit: lets slices touch protected paths for this run only (never ## Merge rules). */
+  allowProtectedPaths: Schema.optional(Schema.Boolean),
+  /** Base-Test Replay command template; "{files}" becomes the replayed test files. */
+  baseTestCmd: Schema.optional(Schema.String),
+});
+
+const ModelSelectionSchema = Schema.Struct({
+  instanceId: Schema.String,
+  model: Schema.String,
+  options: Schema.Array(Schema.Struct({ id: Schema.String, value: Schema.String })),
+});
+
+const PreflightInfo = Schema.Struct({
+  project: Schema.String,
+  defaultBranch: Schema.String,
+  trunk: Schema.String,
+  startSha: Schema.String,
+  topology: Schema.Literals(["greenfield", "oss-fork"]),
+  upstreamRepo: Schema.NullOr(Schema.String),
+  isT3Fork: Schema.Boolean,
+  verify: Schema.String,
+  affectedVerify: Schema.NullOr(Schema.String),
+  prepare: Schema.NullOr(Schema.String),
+  verifyLocation: Schema.Literals(["boat", "local"]),
+  labDirs: Schema.Array(Schema.String),
+  qaIsolation: Schema.NullOr(Schema.String),
+  mergeRulesBlock: Schema.String,
+  vmSize: Schema.Literals(["small", "medium"]),
+  maxWorkers: Schema.Number,
+  maxVmCreates: Schema.Number,
+  maxVmMinutes: Schema.Number,
+  kitDir: Schema.String,
+  kitSha: Schema.NullOr(Schema.String),
+  refineryHash: Schema.String,
+  nodeBin: Schema.String,
+  freeDiskGb: Schema.Number,
+  boatMaxSize: Schema.String,
+  models: Schema.Struct({
+    profile: Schema.String,
+    planner: ModelSelectionSchema,
+    worker: ModelSelectionSchema,
+    workerEscalation: ModelSelectionSchema,
+    qaUi: ModelSelectionSchema,
+    qaSystems: ModelSelectionSchema,
+    qaExplicit: Schema.Boolean,
+  }),
+});
+
+const PreflightResult = Schema.Struct({ blocked: Schema.NullOr(Schema.String), info: Schema.NullOr(PreflightInfo) });
+
+const SlicePlan = Schema.Struct({
+  slug: Schema.String,
+  title: Schema.String,
+  goal: Schema.String,
+  allowlist: Schema.Array(Schema.String),
+  acceptanceCriteria: Schema.Array(Schema.String),
+  isMigration: Schema.Boolean,
+  isDeps: Schema.Boolean,
+});
+
+const WavePlan = Schema.Struct({
+  summary: Schema.String,
+  touchesUi: Schema.Boolean,
+  testContractChanges: Schema.Array(Schema.String),
+  slices: Schema.Array(SlicePlan),
+});
+
+const WorkerHandoff = Schema.Struct({
+  status: Schema.Literals(["pushed", "blocked"]),
+  branch: Schema.String,
+  headSha: Schema.String,
+  checksRun: Schema.Array(Schema.String),
+  summary: Schema.String,
+  blockedReason: Schema.NullOr(Schema.String),
+});
+
+const LandOutcome = Schema.Struct({
+  verdict: Schema.String,
+  ok: Schema.Boolean,
+  commitSha: Schema.NullOr(Schema.String),
+  candidateSha: Schema.String,
+  detail: Schema.String,
+});
+
+const FullVerifyOutcome = Schema.Struct({
+  verdict: Schema.String,
+  candidateSha: Schema.String,
+  kept: Schema.Array(Schema.Struct({ slug: Schema.String, commitSha: Schema.String })),
+  dropped: Schema.Array(Schema.Struct({ slug: Schema.String, reason: Schema.String, detail: Schema.String })),
+  detail: Schema.String,
+});
+
+const PublishOutcome = Schema.Struct({
+  verdict: Schema.String,
+  publishedSha: Schema.NullOr(Schema.String),
+  remoteSha: Schema.NullOr(Schema.String),
+  warnings: Schema.Array(Schema.String),
+  detail: Schema.String,
+});
+
+const QaFinding = Schema.Struct({
+  severity: Schema.Literals(["blocker", "major", "minor", "nit"]),
+  title: Schema.String,
+  repro: Schema.String,
+  actual: Schema.String,
+  expected: Schema.String,
+  files: Schema.Array(Schema.String),
+});
+
+const QaVerdict = Schema.Struct({
+  verdict: Schema.Literals(["pass", "fail"]),
+  headSha: Schema.String,
+  browserQaRan: Schema.Boolean,
+  blockers: Schema.Array(QaFinding),
+  majors: Schema.Array(QaFinding),
+  followUps: Schema.Array(QaFinding),
+  summary: Schema.String,
+});
+
+const RunSwarmResult = Schema.Struct({
+  outcome: Schema.Literals(["landed", "partial-land"]),
+  runId: Schema.String,
+  itemId: Schema.String,
+  attempt: Schema.Number,
+  repo: Schema.String,
+  waveSlug: Schema.String,
+  trunk: Schema.String,
+  startSha: Schema.String,
+  candidateSha: Schema.String,
+  publishedSha: Schema.NullOr(Schema.String),
+  compareUrl: Schema.NullOr(Schema.String),
+  landedSlices: Schema.Array(Schema.Struct({ slug: Schema.String, commitSha: Schema.String, attempts: Schema.Number })),
+  bouncedSlices: Schema.Array(
+    Schema.Struct({ slug: Schema.String, reason: Schema.String, verdict: Schema.String, ref: Schema.NullOr(Schema.String) }),
+  ),
+  testContractChanges: Schema.Array(Schema.String),
+  qaSha: Schema.NullOr(Schema.String),
+  qaPassed: Schema.Boolean,
+  qaRounds: Schema.Number,
+  followUpIssues: Schema.Array(Schema.String),
+  cleanupOk: Schema.Boolean,
+});
+
+type PlanT = typeof WavePlan.Type;
+type SliceT = typeof SlicePlan.Type;
+type QaFindingT = typeof QaFinding.Type;
+type QaVerdictT = typeof QaVerdict.Type;
+
+// ---------- Preflight ----------
+
+const clampInt = (v: number | undefined, lo: number, hi: number, dflt: number): number =>
+  typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.floor(v))) : dflt;
+
+async function prepareRefineryClone(repo: string, paths: RunPaths, trunk: string, startSha: string): Promise<void> {
+  await mkdir(paths.runRoot, { recursive: true });
+  if (!existsSync(path.join(paths.repoDir, ".git"))) {
+    await rm(paths.repoDir, { recursive: true, force: true });
+    await runCmd(
+      "git",
+      ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "clone", "--no-tags", "--quiet", `https://github.com/${repo}.git`, paths.repoDir],
+      30 * 60_000,
+    );
+  }
+  // Credentials for this clone only (the refinery and the verifier bridge push from it).
+  await runCmd("git", ["-C", paths.repoDir, "config", "--local", "--replace-all", "credential.helper", ""], 10_000);
+  await runCmd("git", ["-C", paths.repoDir, "config", "--local", "--add", "credential.helper", "!gh auth git-credential"], 10_000);
+  await runCmd("git", ["-C", paths.repoDir, "fetch", "--no-tags", "--quiet", "origin", `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`], 30 * 60_000);
+  await runCmd("git", ["-C", paths.repoDir, "cat-file", "-e", `${startSha}^{commit}`], 10_000);
+}
+
+async function swarmPreflight(input: typeof RunSwarmInput.Type, runId: string): Promise<typeof PreflightResult.Type> {
+  const block = (msg: string) => ({ blocked: msg, info: null });
+  if (!REPO_RE.test(input.repo) || input.repo.includes("..")) return block(`setup: repo "${input.repo}" is not owner/repo`);
+  const resolved = await resolveT3Project(input.project, input.repo);
+  if (!resolved.project) return block(resolved.error ?? `setup: could not resolve T3 project "${input.project}"`);
+  const models = await resolveModels(input.qaModel);
+  await runCmd("gh", ["auth", "status"], 15_000);
+  const meta = JSON.parse(await runCmd("gh", ["api", `repos/${input.repo}`], 20_000)) as {
+    default_branch?: string;
+    fork?: boolean;
+    parent?: { full_name?: string };
+  };
+  const defaultBranch = meta.default_branch ?? "main";
+  const trunk = defaultBranch;
+  const startSha = await runCmd("gh", ["api", `repos/${input.repo}/commits/${trunk}`, "--jq", ".sha"], 20_000);
+  if (!SHA_RE.test(startSha)) throw new Error(`unexpected SHA for ${input.repo}@${trunk}: ${startSha}`);
+
+  // Policy ceiling: AGENTS.md "## Merge rules" at startSha, never workflow input.
+  const agentsMd = await readAgentsMd(input.repo, startSha);
+  const rules = extractMergeRulesBlock(agentsMd);
+  if (!rules.found || !rules.block) return block(`policy: ${input.repo}@${trunk} has no "## Merge rules" section in AGENTS.md (owner-only applies)`);
+  const ruleProblems = mergeRulesProblems(rules);
+  if (ruleProblems.length > 0) {
+    return block(`policy: AGENTS.md "## Merge rules" on ${trunk} is invalid (${ruleProblems.join("; ")}); the strictest reading (owner-only) applies, so SWARM is not authorized`);
+  }
+  const keys = rules.keys;
+  if (keys.who !== "swarm") return block(`policy: AGENTS.md who is "${keys.who ?? "(missing)"}", not swarm; use run-epic`);
+  if (keys["deploy-on-merge"] !== "no") return block(`policy: SWARM requires deploy-on-merge: no (AGENTS.md says "${keys["deploy-on-merge"] ?? "(missing)"}")`);
+  const verify = (keys.verify ?? "").trim();
+  if (!verify) return block("policy: SWARM requires a pinned verify command in AGENTS.md ## Merge rules");
+  const upstreamRepo = keys["upstream-repo"]?.trim() || null;
+  const topology: "greenfield" | "oss-fork" = upstreamRepo || meta.fork ? "oss-fork" : "greenfield";
+  // Local verification is an explicit greenfield opt-in; forks always verify on a Boat VM.
+  const verifyLocation: "boat" | "local" = topology === "greenfield" && keys["verify-location"] === "local" ? "local" : "boat";
+  const parentName = meta.parent?.full_name ?? "";
+  const isT3Fork = /t3code/i.test(upstreamRepo ?? "") || /t3code/i.test(parentName) || /t3code/i.test(input.repo);
+  const qaIsolation = keys["qa-isolation"]?.trim() || null;
+
+  const vmSize: "small" | "medium" = input.vmSize ?? (topology === "oss-fork" ? "medium" : "small");
+  const maxWorkers = clampInt(input.maxWorkers, 1, MAX_WORKERS_CAP, DEFAULT_MAX_WORKERS);
+  // Spend budgets are never silently raised: a budget below the floor is an invalid launch.
+  if (input.maxVmCreates !== undefined && (!Number.isFinite(input.maxVmCreates) || input.maxVmCreates < 1)) {
+    return block(`setup: maxVmCreates must be >= 1 (got ${input.maxVmCreates})`);
+  }
+  if (input.maxVmMinutes !== undefined && (!Number.isFinite(input.maxVmMinutes) || input.maxVmMinutes < MIN_VM_MINUTES_BUDGET)) {
+    return block(`setup: maxVmMinutes must be >= ${MIN_VM_MINUTES_BUDGET} (got ${input.maxVmMinutes})`);
+  }
+  const maxVmCreates = clampInt(input.maxVmCreates, 1, MAX_VM_CREATES_CAP, DEFAULT_MAX_VM_CREATES);
+  const maxVmMinutes = clampInt(input.maxVmMinutes, MIN_VM_MINUTES_BUDGET, MAX_VM_MINUTES_CAP, DEFAULT_MAX_VM_MINUTES);
+
+  // Kit + pinned refinery.
+  const kitDir = locateKit();
+  if (!kitDir) return block("setup: t3-boat-kit checkout with scripts/refinery-land.mjs not found; set T3_KIT_DIR or sync the kit to ~/t3-workflow/repos/t3-boat-kit");
+  let kitSha: string | null = null;
+  try {
+    kitSha = await runCmd("git", ["-C", kitDir, "rev-parse", "HEAD"], 5_000);
+  } catch {
+    kitSha = null;
+  }
+  const nodeBin = await runCmd("sh", ["-c", "command -v node"], 5_000);
+  const nodeVersion = await runCmd(nodeBin, ["-p", "process.versions.node"], 10_000);
+  const [major, minor] = nodeVersion.split(".").map(Number);
+  if (major < 23 || (major === 23 && minor < 6)) return block(`setup: node >= 23.6 required for the refinery (found ${nodeVersion} at ${nodeBin})`);
+
+  // Host capacity.
+  const freeGb = await freeDiskGb(os.homedir());
+  if (freeGb < MIN_FREE_DISK_GB) return block(`capacity: only ${freeGb.toFixed(1)} GB free on the Mac mini; SWARM needs >= ${MIN_FREE_DISK_GB} GB`);
+
+  // t3boat launcher + size cap.
+  const runner = boatRunner();
+  if (!existsSync(runner)) return block(`setup: t3boat launcher ${runner} not found (set T3BOAT_RUN_SCRIPT)`);
+  const doctor = await boatCli(["doctor"], 120_000);
+  const report = doctor.json as { ok?: boolean; checks?: Array<{ name?: string; status?: string; detail?: string; fix?: string }>; settings?: { maxSize?: string } } | null;
+  if (!report || typeof report !== "object") return block(`setup: t3boat doctor gave no report: ${tailText(doctor.stderr || doctor.stdout, 800)}`);
+  if (report.ok !== true) {
+    const failing = (report.checks ?? []).filter((c) => c.status === "fail").map((c) => `${c.name}: ${c.detail}${c.fix ? ` (fix: ${c.fix})` : ""}`);
+    return block(`setup: t3boat doctor failed: ${failing.join("; ") || "see `run-mcp.sh doctor`"}`);
+  }
+  const boatMaxSize = report.settings?.maxSize ?? "small";
+  if (SIZES.indexOf(vmSize) > SIZES.indexOf(boatMaxSize)) {
+    return block(
+      `setup: vmSize ${vmSize} exceeds the t3boat cap T3BOAT_MAX_SIZE=${boatMaxSize}. Fix: add \`export T3BOAT_MAX_SIZE=${vmSize}\` to ~/t3boat-run/run-mcp.sh, or launch with vmSize "${boatMaxSize}".`,
+    );
+  }
+  const boatEnv = process.env.T3_SWARM_BOAT_ENV?.trim();
+  if (boatEnv) {
+    try {
+      await runCmd("boat", ["env", "add-repo", boatEnv, input.repo], 60_000);
+    } catch (e) {
+      return block(`setup: boat env add-repo ${boatEnv} ${input.repo} failed: ${errText(e)}`);
+    }
+  }
+
+  // Per-run Refinery clone + pinned kit copy (resumed runs keep using exactly this copy).
+  const paths = runPaths(input.repo, runId);
+  await prepareRefineryClone(input.repo, paths, trunk, startSha);
+  await mkdir(path.join(paths.runRoot, "kit", "scripts", "lib"), { recursive: true });
+  await copyFile(path.join(kitDir, "scripts", "refinery-land.mjs"), paths.kitScript);
+  await copyFile(path.join(kitDir, "scripts", "lib", "allowlist.mjs"), path.join(paths.runRoot, "kit", "scripts", "lib", "allowlist.mjs"));
+  await writeFile(paths.bridge, BOAT_VERIFY_BRIDGE, "utf8");
+  const refineryHash = await sha256File(paths.kitScript);
+
+  const plannerFork = topology === "oss-fork" && !models.plannerExplicit && models.planner.instanceId === "antigravity";
+  return {
+    blocked: null,
+    info: {
+      project: resolved.project,
+      defaultBranch,
+      trunk,
+      startSha,
+      topology,
+      upstreamRepo,
+      isT3Fork,
+      verify,
+      affectedVerify: keys["affected-verify"]?.trim() || null,
+      prepare: keys.prepare?.trim() || null,
+      verifyLocation,
+      labDirs: splitList(keys["lab-dirs"]),
+      qaIsolation,
+      mergeRulesBlock: rules.block,
+      vmSize,
+      maxWorkers,
+      maxVmCreates,
+      maxVmMinutes,
+      kitDir,
+      kitSha,
+      refineryHash,
+      nodeBin,
+      freeDiskGb: Math.round(freeGb * 10) / 10,
+      boatMaxSize,
+      models: {
+        profile: models.profile,
+        planner: plannerFork ? { ...models.planner, options: [{ id: "thought_level", value: "high" }] } : models.planner,
+        worker: models.worker,
+        workerEscalation: models.workerEscalation,
+        qaUi: models.qaUi,
+        qaSystems: models.qaSystems,
+        qaExplicit: models.qaExplicit,
+      },
+    },
+  };
+}
+
+// ---------- Plan validation (deterministic) ----------
+
+/**
+ * Deterministic plan check. `startFiles` is every file path in the startSha tree: testContractChanges
+ * must name exact pre-existing files, and on an oss-fork every allowlist entry outside lab-dirs must not
+ * name a directory there (with or without a trailing "/"), since it becomes an exact single-file entry.
+ */
+function validatePlan(
+  plan: PlanT,
+  opts: { maxWorkers: number; topology: string; labDirs: ReadonlyArray<string>; allowProtectedPaths: boolean; startFiles: ReadonlyArray<string> },
+): string[] {
+  const v: string[] = [];
+  const fileSet = new Set(opts.startFiles);
+  const lowerFiles = opts.startFiles.map((f) => f.toLowerCase());
+  const isDirAtStart = (e: string): boolean => {
+    const prefix = `${e.replace(/\/+$/, "").toLowerCase()}/`;
+    return lowerFiles.some((f) => f.startsWith(prefix));
+  };
+  const slices = plan.slices;
+  if (slices.length < 1) v.push("the plan has no slices");
+  if (slices.length > opts.maxWorkers) v.push(`the plan has ${slices.length} slices; the cap is maxWorkers = ${opts.maxWorkers}`);
+  for (const s of slices) {
+    if (!SLICE_SLUG_RE.test(s.slug)) v.push(`slice slug "${s.slug}" must match ${SLICE_SLUG_RE} (lowercase, digits, dashes, max 40)`);
+    if (RESERVED_SLUGS.has(s.slug)) v.push(`slice slug "${s.slug}" is reserved (${[...RESERVED_SLUGS].join(", ")})`);
+    if (!s.title.trim() || !s.goal.trim()) v.push(`slice ${s.slug} needs a title and a goal`);
+    if (s.acceptanceCriteria.length === 0) v.push(`slice ${s.slug} needs at least one acceptance criterion`);
+    for (const raw of s.allowlist) {
+      const e = normPath(raw);
+      if (e === "" || e === "." || e === "/" || e.startsWith("/") || e.split("/").includes("..")) {
+        v.push(`slice ${s.slug} allowlist entry "${raw}" must be a repo-relative file or directory`);
+        continue;
+      }
+      if (!opts.allowProtectedPaths && (isProtectedPath(e) || PROTECTED_RULES.some((r) => r.re.test(e.replace(/\/$/, ""))))) {
+        v.push(`slice ${s.slug} allowlist entry "${e}" is a protected path`);
+      }
+      if (opts.topology === "oss-fork" && !coveredBy(e, opts.labDirs) && (e.endsWith("/") || isDirAtStart(e))) {
+        v.push(
+          `slice ${s.slug} allowlist entry "${e}" names a directory outside lab-dirs (${opts.labDirs.join(", ") || "none declared"}); outside lab-dirs name single seam files only`,
+        );
+      }
+    }
+  }
+  for (const d of findDisjointViolations(slices)) v.push(d.message);
+  if (slices.filter((s) => s.isMigration).length > 1) v.push("at most one slice may be a migration slice");
+  if (slices.filter((s) => s.isDeps).length > 1) v.push("dependency changes must be hoisted into a single isDeps slice");
+  for (const t of plan.testContractChanges) {
+    const p = normPath(t);
+    if (!p || hasGlobChars(p) || p.endsWith("/") || !fileSet.has(p)) {
+      v.push(`testContractChanges entry "${t}" must be the exact path of a test file that exists at the start SHA (no directories, globs or new paths)`);
+    }
+  }
+  return v;
+}
+
+// ---------- Briefs ----------
+
+function sliceRulesText(slice: SliceT, ctx: { topology: string; labDirs: ReadonlyArray<string>; allowProtectedPaths: boolean }): string[] {
+  const split = splitAllowlist(slice.allowlist, ctx.topology, ctx.labDirs);
+  return [
+    "## Hard rules (the deterministic Refinery rejects violations; there is no negotiation)",
+    split.exact.length === 0
+      ? `- Edit ONLY these allowlisted paths (a directory entry covers everything below it): ${split.dir.join(", ")}`
+      : `- Edit ONLY these allowlisted paths: under lab-dirs ${split.dir.join(", ") || "(none)"} (a directory entry covers everything below it), and outside lab-dirs exactly these single files: ${split.exact.join(", ")}`,
+    "- Never edit AGENTS.md \"## Merge rules\".",
+    ctx.allowProtectedPaths
+      ? "- Protected paths are allowed for this run only because the owner said so; keep such edits minimal."
+      : "- Never edit protected paths: AGENTS.md, .github/**, root tsconfig*.json, root vitest.config.*, root eslint*, root biome.json, or package.json \"scripts\".",
+    slice.isDeps
+      ? "- You are the single authorized dependency slice: lockfile and package.json dependency changes are allowed; regenerate lockfiles with the package manager, never hand-edit them."
+      : "- Never change lockfiles or package.json dependency fields.",
+    "- Never delete, skip (it.skip / skipIf / .only), weaken, or rewrite pre-existing tests or snapshots. The Refinery re-runs the original version of every modified pre-existing test against your code.",
+    "- No case-only renames, no whitespace errors, no leftover conflict markers.",
+    ...(ctx.topology === "oss-fork"
+      ? [
+          `- OSS fork, additive-first: new code lives under lab-dirs (${ctx.labDirs.join(", ") || "none declared"}); touch upstream files only through minimal 1-5 line seams; never reformat, rename or refactor upstream files.`,
+        ]
+      : []),
+  ];
+}
+
+// ---------- Workflow ----------
+
+export default workflow(
+  "run-swarm",
+  {
+    version: 1,
+    payload: RunSwarmInput,
+    returns: RunSwarmResult,
+    concurrency: 4,
+    onEnd: (input, end) =>
+      Effect.gen(function* () {
+        const paths = runPaths(input.repo, end.id);
+        const ctx: VmContext = {
+          runId: end.id,
+          ledgerKey: `run-swarm/vms/${end.id}`,
+          spec: { repo: input.repo, ref: "", expectedSha: "", size: "small" },
+          limits: { maxVmCreates: 0, maxVmMinutes: 0 },
+          onChange: (l: VmLedger) => reviseSnapshot(end.id, (s) => ({ ...s, vms: vmCounts(l) })),
+        };
+        const result: { ok: boolean; failures: string[] } = yield* destroyAllVms(ctx);
+        const ledger: VmLedger = yield* readLedger(ctx);
+        // Keep the ledger while anything is unresolved, so the VM can be recovered; drop it when clean.
+        if (result.ok && ledger.leases.every((l) => l.state === "destroyed")) yield* ledgerEntry(ctx.ledgerKey).delete;
+        if (end.outcome !== "completed") {
+          yield* reviseSnapshot(end.id, (s) => ({ ...s, phase: "stopped", stopReason: end.reason ?? end.outcome }));
+        }
+        yield* safePromise("remove refinery clone", () => rm(paths.runRoot, { recursive: true, force: true }), () => undefined);
+        // Unresolved VMs (delete-failed, refused destroy, interrupted create): fail so T3 retries onEnd.
+        if (!result.ok) {
+          return yield* Effect.fail(new Error(`run-swarm ${end.id}: VM cleanup incomplete; leases kept in T3.store run-swarm/vms/${end.id}: ${result.failures.join("; ")}`));
+        }
+      }),
+  },
+  Effect.fn(function* (input, run) {
+    const cleanSlug = input.waveSlug.trim().replace(/^wave-/, "");
+    const tag = `wave-${cleanSlug}`;
+    yield* title(`[${tag}] ${input.title}`);
+    if (!WAVE_SLUG_RE.test(cleanSlug) || cleanSlug.includes("..")) {
+      return yield* stop(`setup: waveSlug "${input.waveSlug}" must match ${WAVE_SLUG_RE}`);
+    }
+
+    const pre = yield* step(
+      "preflight",
+      { returns: PreflightResult, retry: { times: 2, schedule: Schedule.exponential("2 seconds") } },
+      Effect.tryPromise({
+        try: () => swarmPreflight(input, run.id),
+        catch: (err: unknown) => new Error(`Preflight failed: ${errText(err)}`),
+      }),
+    );
+    if (pre.blocked !== null || pre.info === null) return yield* stop(pre.blocked ?? "preflight failed");
+    const info = pre.info;
+    const project = info.project;
+    const trunk = info.trunk;
+    const paths = runPaths(input.repo, run.id);
+    const pin = { nodeBin: info.nodeBin, refineryHash: info.refineryHash };
+    const refBase = `swarm/${cleanSlug}/${run.id}`;
+    const candidateRefShort = `${refBase}/candidate`;
+    const candidateRef = `refs/heads/${candidateRefShort}`;
+    const probeRef = `refs/heads/${refBase}/probe`;
+    const allowProtectedPaths = input.allowProtectedPaths === true;
+
+    yield* tags(["swarm", input.repo, cleanSlug, trunk]);
+    yield* subject(`https://github.com/${input.repo}/compare/${trunk}...${candidateRefShort}`);
+    yield* step(
+      "snapshot/preflight",
+      { returns: Schema.Void },
+      // Suspended: the clock is read only when the step runs, never while the body replays.
+      Effect.suspend(() =>
+        waveEntry(run.id).set({
+          version: 1,
+          revision: 1,
+          runId: run.id,
+          phase: "preflight",
+          trunk,
+          startSha: info.startSha,
+          candidateSha: null,
+          publishedSha: null,
+          slices: [],
+          qa: { round: 0, passed: null },
+          vms: { active: 0, parked: 0 },
+          stopReason: null,
+          updatedAt: new Date().toISOString(),
+        }),
+      ),
+    );
+    const snap = (name: string, f: (s: WaveSnapshot) => WaveSnapshot) =>
+      step(`snapshot/${name}`, { returns: Schema.Void }, reviseSnapshot(run.id, f));
+
+    const lockName = `repo-trunk:${input.repo.toLowerCase()}:${trunk}`;
+    return yield* within(
+      lockName,
+      { limit: 1 },
+      Effect.gen(function* () {
+        // Trunk may have moved while this run queued for the lock: re-pin, with the same policy.
+        const pinned = yield* step(
+          "pin-start",
+          { returns: Schema.Struct({ startSha: Schema.String, blocked: Schema.NullOr(Schema.String) }) },
+          Effect.tryPromise({
+            try: async () => {
+              const out = await runCmd("git", ["-C", paths.repoDir, "ls-remote", "origin", `refs/heads/${trunk}`], 60_000);
+              const tip = out.split(/\s+/)[0] ?? "";
+              if (!SHA_RE.test(tip)) throw new Error(`could not read origin/${trunk}: ${out}`);
+              if (tip === info.startSha) return { startSha: tip, blocked: null };
+              const rules = extractMergeRulesBlock(await readAgentsMd(input.repo, tip));
+              if (rules.block !== info.mergeRulesBlock) {
+                return { startSha: tip, blocked: `policy: AGENTS.md "## Merge rules" changed on ${trunk} (${info.startSha.slice(0, 12)} -> ${tip.slice(0, 12)}) while this wave queued; relaunch to re-read the policy` };
+              }
+              // Same section text, but a fenced or repeated heading may have been added around it.
+              const problems = mergeRulesProblems(rules);
+              if (problems.length > 0) {
+                return { startSha: tip, blocked: `policy: AGENTS.md "## Merge rules" on ${trunk} @ ${tip.slice(0, 12)} is invalid (${problems.join("; ")}); owner-only applies` };
+              }
+              await runCmd("git", ["-C", paths.repoDir, "fetch", "--no-tags", "--quiet", "origin", `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`], 30 * 60_000);
+              return { startSha: tip, blocked: null };
+            },
+            catch: (err: unknown) => new Error(`pin-start failed: ${errText(err)}`),
+          }),
+        );
+        if (pinned.blocked) return yield* stop(pinned.blocked);
+        const startSha = pinned.startSha;
+        if (startSha !== info.startSha) yield* snap("pin-start", (s) => ({ ...s, startSha }));
+
+        const vctx: VmContext = {
+          runId: run.id,
+          ledgerKey: `run-swarm/vms/${run.id}`,
+          spec: { repo: input.repo, ref: trunk, expectedSha: startSha, size: info.vmSize },
+          limits: { maxVmCreates: info.maxVmCreates, maxVmMinutes: info.maxVmMinutes },
+          onChange: (l: VmLedger) => reviseSnapshot(run.id, (s) => ({ ...s, vms: vmCounts(l) })),
+        };
+
+        const writeVerifierConfig = (lease: VmLease) =>
+          writeFile(
+            paths.verifierConfig,
+            JSON.stringify({
+              runner: boatRunner(),
+              sandboxId: lease.sandboxId,
+              workspacePath: lease.workspacePath,
+              remote: "origin",
+              probeRef,
+              verify: info.verify,
+              affectedVerify: info.affectedVerify,
+              prepare: info.prepare,
+              baseTest: input.baseTestCmd?.trim() || null,
+            }),
+            "utf8",
+          );
+
+        /**
+         * Creates, resumes or renews the run's dedicated keep-alive Boat verifier VM with a fresh minute
+         * reservation (atomic admission) and points the bridge at it. The returned budgetMinutes caps
+         * every verify, base-test and bisect timeout of the step that follows.
+         */
+        const ensureVerifier = (stepTag: string, desiredMinutes: number) =>
+          Effect.gen(function* () {
+            const out = yield* step(
+              `vm-ensure/verifier/${stepTag}`,
+              { returns: VmStepResult },
+              Effect.gen(function* () {
+                const res: VmStepOut = yield* ensureVm(vctx, "verifier", desiredMinutes, { create: true, keepAlive: true });
+                if (res.ok && res.lease) {
+                  const lease = res.lease;
+                  yield* promise("verifier config", () => writeVerifierConfig(lease));
+                }
+                return res;
+              }),
+            );
+            if (!out.ok) return yield* stop(vmStopReason(out, "Boat verifier VM"));
+            return out;
+          });
+        /** Verifier timeouts never outlive the verifier's reservation; local verification keeps the defaults. */
+        const capMs = (onBoat: boolean, budgetMinutes: number, defaultMs: number): number =>
+          onBoat ? Math.max(60_000, Math.min(defaultMs, (budgetMinutes - 2) * 60_000)) : defaultMs;
+        const procMs = (onBoat: boolean, budgetMinutes: number, defaultMs: number): number =>
+          onBoat ? Math.max(2 * 60_000, budgetMinutes * 60_000) : defaultMs;
+        const parkVerifier = (stepTag: string) => step(`vm-park/verifier/${stepTag}`, { returns: VmStepResult }, parkVm(vctx, "verifier"));
+
+        const verifyCmdFor = (onBoat: boolean, mode: "affected" | "full" | "verify") => {
+          if (onBoat) return `${shq(info.nodeBin)} ${shq(paths.bridge)} ${mode}`;
+          if (mode === "affected") return info.affectedVerify ?? info.verify;
+          if (mode === "full") return `export TURBO_FORCE=1 TURBO_CACHE=remote:r,local:r; ${info.verify}`;
+          return info.verify;
+        };
+        const baseTestCmdFor = (onBoat: boolean): string | null => {
+          const cmd = input.baseTestCmd?.trim();
+          if (!cmd) return null;
+          return onBoat ? `${shq(info.nodeBin)} ${shq(paths.bridge)} base-test {files}` : cmd;
+        };
+
+        // ---- Baseline health check (cached by SHA) ----
+        const baselineEntry = store.entry(
+          `run-swarm/baseline/${input.repo.toLowerCase()}/${startSha}`,
+          Schema.Struct({ ok: Schema.Boolean, verify: Schema.String, at: Schema.String }),
+        );
+        const cached = yield* step(
+          "baseline-cache",
+          { returns: Schema.Boolean },
+          Effect.map(baselineEntry.get, (o: any) => Option.isSome(o) && o.value.ok === true && o.value.verify === info.verify),
+        );
+        if (!cached) {
+          const onBoat = info.verifyLocation === "boat";
+          const budget = onBoat ? (yield* ensureVerifier("baseline", VERIFIER_FULL_MINUTES)).budgetMinutes : 0;
+          const baseline = yield* step(
+            "baseline",
+            { returns: Schema.Struct({ ok: Schema.Boolean, detail: Schema.String }) },
+            Effect.gen(function* () {
+              const r: Record<string, unknown> = yield* promise("verify-baseline", () =>
+                refinery(
+                  paths,
+                  pin,
+                  "verify-baseline",
+                  { sha: startSha, verifyCmd: verifyCmdFor(onBoat, "verify"), verifyTimeoutMs: capMs(onBoat, budget, FULL_VERIFY_TIMEOUT_MS) },
+                  procMs(onBoat, budget, FULL_VERIFY_TIMEOUT_MS + 10 * 60_000),
+                ),
+              );
+              const ok = r.verdict === "baseline-ok";
+              if (ok) yield* baselineEntry.set({ ok: true, verify: info.verify, at: new Date().toISOString() });
+              return { ok, detail: ok ? "" : refineryDetail(r) };
+            }),
+          );
+          if (onBoat) yield* parkVerifier("baseline");
+          if (!baseline.ok) {
+            return yield* stop(`baseline-red: ${input.repo}@${trunk} ${startSha} already fails the pinned verify; fix trunk first.\n${baseline.detail}`);
+          }
+        }
+
+        // ---- plan-wave ----
+        yield* snap("plan", (s) => ({ ...s, phase: "plan" }));
+        const worktree = { type: "worktree", baseRef: `origin/${trunk}`, startFromOrigin: true } as const;
+        const planRules = [
+          `- At most ${info.maxWorkers} slices; every slice runs in parallel on its own VM, so slices may NOT depend on each other (no dependsOn in this wave).`,
+          "- Allowlists are exact repo-relative files or directories (directories end with \"/\"), no globs, pairwise disjoint (case-insensitive), and as tight as possible.",
+          `- Slugs: lowercase letters, digits and dashes (max 40), unique; never ${[...RESERVED_SLUGS].join(", ")}.`,
+          "- At most one migration slice (isMigration). Any dependency/lockfile change goes into ONE dedicated slice with isDeps=true.",
+          allowProtectedPaths
+            ? "- Protected paths are allowed this run (owner override), but never AGENTS.md \"## Merge rules\"."
+            : "- Never allowlist protected paths: AGENTS.md, .github/, root tsconfig*.json, root vitest.config.*, root eslint*, root biome.json.",
+          "- testContractChanges: the exact paths of pre-existing test FILES (they must exist at the start SHA; no directories, no globs, no new files) this wave intentionally changes the contract of (rewrites or deletes). Every other modified pre-existing test is replayed unchanged against the new code.",
+          "- touchesUi: true if any slice changes UI, rendering or user-visible flows.",
+          ...(info.topology === "oss-fork"
+            ? [`- OSS fork: put new code under lab-dirs (${info.labDirs.join(", ") || "none declared"}); outside lab-dirs, allowlist single seam FILES only (1-5 line seams), never directories.`]
+            : []),
+        ];
+        const plan1 = yield* agent("plan-wave", {
+          project,
+          title: `[${tag}] Plan wave (${info.models.planner.model})`,
+          model: info.models.planner,
+          workspace: worktree,
+          runtimeMode: "full-access",
+          timeout: "30 minutes",
+          returns: WavePlan,
+          brief: [
+            `You are the SWARM wave planner for [${tag}] "${input.title}" in ${input.repo} (trunk ${trunk} @ ${startSha}, topology ${info.topology}).`,
+            `First run \`git fetch origin ${trunk} && git checkout --detach ${startSha}\` and confirm \`git rev-parse HEAD\` equals ${startSha}.`,
+            "",
+            "## Goal",
+            input.goal,
+            "",
+            "## Instructions",
+            "1. Read AGENTS.md, README and the relevant source. Do NOT edit, commit or push anything.",
+            "2. Split the goal into independent, disjoint slices that can be built in parallel and integrated in plan order.",
+            "3. For each slice give slug, title, goal, allowlist, acceptanceCriteria (testable), isMigration and isDeps.",
+            "",
+            "## Plan rules (checked mechanically)",
+            ...planRules,
+            "",
+            `Include this exact line in your final message before submitting: STATUS [${tag}] plan: complete`,
+          ].join("\n"),
+        });
+
+        const validationOpts = { maxWorkers: info.maxWorkers, topology: info.topology, labDirs: info.labDirs, allowProtectedPaths };
+        // Checked against the startSha tree of the per-run Refinery clone (exact files, directories).
+        const checkPlan = (name: string, candidate: PlanT) =>
+          step(
+            name,
+            { returns: Schema.Array(Schema.String) },
+            promise(name, async () => validatePlan(candidate, { ...validationOpts, startFiles: await treeFiles(paths.repoDir, startSha) })),
+          );
+        const firstCheck = yield* checkPlan("plan-validate", plan1.value);
+        let plan: PlanT = plan1.value;
+        if (firstCheck.length > 0) {
+          const fixed = yield* agent("plan-wave-fix", {
+            thread: plan1.thread,
+            timeout: "20 minutes",
+            returns: WavePlan,
+            brief: [
+              "The deterministic plan check rejected your wave plan. Fix exactly these violations and return the full corrected plan:",
+              ...firstCheck.map((v, i) => `${i + 1}. ${v}`),
+              "",
+              "## Plan rules",
+              ...planRules,
+              `Include this exact line in your final message before submitting: STATUS [${tag}] plan: corrected`,
+            ].join("\n"),
+          });
+          const secondCheck = yield* checkPlan("plan-validate-fix", fixed.value);
+          if (secondCheck.length > 0) return yield* stop(`policy: wave plan still invalid after one correction: ${secondCheck.join("; ")}`);
+          plan = fixed.value;
+        }
+        const slices: ReadonlyArray<SliceT> = plan.slices;
+        const testContractChanges = plan.testContractChanges.map(normPath).filter(Boolean);
+        if (plan.touchesUi && info.isT3Fork && !info.qaIsolation) {
+          return yield* stop(
+            "blocked: qa-isolation; this wave touches UI on a T3 Code / Electron fork but AGENTS.md declares no qa-isolation (T3CODE_HOME/--base-dir, ports, app id). Add `- qa-isolation: ...` to ## Merge rules so wave QA cannot touch ~/.t3 or the live app's single-instance lock.",
+          );
+        }
+        const qaModel = info.models.qaExplicit
+          ? info.models.qaUi
+          : plan.touchesUi && info.topology === "greenfield"
+            ? info.models.qaUi
+            : info.models.qaSystems;
+        // A dependency slice anywhere in the wave moves ALL verification of this wave (every slice's
+        // integration and Base-Test Replay, the stabilization fix, full verify and bisect) onto the Boat
+        // verifier: new postinstall scripts may run, and the candidate carries them for every later step.
+        const waveForcesBoatVerify = info.verifyLocation === "boat" || plan.slices.some((s) => s.isDeps);
+        yield* snap("planned", (s) => ({
+          ...s,
+          phase: "workers",
+          slices: slices.map((x) => ({ slug: x.slug, state: "planned", attempts: 0, commitSha: null })),
+        }));
+
+        // ---- Bounded parallel workers (one Boat VM per slice) ----
+        const branchFor = (slug: string, attempt: number) => `${refBase}/${slug}/a${attempt}`;
+        type WorkerOut = { slug: string; handoff: typeof WorkerHandoff.Type | null; failure: string | null; kind: string };
+
+        const workerFiber = (slice: SliceT) =>
+          Effect.gen(function* () {
+            const vm = yield* step(
+              `vm-create/${slice.slug}`,
+              { returns: VmStepResult },
+              ensureVm(vctx, slice.slug, WORKER_VM_MINUTES, { create: true, keepAlive: false }),
+            );
+            if (!vm.ok || !vm.lease) {
+              yield* snap(`work/${slice.slug}/vm-failed`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
+              return { slug: slice.slug, handoff: null, failure: vm.message, kind: vm.kind } as WorkerOut;
+            }
+            const lease = vm.lease;
+            // Fail closed: once any slot's create ended with an unknown outcome (a "creating" lease with no
+            // sandbox id and an error), no other worker starts; the wave stops as vm-recovery-ambiguous.
+            const gate = yield* step(
+              `vm-gate/${slice.slug}`,
+              { returns: Schema.Struct({ blocked: Schema.NullOr(Schema.String) }) },
+              Effect.map(readLedger(vctx), (l: VmLedger) => {
+                const u = l.leases.find((x) => x.ownerRunId === vctx.runId && x.state === "creating" && !x.sandboxId && x.error !== null);
+                return { blocked: u ? `slot ${u.slotId} has an unresolved VM create (${u.error}); ${slice.slug} did not start` : null };
+              }),
+            );
+            if (gate.blocked !== null) {
+              yield* step(`vm-park/${slice.slug}/gate`, { returns: VmStepResult }, parkVm(vctx, slice.slug));
+              yield* snap(`work/${slice.slug}/vm-gate`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
+              return { slug: slice.slug, handoff: null, failure: gate.blocked, kind: "vm-recovery-ambiguous" } as WorkerOut;
+            }
+            yield* snap(`work/${slice.slug}/a1/start`, (s) => withSlice(s, slice.slug, { state: "working", attempts: 1 }));
+            const branch = branchFor(slice.slug, 1);
+            const res = yield* agent.try(`work/${slice.slug}/a1`, {
+              environment: lease.environmentId as string,
+              project: lease.projectId as string,
+              title: `[${tag}] ${slice.slug} a1 (${info.models.worker.model} / Boat)`,
+              model: info.models.worker,
+              runtimeMode: "full-access",
+              timeout: agentTimeout(vm.budgetMinutes, WORKER_TURN_MINUTES),
+              returns: WorkerHandoff,
+              brief: [
+                `You are a SWARM worker for slice \`${slice.slug}\` of [${tag}] in ${input.repo}. You run on an isolated Boat VM.`,
+                "",
+                "## Slice",
+                `Title: ${slice.title}`,
+                `Goal: ${slice.goal}`,
+                "Acceptance criteria:",
+                ...slice.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`),
+                "",
+                "## Steps",
+                `1. Confirm \`git rev-parse HEAD\` equals \`${startSha}\` (fetch origin and \`git checkout --detach ${startSha}\` if not). Stop with status "blocked" if you cannot.`,
+                `2. \`git switch -c ${branch}\`.`,
+                "3. Implement the slice directly and simply; no speculative abstractions.",
+                `4. Run scoped checks with the GitHub token removed: \`env -u GITHUB_TOKEN -u GH_TOKEN <cmd>\`. Pinned checks: ${info.affectedVerify ?? info.verify}.`,
+                `5. Commit, then \`git push origin HEAD:refs/heads/${branch}\`. Never push to ${trunk} or any other branch.`,
+                `6. Confirm \`git ls-remote origin refs/heads/${branch}\` equals \`git rev-parse HEAD\`, stop every background process (dev servers, watchers) you started, and return status "pushed", the branch and the exact 40-char headSha.`,
+                "",
+                ...sliceRulesText(slice, { topology: info.topology, labDirs: info.labDirs, allowProtectedPaths }),
+                "",
+                `Wave goal for context: ${input.goal}`,
+                `Include this exact line in your final message before submitting: STATUS [${tag}] work: ${slice.slug} a1 pushed`,
+              ].join("\n"),
+            });
+            yield* step(`vm-park/${slice.slug}/a1`, { returns: VmStepResult }, parkVm(vctx, slice.slug));
+            if (res.outcome !== "done") {
+              const quota = /quota|usage limit|rate.?limit|credit/i.test(res.reason);
+              yield* snap(`work/${slice.slug}/a1/failed`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
+              return { slug: slice.slug, handoff: null, failure: `worker failed: ${res.reason}`, kind: quota ? "quota" : "worker-failed" } as WorkerOut;
+            }
+            const h = res.value;
+            if (h.status !== "pushed" || !SHA_RE.test(h.headSha)) {
+              yield* snap(`work/${slice.slug}/a1/blocked`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
+              return { slug: slice.slug, handoff: null, failure: `worker blocked: ${h.blockedReason ?? h.summary}`, kind: "worker-blocked" } as WorkerOut;
+            }
+            yield* snap(`work/${slice.slug}/a1/pushed`, (s) => withSlice(s, slice.slug, { state: "parked" }));
+            return { slug: slice.slug, handoff: h, failure: null, kind: "ok" } as WorkerOut;
+          });
+
+        const workerOuts: ReadonlyArray<WorkerOut> = yield* Effect.all(slices.map(workerFiber), { concurrency: info.maxWorkers });
+        const ambiguousVm = workerOuts.find((w) => w.kind === "vm-recovery-ambiguous");
+        if (ambiguousVm) return yield* stop(`vm-recovery-ambiguous: worker VM for ${ambiguousVm.slug}: ${ambiguousVm.failure}`);
+        if (workerOuts.every((w) => w.handoff === null)) {
+          const hard = workerOuts.find((w) => w.kind === "capacity" || w.kind === "quota" || w.kind === "setup");
+          if (hard) return yield* stop(`blocked: ${hard.kind}; ${workerOuts.map((w) => `${w.slug}: ${w.failure}`).join("; ")}`);
+          return yield* stop(`all slices bounced: ${workerOuts.map((w) => `${w.slug}: ${w.failure}`).join("; ")}`);
+        }
+
+        // ---- Deterministic Refinery loop (sequential, fixed plan order) ----
+        yield* snap("refinery", (s) => ({ ...s, phase: "refinery" }));
+        let candidateSha = startSha;
+        const landedSlices: Array<{ slug: string; commitSha: string; attempts: number }> = [];
+        const bouncedSlices: Array<{ slug: string; reason: string; verdict: string; ref: string | null }> = [];
+        const workerRefs: Array<{ ref: string; sha: string; slug: string }> = [];
+        const verifierUsed = { value: false };
+
+        const landStep = (name: string, slice: { slug: string; title: string; allowlist: ReadonlyArray<string>; isDeps: boolean }, ref: string, sha: string, baseSha: string) =>
+          Effect.gen(function* () {
+            const onBoat = waveForcesBoatVerify;
+            let budget = 0;
+            if (onBoat) {
+              budget = (yield* ensureVerifier(name.replace(/\//g, "-"), VERIFIER_LAND_MINUTES)).budgetMinutes;
+              verifierUsed.value = true;
+            }
+            const before = candidateSha;
+            const { dir, exact } = splitAllowlist(slice.allowlist, info.topology, info.labDirs);
+            // Base-Test Replay always has a command: --base-test-cmd when set, else refinery-land.mjs
+            // replays the startSha version of every modified pre-existing test with --verify-cmd.
+            const baseTestCmd = baseTestCmdFor(onBoat);
+            const outcome = yield* step(
+              name,
+              { returns: LandOutcome },
+              Effect.tryPromise({
+                try: async () => {
+                  const r = await refinery(
+                    paths,
+                    pin,
+                    "integrate",
+                    {
+                      trunk,
+                      startSha,
+                      candidateRef,
+                      workerRef: `refs/heads/${ref}`,
+                      workerSha: sha,
+                      workerBaseSha: baseSha,
+                      waveSlug: cleanSlug,
+                      runId: run.id,
+                      sliceSlug: slice.slug,
+                      sliceTitle: slice.title,
+                      allowlist: dir,
+                      exactAllowlist: exact,
+                      testContractChanges,
+                      expectedCandidateSha: before,
+                      allowProtectedPaths,
+                      allowDepChanges: slice.isDeps,
+                      verifyCmd: verifyCmdFor(onBoat, "affected"),
+                      verifyTimeoutMs: capMs(onBoat, budget, AFFECTED_VERIFY_TIMEOUT_MS),
+                      ...(baseTestCmd ? { baseTestCmd, baseTestTimeoutMs: capMs(onBoat, budget, BASE_TEST_TIMEOUT_MS) } : {}),
+                    },
+                    procMs(onBoat, budget, AFFECTED_VERIFY_TIMEOUT_MS + BASE_TEST_TIMEOUT_MS + 30 * 60_000),
+                  );
+                  const verdict = String(r.verdict ?? "unknown");
+                  const ok = verdict === "integrated" || verdict === "already-integrated";
+                  const commitSha = typeof r.commitSha === "string" && SHA_RE.test(r.commitSha) ? r.commitSha : null;
+                  const cand = typeof r.candidateSha === "string" && SHA_RE.test(r.candidateSha) ? r.candidateSha : before;
+                  const detail = ok ? "" : verdict === "candidate-moved" ? `actual tip ${String(r.actualCandidateSha ?? r.candidateSha ?? "?")}` : refineryDetail(r);
+                  return { verdict, ok: ok && commitSha !== null, commitSha, candidateSha: ok ? cand : before, detail };
+                },
+                catch: (err: unknown) => new Error(`${name}: ${errText(err)}`),
+              }),
+            );
+            if (outcome.verdict === "candidate-moved") {
+              return yield* stop(
+                `candidate-moved: ${candidateRefShort} is no longer at ${before} while landing ${slice.slug} (${outcome.detail}); trunk untouched, inspect the candidate ref`,
+              );
+            }
+            return outcome;
+          });
+
+        for (const slice of slices) {
+          const out = workerOuts.find((w) => w.slug === slice.slug);
+          if (!out || !out.handoff) {
+            bouncedSlices.push({ slug: slice.slug, reason: out?.failure ?? "no worker result", verdict: out?.kind ?? "worker-failed", ref: null });
+            continue;
+          }
+          const a1Ref = branchFor(slice.slug, 1);
+          yield* snap(`land/${slice.slug}/a1/start`, (s) => withSlice(s, slice.slug, { state: "landing" }));
+          const land1 = yield* landStep(`land/${slice.slug}/a1`, slice, a1Ref, out.handoff.headSha, startSha);
+          if (land1.ok && land1.commitSha) {
+            candidateSha = land1.candidateSha;
+            landedSlices.push({ slug: slice.slug, commitSha: land1.commitSha, attempts: 1 });
+            workerRefs.push({ ref: a1Ref, sha: out.handoff.headSha, slug: slice.slug });
+            yield* snap(`land/${slice.slug}/a1/landed`, (s) => ({ ...withSlice(s, slice.slug, { state: "landed", commitSha: land1.commitSha }), candidateSha }));
+            continue;
+          }
+          const repairable = land1.verdict === "verify-fail" || land1.verdict === "test-integrity-reject";
+          if (!repairable) {
+            bouncedSlices.push({ slug: slice.slug, reason: land1.detail, verdict: land1.verdict, ref: a1Ref });
+            yield* snap(`land/${slice.slug}/a1/bounced`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
+            continue;
+          }
+
+          // One escalated repair on the slice's resumed VM, rebased on the current candidate.
+          yield* snap(`work/${slice.slug}/a2/start`, (s) => withSlice(s, slice.slug, { state: "repairing", attempts: 2 }));
+          // The verifier idles through the repair turn: park it so its reservation is released.
+          if (verifierUsed.value) yield* parkVerifier(`repair-${slice.slug}`);
+          const resumed = yield* step(
+            `vm-resume/${slice.slug}/a2`,
+            { returns: VmStepResult },
+            ensureVm(vctx, slice.slug, WORKER_VM_MINUTES, { create: false, keepAlive: false }),
+          );
+          if (resumed.kind === "vm-recovery-ambiguous") return yield* stop(vmStopReason(resumed, `repair VM for ${slice.slug}`));
+          if (!resumed.ok || !resumed.lease) {
+            bouncedSlices.push({ slug: slice.slug, reason: `${land1.detail}\nrepair VM unavailable: ${resumed.kind}: ${resumed.message}`, verdict: land1.verdict, ref: a1Ref });
+            yield* snap(`land/${slice.slug}/a2/no-vm`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
+            continue;
+          }
+          const repairBase = candidateSha;
+          const a2Ref = branchFor(slice.slug, 2);
+          const repair = yield* agent.try(`work/${slice.slug}/a2`, {
+            environment: resumed.lease.environmentId as string,
+            project: resumed.lease.projectId as string,
+            title: `[${tag}] ${slice.slug} a2 repair (${info.models.workerEscalation.model} / Boat)`,
+            model: info.models.workerEscalation,
+            runtimeMode: "full-access",
+            timeout: agentTimeout(resumed.budgetMinutes, WORKER_TURN_MINUTES),
+            returns: WorkerHandoff,
+            brief: [
+              `You are the escalated repair worker (attempt 2) for slice \`${slice.slug}\` of [${tag}] in ${input.repo}, on the slice's resumed Boat VM.`,
+              `The deterministic Refinery bounced attempt 1 (\`${a1Ref}\` @ ${out.handoff.headSha}) with verdict \`${land1.verdict}\`:`,
+              "```",
+              land1.detail,
+              "```",
+              "",
+              "## Steps",
+              repairBase === startSha
+                ? `1. \`git fetch origin ${trunk} ${a1Ref}\`; no slice has landed yet, so the wave candidate is still trunk's start SHA \`${repairBase}\` (there is no candidate branch to fetch).`
+                : `1. \`git fetch origin ${candidateRefShort} ${a1Ref}\`; the wave candidate is at \`${repairBase}\`.`,
+              `2. \`git switch -C ${a2Ref} ${repairBase}\` and confirm \`git rev-parse HEAD\` equals \`${repairBase}\`.`,
+              `3. Re-apply attempt 1: \`git diff ${startSha} ${out.handoff.headSha} | git apply --3way --index\`, then fix the failure above at its root.`,
+              `4. Run checks with \`env -u GITHUB_TOKEN -u GH_TOKEN\`: ${info.affectedVerify ?? info.verify}.`,
+              `5. Commit, \`git push origin HEAD:refs/heads/${a2Ref}\`, confirm the remote ref, stop background processes, and return status "pushed" with the exact 40-char headSha (status "blocked" if it cannot be fixed inside the rules).`,
+              "",
+              `Slice goal: ${slice.goal}`,
+              ...sliceRulesText(slice, { topology: info.topology, labDirs: info.labDirs, allowProtectedPaths }),
+              `Include this exact line in your final message before submitting: STATUS [${tag}] work: ${slice.slug} a2 pushed`,
+            ].join("\n"),
+          });
+          yield* step(`vm-park/${slice.slug}/a2`, { returns: VmStepResult }, parkVm(vctx, slice.slug));
+          if (repair.outcome !== "done" || repair.value.status !== "pushed" || !SHA_RE.test(repair.value.headSha)) {
+            const why = repair.outcome !== "done" ? repair.reason : repair.value.blockedReason ?? repair.value.summary;
+            bouncedSlices.push({ slug: slice.slug, reason: `${land1.detail}\nrepair a2 did not push: ${why}`, verdict: land1.verdict, ref: a1Ref });
+            yield* snap(`land/${slice.slug}/a2/no-push`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
+            continue;
+          }
+          const land2 = yield* landStep(`land/${slice.slug}/a2`, slice, a2Ref, repair.value.headSha, repairBase);
+          if (land2.ok && land2.commitSha) {
+            candidateSha = land2.candidateSha;
+            landedSlices.push({ slug: slice.slug, commitSha: land2.commitSha, attempts: 2 });
+            workerRefs.push({ ref: a1Ref, sha: out.handoff.headSha, slug: slice.slug });
+            workerRefs.push({ ref: a2Ref, sha: repair.value.headSha, slug: slice.slug });
+            yield* snap(`land/${slice.slug}/a2/landed`, (s) => ({ ...withSlice(s, slice.slug, { state: "landed", commitSha: land2.commitSha }), candidateSha }));
+          } else {
+            bouncedSlices.push({ slug: slice.slug, reason: land2.detail, verdict: land2.verdict, ref: a2Ref });
+            yield* snap(`land/${slice.slug}/a2/bounced`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
+          }
+        }
+
+        if (landedSlices.length === 0) {
+          return yield* stop(`all slices bounced: ${bouncedSlices.map((b) => `${b.slug} (${b.verdict})`).join("; ")}`);
+        }
+
+        // ---- Wave full verify (uncached) + bisect ----
+        const landedDeps = () => slices.some((s) => s.isDeps && landedSlices.some((l) => l.slug === s.slug));
+        const fullVerify = (name: string, allowBisect: boolean) =>
+          Effect.gen(function* () {
+            const onBoat = waveForcesBoatVerify;
+            const cand = candidateSha;
+            const bisect = allowBisect && landedSlices.length > 1;
+            let budget = 0;
+            if (onBoat) {
+              budget = (yield* ensureVerifier(name, bisect ? VERIFIER_BISECT_MINUTES : VERIFIER_FULL_MINUTES)).budgetMinutes;
+              verifierUsed.value = true;
+            }
+            return yield* step(
+              name,
+              { returns: FullVerifyOutcome },
+              Effect.tryPromise({
+                try: async () => {
+                  const verifyCmd = verifyCmdFor(onBoat, "full");
+                  if (!bisect) {
+                    const r = await refinery(
+                      paths,
+                      pin,
+                      "verify-baseline",
+                      { sha: cand, verifyCmd, verifyTimeoutMs: capMs(onBoat, budget, FULL_VERIFY_TIMEOUT_MS) },
+                      procMs(onBoat, budget, FULL_VERIFY_TIMEOUT_MS + 10 * 60_000),
+                    );
+                    const green = r.verdict === "baseline-ok";
+                    return { verdict: green ? "candidate-green" : "red", candidateSha: cand, kept: [], dropped: [], detail: green ? "" : refineryDetail(r) };
+                  }
+                  const r = await refinery(
+                    paths,
+                    pin,
+                    "bisect",
+                    { startSha, candidateSha: cand, candidateRef, verifyCmd, verifyTimeoutMs: capMs(onBoat, budget, FULL_VERIFY_TIMEOUT_MS) },
+                    procMs(onBoat, budget, BISECT_TIMEOUT_MS),
+                  );
+                  const verdict = String(r.verdict ?? "unknown");
+                  const list = (v: unknown) => (Array.isArray(v) ? (v as Array<Record<string, unknown>>) : []);
+                  return {
+                    verdict,
+                    candidateSha: typeof r.candidateSha === "string" && SHA_RE.test(r.candidateSha) ? r.candidateSha : cand,
+                    kept: list(r.keptSlices).map((k) => ({ slug: String(k.slug ?? ""), commitSha: String(k.commitSha ?? "") })),
+                    dropped: list(r.droppedSlices).map((d) => ({
+                      slug: String(d.slug ?? ""),
+                      reason: String(d.reason ?? "verify-fail"),
+                      detail: tailText(String(d.stderrTail ?? (Array.isArray(d.conflictedFiles) ? `conflicted: ${(d.conflictedFiles as string[]).join(", ")}` : "")), 1500),
+                    })),
+                    detail: verdict === "candidate-green" || verdict === "bisected" ? "" : refineryDetail(r),
+                  };
+                },
+                catch: (err: unknown) => new Error(`${name}: ${errText(err)}`),
+              }),
+            );
+          });
+
+        yield* snap("full-verify", (s) => ({ ...s, phase: "full-verify", candidateSha }));
+        const fv = yield* fullVerify("wave-full-verify", true);
+        if (fv.verdict === "bisected") {
+          for (const d of fv.dropped) {
+            const idx = landedSlices.findIndex((l) => l.slug === d.slug);
+            if (idx >= 0) landedSlices.splice(idx, 1);
+            const ref = workerRefs.filter((w) => w.slug === d.slug).pop()?.ref ?? null;
+            for (let i = workerRefs.length - 1; i >= 0; i--) if (workerRefs[i].slug === d.slug) workerRefs.splice(i, 1);
+            bouncedSlices.push({ slug: d.slug, reason: `wave full verify: ${d.detail}`, verdict: d.reason === "conflict" ? "conflict" : "verify-fail", ref });
+          }
+          for (const k of fv.kept) {
+            const l = landedSlices.find((x) => x.slug === k.slug);
+            if (l && SHA_RE.test(k.commitSha)) l.commitSha = k.commitSha;
+          }
+          candidateSha = fv.candidateSha;
+          yield* snap("full-verify/bisected", (s) => {
+            let next: WaveSnapshot = { ...s, candidateSha };
+            for (const d of fv.dropped) next = withSlice(next, d.slug, { state: "bounced", commitSha: null });
+            for (const k of fv.kept) next = withSlice(next, k.slug, { commitSha: k.commitSha });
+            return next;
+          });
+          if (landedSlices.length === 0) return yield* stop(`all slices bounced: wave full verify dropped every slice (${fv.dropped.map((d: { slug: string }) => d.slug).join(", ")})`);
+        } else if (fv.verdict === "red") {
+          for (const l of landedSlices.splice(0)) {
+            bouncedSlices.push({ slug: l.slug, reason: `wave full verify red: ${fv.detail}`, verdict: "verify-fail", ref: workerRefs.filter((w) => w.slug === l.slug).pop()?.ref ?? null });
+          }
+          return yield* stop(`all slices bounced: wave full verify is red on ${candidateSha}.\n${fv.detail}`);
+        } else if (fv.verdict === "bisect-failed") {
+          return yield* stop(`baseline-red: full verify could not isolate the failure (start SHA is red now): ${fv.detail}`);
+        } else if (fv.verdict !== "candidate-green") {
+          return yield* stop(`policy: wave full verify returned ${fv.verdict}: ${fv.detail}`);
+        }
+
+        // ---- Wave bookend QA (max 2 rounds, one stabilization fix through the Refinery) ----
+        if (verifierUsed.value) yield* parkVerifier("qa-r1");
+        const landedPlan = () => slices.filter((s) => landedSlices.some((l) => l.slug === s.slug));
+        const browserRule = !plan.touchesUi
+          ? "No UI changed: skip browser QA; verify with build, tests and code review."
+          : info.qaIsolation
+            ? `UI changed: run real browser QA on a dev server started in this worktree at exact HEAD. This repo requires QA isolation: export ${info.qaIsolation} before starting anything, never use ~/.t3 or the live app, and KILL every process you started before ending.`
+            : "UI changed: run real browser QA on a dev server started in this worktree at exact HEAD on a free port, confirm zero console/runtime errors, and KILL the dev server before ending.";
+        // UI waves on a T3 Code / Electron fork without qa-isolation stopped before workers started, so
+        // every UI wave that reaches QA must prove it ran browser QA.
+        const browserRequired = plan.touchesUi;
+        let qaPassed = false;
+        let qaRounds = 0;
+        let qaSha: string | null = null;
+        let openFindings: QaFindingT[] = [];
+        let lastProblems: string[] = [];
+        const followUpsToFile: QaFindingT[] = [];
+
+        for (let round = 1; round <= MAX_QA_ROUNDS; round++) {
+          qaRounds = round;
+          const roundSha = candidateSha;
+          yield* snap(`wave-qa-r${round}/start`, (s) => ({ ...s, phase: "wave-qa", candidateSha: roundSha, qa: { round, passed: null } }));
+          const qa = yield* agent(`wave-qa-r${round}`, {
+            project,
+            title: `[${tag}] Wave QA r${round} (${qaModel.model})`,
+            model: qaModel,
+            workspace: worktree,
+            runtimeMode: "full-access",
+            timeout: "45 minutes",
+            returns: QaVerdict,
+            brief: [
+              `You are the independent wave bookend QA (round ${round} of ${MAX_QA_ROUNDS}) for [${tag}] "${input.title}" in ${input.repo}.`,
+              `The integrated wave candidate is the exact commit \`${roundSha}\` on \`${candidateRefShort}\` (trunk ${trunk} @ ${startSha}).`,
+              "",
+              "## Setup",
+              `1. \`git fetch origin ${candidateRefShort} && git checkout --detach ${roundSha}\`; confirm \`git rev-parse HEAD\` equals \`${roundSha}\`.`,
+              "2. Do NOT edit, commit or push anything.",
+              "",
+              "## Authorized test contract changes (scrutinize these!)",
+              testContractChanges.length > 0
+                ? `The plan authorized contract changes to these pre-existing tests; confirm each change is justified by the goal and does not hide a regression: ${testContractChanges.join(", ")}`
+                : "None: no pre-existing test was supposed to change its contract.",
+              "",
+              "## What landed",
+              ...landedPlan().map((s) => `- ${s.slug}: ${s.title} (${s.goal}). Acceptance: ${s.acceptanceCriteria.join("; ")}`),
+              ...(bouncedSlices.length > 0 ? ["", `Bounced (NOT in this candidate, do not test): ${bouncedSlices.map((b) => b.slug).join(", ")}`] : []),
+              "",
+              "## Focus: the integrated feature works end to end, and real blockers only",
+              "- Run the build/typecheck/tests and exercise the real user flows across the landed slices together.",
+              "- `blocker`: broken build/tests, crash/white screen, security or data loss, or a core landed flow does not work.",
+              "- `major`: a concrete reproducible bug or broken acceptance criterion introduced by this wave.",
+              "- `minor` / `nit`: worthwhile polish only, in followUps. Never fail QA for contrived edge cases or style.",
+              `- Issues that reproduce identically on ${trunk} @ ${startSha} are pre-existing: followUps only.`,
+              "- verdict \"fail\" only when blockers or majors exist.",
+              "",
+              "## Browser QA",
+              browserRule,
+              browserRequired
+                ? "Browser QA is REQUIRED for this wave: set browserQaRan true only after you actually ran it; a UI wave without browser QA never passes."
+                : "Set browserQaRan true only if you actually ran browser QA.",
+              "",
+              round > 1 && openFindings.length > 0
+                ? `## Round ${round}: re-check these findings from round ${round - 1} first\n${openFindings.map((f, i) => `${i + 1}. [${f.severity}] ${f.title} (repro: ${f.repro})`).join("\n")}`
+                : "",
+              round > 1 ? `## Round ${round - 1} was not accepted because: ${lastProblems.join("; ")}` : "",
+              `Return headSha = ${roundSha} exactly. verdict "pass" only with zero blockers and zero majors. Include this exact line in your final message before submitting: STATUS [${tag}] wave-qa: round ${round} complete`,
+            ].join("\n"),
+          });
+          followUpsToFile.push(...qa.value.followUps);
+          // Strict acceptance: exact candidate SHA, verdict pass, no blockers, no majors, browser QA when required.
+          const problems = qaProblems(qa.value, { headSha: roundSha, browserRequired });
+          if (problems.length === 0) {
+            qaPassed = true;
+            qaSha = qa.value.headSha;
+            yield* snap(`wave-qa-r${round}/passed`, (s) => ({ ...s, qa: { round, passed: true } }));
+            break;
+          }
+          lastProblems = problems;
+          openFindings = [...qa.value.blockers, ...qa.value.majors];
+          if (round === MAX_QA_ROUNDS) {
+            yield* snap(`wave-qa-r${round}/failed`, (s) => ({ ...s, qa: { round, passed: false } }));
+            return yield* stop(`qa-failed: wave QA did not pass after ${round} round(s) on ${roundSha} (trunk untouched, candidate kept on ${candidateRefShort}): ${problems.join("; ")}`);
+          }
+          // A rejected result without findings (wrong headSha, "fail" with nothing listed, no browser QA)
+          // has nothing to fix: QA simply runs again on the same candidate.
+          if (openFindings.length === 0) continue;
+
+          // Stabilization: one escalated fix on a resumed worker VM, landed through the same Refinery guards.
+          const host = landedSlices[0].slug;
+          const resumed = yield* step(
+            `vm-resume/${host}/stabilize`,
+            { returns: VmStepResult },
+            ensureVm(vctx, host, WORKER_VM_MINUTES, { create: false, keepAlive: false }),
+          );
+          if (resumed.kind === "vm-recovery-ambiguous") return yield* stop(vmStopReason(resumed, "stabilization VM"));
+          if (!resumed.ok || !resumed.lease) return yield* stop(`qa-blocker: cannot resume a VM for the stabilization fix (${resumed.kind}: ${resumed.message})`);
+          const stabRef = `${refBase}/stabilize/a1`;
+          const unionAllow = [...new Set(landedPlan().flatMap((s) => s.allowlist.map(normPath)))];
+          const stabSlice = { slug: "stabilize", title: "Wave QA stabilization fix", goal: "Fix the wave QA findings", allowlist: unionAllow, acceptanceCriteria: [], isMigration: false, isDeps: landedDeps() };
+          const fix = yield* agent.try("stabilize/a1", {
+            environment: resumed.lease.environmentId as string,
+            project: resumed.lease.projectId as string,
+            title: `[${tag}] Stabilization fix (${info.models.workerEscalation.model} / Boat)`,
+            model: info.models.workerEscalation,
+            runtimeMode: "full-access",
+            timeout: agentTimeout(resumed.budgetMinutes, WORKER_TURN_MINUTES),
+            returns: WorkerHandoff,
+            brief: [
+              `You are the single stabilization fixer for [${tag}] in ${input.repo}, on a resumed Boat VM.`,
+              `Wave QA round ${round} found real issues on the integrated candidate \`${roundSha}\`. Fix ONLY these:`,
+              ...openFindings.map((f, i) => `${i + 1}. [${f.severity}] ${f.title}\n   Repro: ${f.repro}\n   Actual: ${f.actual}\n   Expected: ${f.expected}\n   Files: ${f.files.join(", ") || "see repro"}`),
+              "",
+              "## Steps",
+              `1. \`git fetch origin ${candidateRefShort}\`, \`git switch -C ${stabRef} ${roundSha}\`, confirm HEAD equals \`${roundSha}\`.`,
+              `2. Fix at the root, run checks with \`env -u GITHUB_TOKEN -u GH_TOKEN\`: ${info.affectedVerify ?? info.verify}.`,
+              `3. Commit, \`git push origin HEAD:refs/heads/${stabRef}\`, confirm the remote ref, stop background processes, return status "pushed" and the exact 40-char headSha.`,
+              "",
+              ...sliceRulesText(stabSlice, { topology: info.topology, labDirs: info.labDirs, allowProtectedPaths }),
+              `Include this exact line in your final message before submitting: STATUS [${tag}] stabilize: pushed`,
+            ].join("\n"),
+          });
+          yield* step(`vm-park/${host}/stabilize`, { returns: VmStepResult }, parkVm(vctx, host));
+          if (fix.outcome !== "done" || fix.value.status !== "pushed" || !SHA_RE.test(fix.value.headSha)) {
+            const why = fix.outcome !== "done" ? fix.reason : fix.value.blockedReason ?? fix.value.summary;
+            return yield* stop(`qa-blocker: the stabilization fix did not push (${why}); open findings: ${openFindings.map((f) => f.title).join("; ")}`);
+          }
+          const landFix = yield* landStep("land/stabilize/a1", stabSlice, stabRef, fix.value.headSha, roundSha);
+          if (!landFix.ok || !landFix.commitSha) {
+            return yield* stop(`qa-blocker: the stabilization fix was rejected by the Refinery (${landFix.verdict}): ${landFix.detail}`);
+          }
+          candidateSha = landFix.candidateSha;
+          workerRefs.push({ ref: stabRef, sha: fix.value.headSha, slug: "stabilize" });
+          const fv2 = yield* fullVerify(`wave-full-verify-r${round + 1}`, false);
+          if (fv2.verdict !== "candidate-green") {
+            return yield* stop(`qa-blocker: wave full verify is red after the stabilization fix on ${candidateSha}: ${fv2.detail}`);
+          }
+          if (verifierUsed.value) yield* parkVerifier(`qa-r${round + 1}`);
+        }
+        // Never publish without a strictly validated QA pass on the exact candidate being published.
+        if (!qaPassed || qaSha !== candidateSha) {
+          return yield* stop(`qa-failed: no validated wave QA pass on the candidate ${candidateSha} (last QA SHA ${qaSha ?? "none"}); trunk untouched`);
+        }
+
+        // ---- Follow-up issues (non-blocking findings) ----
+        const followUpIssues =
+          followUpsToFile.length === 0
+            ? []
+            : yield* step(
+                "file-followups",
+                { returns: Schema.Array(Schema.String) },
+                Effect.tryPromise({
+                  try: async () => {
+                    const existing = new Set<string>();
+                    try {
+                      const raw = await runCmd("gh", ["issue", "list", "--repo", input.repo, "--state", "all", "--search", `"[${tag}]" in:title`, "--json", "title", "--limit", "200"], 30_000);
+                      for (const i of JSON.parse(raw) as Array<{ title?: string }>) if (i.title) existing.add(i.title);
+                    } catch {
+                      // Listing is only a dedupe aid.
+                    }
+                    const created: string[] = [];
+                    const seen = new Set<string>();
+                    for (const item of followUpsToFile) {
+                      const key = item.title.trim().toLowerCase();
+                      if (!key || seen.has(key)) continue;
+                      seen.add(key);
+                      const issueTitle = `[${tag}] follow-up (${item.severity}): ${item.title}`.slice(0, 200);
+                      if (existing.has(issueTitle)) continue;
+                      const body = [
+                        `Follow-up filed automatically by wave [${tag}] (run ${run.id}) at candidate \`${qaSha ?? candidateSha}\` after ${qaRounds} wave QA round(s).`,
+                        "",
+                        `- **Severity:** \`${item.severity}\``,
+                        `- **Repro:** ${item.repro}`,
+                        `- **Actual:** ${item.actual}`,
+                        `- **Expected:** ${item.expected}`,
+                        `- **Files:** ${item.files.join(", ") || "n/a"}`,
+                      ].join("\n");
+                      const url = await runCmd("gh", ["issue", "create", "--repo", input.repo, "--title", issueTitle, "--body", body], 30_000);
+                      if (url) created.push(url);
+                    }
+                    return created;
+                  },
+                  catch: (err: unknown) => new Error(`file-followups failed: ${errText(err)}`),
+                }),
+              );
+
+        // ---- Atomic CAS publication (once per wave) ----
+        const finalCandidate = candidateSha;
+        yield* snap("publish", (s) => ({ ...s, phase: "publish", candidateSha: finalCandidate }));
+        const pub = yield* step(
+          "publish",
+          { returns: PublishOutcome },
+          Effect.tryPromise({
+            try: async () => {
+              const r = await refinery(
+                paths,
+                pin,
+                "publish",
+                {
+                  trunk,
+                  startSha,
+                  candidateSha: finalCandidate,
+                  candidateRef,
+                  workerRefsJson: workerRefs.map((w) => ({ ref: `refs/heads/${w.ref}`, sha: w.sha })),
+                },
+                20 * 60_000,
+              );
+              const verdict = String(r.verdict ?? "unknown");
+              return {
+                verdict,
+                publishedSha: typeof r.publishedSha === "string" && SHA_RE.test(r.publishedSha) ? r.publishedSha : null,
+                remoteSha: typeof r.remoteSha === "string" ? r.remoteSha : null,
+                warnings: Array.isArray(r.cleanupWarnings) ? (r.cleanupWarnings as unknown[]).map(String) : [],
+                detail: verdict === "published" || verdict === "already-published" ? "" : refineryDetail(r),
+              };
+            },
+            catch: (err: unknown) => new Error(`publish failed: ${errText(err)}`),
+          }),
+        );
+        if (pub.verdict === "trunk-moved") {
+          return yield* stop(`trunk-moved: origin/${trunk} is at ${pub.remoteSha ?? "?"}, not the wave start ${startSha}; the verified candidate stays on ${candidateRefShort} (${finalCandidate}) for recovery`);
+        }
+        if ((pub.verdict !== "published" && pub.verdict !== "already-published") || !pub.publishedSha) {
+          return yield* stop(`policy: publish returned ${pub.verdict}: ${pub.detail}`);
+        }
+        const publishedSha = pub.publishedSha;
+        const compareUrl = `https://github.com/${input.repo}/compare/${startSha}...${publishedSha}`;
+        yield* snap("published", (s) => ({ ...s, phase: "published", candidateSha: finalCandidate, publishedSha, qa: { round: qaRounds, passed: qaPassed } }));
+
+        // ---- Cleanup: destroy every VM, drop the probe ref and the per-run clone ----
+        const cleanup = yield* step(
+          "cleanup",
+          { returns: Schema.Struct({ ok: Schema.Boolean, failures: Schema.Array(Schema.String) }) },
+          Effect.gen(function* () {
+            const res: { ok: boolean; failures: string[] } = yield* destroyAllVms(vctx);
+            yield* safePromise(
+              "cleanup refs and clone",
+              async () => {
+                await runProc("git", ["-C", paths.repoDir, "push", "--quiet", "origin", `:${probeRef}`], { timeoutMs: 120_000 }).catch(() => undefined);
+                await rm(paths.runRoot, { recursive: true, force: true });
+              },
+              () => undefined,
+            );
+            return res;
+          }),
+        );
+
+        return {
+          outcome: bouncedSlices.length > 0 ? ("partial-land" as const) : ("landed" as const),
+          runId: run.id,
+          itemId: input.itemId,
+          attempt: input.attempt,
+          repo: input.repo,
+          waveSlug: cleanSlug,
+          trunk,
+          startSha,
+          candidateSha: finalCandidate,
+          publishedSha,
+          compareUrl,
+          landedSlices,
+          bouncedSlices,
+          testContractChanges,
+          qaSha,
+          qaPassed,
+          qaRounds,
+          followUpIssues,
+          cleanupOk: cleanup.ok,
+        };
+      }),
+    );
+  }),
+);

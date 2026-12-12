@@ -182,6 +182,15 @@ test("4b. waiting T3 workflow also blocks", (expect) => {
   expect(r.code === 1, `exit ${r.code}, expected 1`);
 });
 
+test("4b2. paused T3 workflow also blocks (it resumes on the version it started with)", (expect) => {
+  const home = newHome();
+  const r = sync(home, [], { MOCK_WF_PAUSED: JSON.stringify([{ runId: "p1", workflow: "run-swarm" }]) });
+  expect(r.code === 1, `exit ${r.code}, expected 1`);
+  expect(r.json?.result === "blocked-active-work", `result ${r.json?.result}`);
+  expect(JSON.stringify(r.json?.gate?.workflows?.active ?? []).includes("run-swarm:p1 (paused)"), `active ${JSON.stringify(r.json?.gate?.workflows)}`);
+  expect(Object.keys(snapshot(home)).length === 0, "blocked run wrote files");
+});
+
 test("4c. active Boat sandbox (via <home>/t3boat-run/run-mcp.sh) blocks with exit 1", (expect) => {
   const home = newHome();
   const dir = path.join(home, "t3boat-run");

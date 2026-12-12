@@ -1,0 +1,4 @@
+# provider/model, one per line, from orchestrator_capabilities
+codex/gpt-6.2-sol
+claudeAgent/claude-opus-5-5
+antigravity/gemini-4-neon

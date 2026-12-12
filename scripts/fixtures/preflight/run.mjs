@@ -9,7 +9,8 @@
 //   AGENTS.md -> --agents (absent: --agents none),
 //   protection*.json -> --protection each (none present: --protection unavailable),
 //   running*.json -> --running each.
-// expected.json: { row, result, exitCode, codes: [every finding code, any level], messageIncludes: [...] }.
+// expected.json: { row, result, exitCode, codes: [every finding code, any level], messageIncludes: [...],
+//   effectiveWho?: the merge policy that applies, swarmAuthorized?: whether SWARM is authorized }.
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -64,6 +65,12 @@ for (const name of fixtures) {
     if (run.status !== expected.exitCode) problems.push(`exit code ${run.status}, expected ${expected.exitCode}`);
     if (!sameSet(codes, expected.codes)) problems.push(`codes [${codes.join(", ")}], expected [${expected.codes.join(", ")}]`);
     for (const s of expected.messageIncludes ?? []) if (!text.includes(s)) problems.push(`no finding mentions ${JSON.stringify(s)}`);
+    if (expected.effectiveWho !== undefined && out.mergeRules?.effectiveWho !== expected.effectiveWho) {
+      problems.push(`effectiveWho ${out.mergeRules?.effectiveWho}, expected ${expected.effectiveWho}`);
+    }
+    if (expected.swarmAuthorized !== undefined && out.mergeRules?.swarmAuthorized !== expected.swarmAuthorized) {
+      problems.push(`swarmAuthorized ${out.mergeRules?.swarmAuthorized}, expected ${expected.swarmAuthorized}`);
+    }
     if (!/^STATUS \[[^\]]+\] /.test(out.status ?? "")) problems.push(`bad status line: ${out.status}`);
   }
   if (problems.length > 0) {

@@ -21,8 +21,14 @@ The runner passes `brief.md`, `queue.json`, `AGENTS.md`, `models.txt`, `tree.txt
 | `merge-rules-status-only-key` | `## Merge rules` has the optional `status-only-qa-exemption` key | ok, no findings, exit 0 |
 | `merge-rules-in-fence` | `## Merge rules` is inside a code fence | warn `merge-rules-in-fence`, exit 0 |
 | `merge-rules-two-headings` | `## Merge rules` appears twice | warn `merge-rules-duplicate`, exit 0 |
+| `merge-rules-duplicate-key` | `## Merge rules` repeats a key (`who: owner-only`, later `who: swarm`) | warn `merge-rules-duplicate-key` (plus `protection-unavailable`: SWARM is not authorized), `effectiveWho` owner-only, exit 0 |
 | `ci-not-required` | CI is not a required check (branch not protected, no rulesets) | warn `ci-not-required`, exit 0 |
 | `protection-unavailable` | Branch-protection data unavailable (`--protection unavailable`) | warn `protection-unavailable`, exit 0 |
 | `protection-forbidden` | Branch-protection data unavailable (API refused) | warn `protection-unavailable`, exit 0 |
 | `queue-manager-set` | `queue.json` names its single writer (`"manager": "claude"`) | ok, no findings, exit 0 |
 | `queue-manager-invalid` | `queue.json` has a blank `manager` | fix `queue-manager-invalid`, exit 3 |
+| `swarm-clean` | `who: swarm`, `deploy-on-merge: no`, pinned `verify`, protection data unavailable (no CI warning for SWARM) | ok, no findings, exit 0 |
+| `swarm-deploy-on-merge` | `who: swarm` with `deploy-on-merge: yes` | block `swarm-deploy-on-merge` (plus `swarm-not-authorized` and `protection-unavailable`), `swarmAuthorized` false, exit 1 |
+| `swarm-verify-missing` | `who: swarm` without a `verify` line | block `swarm-verify-missing` (plus `swarm-not-authorized` and `protection-unavailable`), `swarmAuthorized` false, exit 1 |
+| `swarm-empty-conditions` | `who: swarm` with an empty `conditions:` value | warn `merge-rules-bad-value`, `swarm-not-authorized` and `protection-unavailable`, `effectiveWho` owner-only, `swarmAuthorized` false, exit 0 |
+| `swarm-fork-keys` | OSS fork with `who: swarm` and every SWARM fork key, branch not protected | ok, no findings, exit 0 |

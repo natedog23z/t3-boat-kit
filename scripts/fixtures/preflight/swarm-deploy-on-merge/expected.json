@@ -1,0 +1,15 @@
+{
+  "row": "who: swarm with deploy-on-merge: yes",
+  "result": "block",
+  "exitCode": 1,
+  "codes": [
+    "swarm-deploy-on-merge",
+    "swarm-not-authorized",
+    "protection-unavailable"
+  ],
+  "messageIncludes": [
+    "SWARM mode requires deploy-on-merge: no"
+  ],
+  "effectiveWho": "owner-only",
+  "swarmAuthorized": false
+}

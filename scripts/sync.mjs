@@ -8,10 +8,11 @@
 //
 // What it does, in order:
 //   1. Active-work gate (skipped only with --force). Boat sandboxes: `<home>/t3boat-run/run-mcp.sh list`
-//      (JSON `sandboxes`), when that file exists. T3 workflows: `t3 workflow list --status running|waiting
-//      --json`, when a t3 binary is found. Any non-empty list blocks. A check that errors fails closed.
+//      (JSON `sandboxes`), when that file exists. T3 workflows: `t3 workflow list --status
+//      running|waiting|paused --json`, when a t3 binary is found (a paused run resumes on the version it
+//      started with, so it blocks a reload too). Any non-empty list blocks. A check that errors fails closed.
 //      Test overrides: T3_KIT_SYNC_BOAT_CHECK_CMD (run as-is) and T3_KIT_SYNC_WORKFLOW_CHECK_CMD
-//      (run with `--status <running|waiting> --json` appended), both through `sh -c`.
+//      (run with `--status <running|waiting|paused> --json` appended), both through `sh -c`.
 //   2. Git (only with --channel or --ref): refuses a dirty checkout, fetches origin, and detaches at the
 //      newest v* tag (stable), origin/main (main) or the given tag / SHA. --skip-git (the default) syncs
 //      the checkout as it is.
@@ -216,7 +217,8 @@ function checkWorkflows(home) {
   const t3 = override ? null : findT3(home);
   if (!override && !t3) return { status: "skipped", detail: "no t3 binary found", active: [] };
   const active = [];
-  for (const status of ["running", "waiting"]) {
+  // A paused run resumes later on the workflow version it started with, so it blocks a reload too.
+  for (const status of ["running", "waiting", "paused"]) {
     const r = override
       ? run("sh", ["-c", `${override} --status ${status} --json`])
       : run(t3, ["workflow", "list", "--status", status, "--json"]);

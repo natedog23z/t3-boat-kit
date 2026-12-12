@@ -1,16 +1,18 @@
 # t3-boat-kit
 
-Single source of truth for the **Claude Projects → T3 Code Workflows → Boat.dev** coding workflow, watched from **Vercel Board (`t3-board`)** and kept current by **`t3-kit-mcp`**. The kit holds the canonical T3 workflows (`run-epic`, `save-queue`), the Claude manager templates and skill, the shared T3 agent skills, setup and update runbooks, and SHA-pinned versions of [`t3boat`](https://github.com/natedog23z/t3boat), [`t3-relay`](https://github.com/natedog23z/t3-relay) and [`t3-board`](https://github.com/natedog23z/t3-board).
+Single source of truth for the **Claude Projects → T3 Code Workflows → Boat.dev** coding workflow, watched from **Vercel Board (`t3-board`)** and kept current by **`t3-kit-mcp`**. The kit holds the canonical T3 workflows (`run-epic`, `run-swarm`, `sync-upstream`, `save-queue`), the Claude manager templates and skill, the shared T3 agent skills, setup and update runbooks, and SHA-pinned versions of [`t3boat`](https://github.com/natedog23z/t3boat), [`t3-relay`](https://github.com/natedog23z/t3-relay) and [`t3-board`](https://github.com/natedog23z/t3-board).
 
 ## How it works
 
 ![T3 Boat Kit workflow: Claude Projects start the save-queue and run-epic T3 workflows on an always-on Mac through T3 Connect; run-epic plans with Neon, builds with Opus 5.5 on a Boat.dev VM, runs Neon bookend QA, then merges (YOLO) or hands off (SAFE); t3-relay wakes Claude and feeds t3-board](./docs/workflow-flowchart.svg)
 
-1. You ask your repo's **Claude Project** to start an epic or a whole queue. Claude shows a 3-question Launch Card (Scope, Mode, Builder) and waits for an explicit **Launch**.
+1. You ask your repo's **Claude Project** to start an epic or a whole queue. Claude shows a 4-question Launch Card (Scope, Mode, Builder or, on SWARM repos, Workers & Budget, and QA reviewer) and waits for an explicit **Launch**.
 2. Claude writes `queue.json` to the repo's unprotected `t3-state` branch through the T3 workflow **`save-queue`** (no PR, no CI, no deploy), then starts the T3 workflow **`run-epic`** on your Mac through the T3 Connect connector.
 3. `run-epic` plans the epic, has it reviewed, builds it on a disposable [boat.dev](https://boat.dev) VM (or a local worktree), opens a Draft PR, runs independent QA (max 3 rounds), files follow-up issues, waits for CI, and then either squash-merges pinned to the exact head SHA (**YOLO**, `who: parent`) or hands the PR to you (**SAFE**, `who: owner-only`). Claude never merges.
 4. `t3-relay` forwards the workflow's end event to the project's Claude scheduled routine, which wakes a fresh thread to chain the next epic, and to **`t3-board`**, the Mission Control PWA that shows every stage live.
 5. **`t3-kit-mcp`** serves the latest Claude skill, prompts and workflow contracts to Claude (and optionally to T3 agents), so released kit changes reach your projects with no re-uploads.
+
+On a **SWARM** repo (`who: swarm`), waves skip PRs entirely: `run-swarm` builds disjoint slices in parallel on Boat VMs, lands them through the deterministic Refinery (`scripts/refinery-land.mjs`), runs an uncached full verify and wave QA, and publishes to trunk with one compare-and-swap push; `sync-upstream` merges green upstream commits into an open-source fork's lab branch. See [docs/plans/swarm-mode-spec.md](./docs/plans/swarm-mode-spec.md).
 
 Default models come from the `multi-model` profile (Antigravity Neon planner & bookend review/QA, Claude Opus 5.5 reviewer and builder). Pick `claude-codex` or `claude-only` in `~/.config/t3-workflow/local.json` instead; see [workflows/manifest.json](./workflows/manifest.json).
 
@@ -41,7 +43,7 @@ Replace `<RELEASE_TAG>` with the latest dated release tag in [CHANGELOG.md](./CH
 
 ### Target repo `AGENTS.md` merge rules
 
-Each target repository declares its standing merge ceiling in `AGENTS.md` (read from `origin/<default>` by `run-epic` and by the Claude manager) with one `## Merge rules` section. `who: parent` makes the repo **YOLO** (`run-epic` merges after green CI and QA); `who: owner-only` (or a missing section) makes it **SAFE** (you merge on GitHub). The template is the **Appendix** at the end of this README, shown without a code fence: paste it into `AGENTS.md` **without a code fence** (no ```` ``` ```` lines around it), once, with one value per key. A heading inside a code fence, a second heading or an unknown key makes the preflight script warn, and the strictest reading applies.
+Each target repository declares its standing merge ceiling in `AGENTS.md` (read from `origin/<default>` by `run-epic` and by the Claude manager) with one `## Merge rules` section. `who: swarm` makes the repo **SWARM** (`run-swarm` and `sync-upstream` publish to trunk with no PRs; needs `deploy-on-merge: no` and a `verify` command); `who: parent` makes it **YOLO** (`run-epic` merges after green CI and QA); `who: owner-only` (or a missing section) makes it **SAFE** (you merge on GitHub). The template is the **Appendix** at the end of this README, shown without a code fence: paste it into `AGENTS.md` **without a code fence** (no ```` ``` ```` lines around it), once, with one value per key. A heading inside a code fence, a second heading, an unknown key or a key written twice makes the preflight script warn, and the strictest reading applies: a repeated key never lets a later, looser line win (`who: owner-only` followed by `who: swarm` stays `owner-only`).
 
 If `## Merge rules` is missing or disagrees with a manager's ceiling, the stricter rule wins (missing section = `owner-only`), and nothing looser is ever pre-filled from a previous run. If `docs-only-qa-exemption` is omitted or `none`, `QA PASS` on the exact head SHA remains mandatory for all PRs, except a PR whose only changed file is the repo-root `queue.json` when `status-only-qa-exemption` is explicitly enabled. Both exemptions apply only to a PR that never had a QA verdict, and an unresolved `QA FAIL` on the current head always blocks.
 
@@ -62,8 +64,10 @@ This repository is canonical for `workflows/`, `claude/`, `skills/` and `grokbot
 - [UPDATE.md](./UPDATE.md) — Update runbook: `t3-kit-mcp` auto-updates, `scripts/sync.mjs`, companion repo pins, expiry checks
 - [versions.json](./versions.json) — Kit `release`, minimum tool versions (`node`, `t3`, `bun`) and pinned 40-char SHAs for `t3boat`, `t3-relay` and `t3-board`
 - `workflows/` — Canonical T3 Code workflows, installed into `~/.t3/workflows/` by `scripts/sync.mjs` (T3 hot-reloads them):
-  - [workflows/run-epic.ts](./workflows/run-epic.ts) — `run-epic` v3: one epic end to end, models from `local.json` profiles, Boat VM cleanup in `onEnd`
-  - [workflows/save-queue.ts](./workflows/save-queue.ts) — `save-queue` v1: writes `queue.json` to the orphan `t3-state` branch through the GitHub API
+  - [workflows/run-epic.ts](./workflows/run-epic.ts) — `run-epic` v4: one epic end to end (YOLO or SAFE), models from `local.json` profiles, the shared `repo-trunk` lock after preflight, Boat VM cleanup in `onEnd`
+  - [workflows/run-swarm.ts](./workflows/run-swarm.ts) — `run-swarm` v1: one SWARM wave (parallel Boat workers → Refinery → full verify → wave QA → one compare-and-swap push to trunk), returns `landed` or `partial-land`
+  - [workflows/sync-upstream.ts](./workflows/sync-upstream.ts) — `sync-upstream` v1: two-parent merge of a green upstream commit into a SWARM open-source fork's lab, then the mirror fast-forward
+  - [workflows/save-queue.ts](./workflows/save-queue.ts) — `save-queue` v2: writes `queue.json` to the orphan `t3-state` branch through the GitHub API, with an `expectedQueueBlobSha` compare-and-swap guard (`stale-queue-blob` on a lost race)
   - [workflows/manifest.json](./workflows/manifest.json) — Workflow contracts: versions, input/output schemas, outcomes, model profiles
 - `claude/` — Claude orchestrator (see [claude/README.md](./claude/README.md)):
   - [claude/project-instructions.md](./claude/project-instructions.md) — Slim `t3-kit-mcp` bootstrap, standalone instructions, Chief of Staff variant
@@ -82,6 +86,11 @@ This repository is canonical for `workflows/`, `claude/`, `skills/` and `grokbot
   - [scripts/fixtures/sync/](./scripts/fixtures/sync/run.mjs) — Sync fixtures; CI runs them with `node scripts/fixtures/sync/run.mjs`
   - [scripts/preflight.mjs](./scripts/preflight.mjs) — Epic preflight (Node ≥ 23.6, no dependencies): blocks on an allowlist overlap with a running epic, a second migration in flight or an unavailable model; asks for a brief fix on a missing allowlist path or a branch that breaks `branchPattern`; warns on malformed `## Merge rules`, CI not required, or unavailable branch-protection data. Inputs and usage: [run brief section 1](./grokbot/run-brief-template.md) and `node scripts/preflight.mjs --help`.
   - [scripts/fixtures/preflight/](./scripts/fixtures/preflight/README.md) — One fixture per finding with its expected result; CI runs them with `node scripts/fixtures/preflight/run.mjs`
+  - [scripts/refinery-land.mjs](./scripts/refinery-land.mjs) — SWARM's deterministic Refinery (`integrate`, `publish`, `bisect`, `verify-baseline`): policy and Base-Test Replay guards, candidate squash commits, exact-commit verify, compare-and-swap publish; one JSON verdict on stdout
+  - [scripts/lib/allowlist.mjs](./scripts/lib/allowlist.mjs) — Shared pure path helpers (case-folded allowlist overlap, glob rejection, `## Merge rules` block extraction) used by the preflight script and the Refinery
+  - [scripts/fixtures/refinery/run.mjs](./scripts/fixtures/refinery/run.mjs) — Offline Refinery fixtures; CI runs them with `node scripts/fixtures/refinery/run.mjs`
+- `docs/` — Plans and diagrams:
+  - [docs/plans/swarm-mode-spec.md](./docs/plans/swarm-mode-spec.md) — SWARM mode specification: mode ladder, owner enrollment, Refinery, `run-swarm` / `sync-upstream` contracts, Claude outer layer
 - `grokbot/` — **Legacy / optional** Grok Bot orchestrator (still maintained for existing users; sync with [GROKBOT_SYNC.md](./GROKBOT_SYNC.md)):
   - [grokbot/launch-presets.json](./grokbot/launch-presets.json) — Launch card presets, QA severity scale, browser safe-list, Boat VM ceilings
   - [grokbot/run-brief-template.md](./grokbot/run-brief-template.md) — Combined run brief and multi-epic queue template
@@ -93,8 +102,10 @@ This repository is canonical for `workflows/`, `claude/`, `skills/` and `grokbot
 
 Copy everything from the `## Merge rules` line below to the end of this file into the target repo's `AGENTS.md` exactly as it stands, without adding a code fence, then keep one value per key.
 
+`who: swarm` (direct-to-trunk SWARM mode, see [docs/plans/swarm-mode-spec.md](./docs/plans/swarm-mode-spec.md)) also requires `deploy-on-merge: no` and a `- verify: <command>` line (the pinned full verify command), or preflight blocks. SWARM repos may add these optional keys, one `- key: value` line each, after the lines below: `affected-verify` (a faster affected-only check), `verify-location` (`boat` or `local`), `prepare` (an owner-pinned prep command, such as a frozen-lockfile install, that the Boat verifier runs in the clean checkout before `verify`), and for open-source forks `upstream-repo`, `upstream-branch`, `mirror-branch`, `lab-dirs` and `qa-isolation`. Other repos leave all of them out.
+
 ## Merge rules
-- who: owner-only | manager-bot | parent
+- who: owner-only | manager-bot | parent | swarm
 - conditions: green required CI + QA PASS on exact 40-char head SHA, pinned squash merge
 - deploy-on-merge: yes | no
 - docs-only-qa-exemption: none | green CI only (at least one check) when every changed file is *.md or under docs/, excluding AGENTS.md, CLAUDE.md, and agent config/skills dirs (which always require QA PASS)
