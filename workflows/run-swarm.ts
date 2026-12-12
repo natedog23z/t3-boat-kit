@@ -1970,7 +1970,6 @@ async function prepareRefineryClone(repo: string, paths: RunPaths, trunk: string
 
 async function swarmPreflight(input: typeof RunSwarmInput.Type, runId: string): Promise<typeof PreflightResult.Type> {
   const block = (msg: string) => ({ blocked: msg, info: null });
-  if (!REPO_RE.test(input.repo) || input.repo.includes("..")) return block(`setup: repo "${input.repo}" is not owner/repo`);
   const resolved = await resolveT3Project(input.project, input.repo);
   if (!resolved.project) return block(resolved.error ?? `setup: could not resolve T3 project "${input.project}"`);
   const models = await resolveModels(input.qaModel);
@@ -2234,6 +2233,10 @@ export default workflow(
     yield* title(`[${tag}] ${input.title}`);
     const slugProblem = waveSlugProblem(cleanSlug);
     if (slugProblem) return yield* stop(`setup: waveSlug "${input.waveSlug}": ${slugProblem}`);
+
+    if (!REPO_RE.test(input.repo) || input.repo.includes("..")) return yield* stop(`setup: repo "${input.repo}" is not owner/repo`);
+    // Mission Control routes by the repo tag while preflight resolves the trunk.
+    yield* tags(["swarm", input.repo, cleanSlug]);
 
     const pre = yield* step(
       "preflight",

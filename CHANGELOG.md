@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- `run-swarm` now tags the repository before preflight so Mission Control can show the wave in its project tab during setup.
+
 - **SWARM-inclusive workflow flowchart and README:** [docs/workflow-flowchart.svg](./docs/workflow-flowchart.svg) is redrawn for the current kit: the 4-question Launch Card (Scope · Mode: SWARM / YOLO / SAFE · Workers & Budget or Builder · QA reviewer: Neon or Astra 6.3) with the first-run SWARM trunk and deployment check, `skill-rev: 8` and all four workflow contracts in `t3-kit-mcp`, `save-queue` v2 (CAS) and the shared `repo-trunk` lock, the PR path (`run-epic` v4, YOLO / SAFE) beside the direct-to-trunk path (`run-swarm` v1 with parallel Sonnet 5.5 workers on 1–6 Boat VMs, the deterministic Refinery, wave QA and one CAS publish; `sync-upstream` v1 for open-source forks), Boat.dev VM lifecycle, GitHub policy, state and deploy, `t3-relay` / `t3-board` (6-stage epic and 5-stage wave bars, **Partial land** badge) and local sync with host cleanup. It stays a self-contained SVG (no scripts, external fonts or URLs). [README.md](./README.md) `## How it works` covers both paths, and `## Layout` lists the flowchart.
 
 - **Optional host cleanup (#40).** [scripts/prune-host.mjs](./scripts/prune-host.mjs) previews or removes old, finished T3 worktrees and Refinery runs after live activity, Git and lock checks. Daily sync supports opt-in `--prune` behind both idle checks. CI runs offline pruning fixtures.

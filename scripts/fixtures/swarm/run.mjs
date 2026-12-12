@@ -339,6 +339,10 @@ section("workflow sources", () => {
     expect(/const MIN_FREE_DISK_GB = 20;/.test(src) && /diskStopMessage\(freeGb, MIN_FREE_DISK_GB/.test(src), `${name}: keeps the 20 GB disk stop`);
     expect(/classifyBoatError\("create", r\)/.test(src) && /classifyBoatError\("delete", second\)/.test(src), `${name}: create and delete use the op-aware classifier`);
   }
+  const preflight = swarm.indexOf('const pre = yield* step(');
+  const earlyTags = swarm.indexOf('yield* tags(["swarm", input.repo, cleanSlug])');
+  expect(earlyTags >= 0 && earlyTags < preflight, "Mission Control gets the repo tag before swarm preflight");
+  expect(swarm.includes('yield* tags(["swarm", input.repo, cleanSlug, trunk])', preflight), "resolved trunk keeps the repo tag");
   expect(/swarmRefBase[\s\S]*`t3-swarm\/\$\{cleanWaveSlug\(waveSlug\)\}\/\$\{runId\}`/.test(swarm), "run-swarm refs live under t3-swarm/<wave>/<run>");
   expect(/`t3-swarm\/sync\/\$\{runId\}`/.test(sync), "sync-upstream refs live under t3-swarm/sync/<run>");
   expect(/step\(`snapshot\/\$\{name\}`/.test(swarm), "run-swarm keeps snapshot/... step journaling in snap()");
