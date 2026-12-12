@@ -58,7 +58,7 @@ cd ~/t3-workflow/repos/t3-boat-kit
 ```
 
 What it does, in order:
-1. **Active-work gate (automatic).** It refuses (exit `1`) while any Boat sandbox exists (`~/t3boat-run/run-mcp.sh list`) or any T3 workflow run is `running` or `waiting` (`t3 workflow list --status <s> --json`), and a check that errors fails closed. `--force` skips the gate: manual emergencies only.
+1. **Active-work gate (automatic).** It refuses (exit `1`) while any Boat sandbox exists (`~/t3boat-run/run-mcp.sh list`) or any T3 workflow run is `running`, `waiting` or `paused` (`t3 workflow list --status <s> --json`), and a check that errors fails closed. `--force` skips the gate: manual emergencies only.
 2. **Git.** Refuses a dirty checkout, fetches `origin`, and detaches at the given SHA or tag (or the newest `v*` tag / `origin/main` with `--channel`).
 3. **Workflows.** Copies `workflows/*.ts` into `~/.t3/workflows/` (atomic temp file + rename, mode `0644`). T3 Code **hot-reloads** that folder: no restart. Your own workflows there are never touched.
 4. **Skills.** Symlinks each `skills/<name>` into `~/.agents/skills`, `~/.claude/skills` and `~/.codex/skills`; an existing non-symlink is reported `skipped`, never replaced.
@@ -73,6 +73,16 @@ Add `--json` for a machine-readable summary. Workflow runs already in flight kee
 ```
 
 Only opt in if you are comfortable taking each new release tag (and its companion repo pins) automatically. Exit code `3` means a companion repo's tests failed and it was rolled back; the log names it.
+
+### Optional host cleanup
+
+Preview #40 on the T3 host with `node scripts/prune-host.mjs --dry-run --json`. Omit `--dry-run` to delete eligible items. The default age is 24 hours (`--min-age-hours N`). Byte counts use logical file sizes excluding shared hardlinks. Actual free space may differ.
+
+- Under `~/.t3/worktrees/<repo>/`, Git removes clean worktrees with no commits ahead of their upstream. Without an upstream, HEAD must be reachable from a remote-tracking ref, main or master. Ignored files go with the worktree. An orphan must contain only a Git pointer to a missing worktree registration.
+- Under `~/t3-refinery/<owner>/<repo>/`, the script skips active run IDs and live locks. It skips any candidate containing symlinks. Use `--worktrees-dir` and `--refinery-dir` only for dedicated roots.
+- The script checks `t3 workflow list` and reads T3's local v2 SQLite state across projects. Unsettled or busy threads protect their paths. Any running, waiting or paused workflow holds all worktrees because the CLI omits their paths. Failed inspection stops cleanup. Only an explicit standalone `--include-caches` also removes old temporary files in `~/.npm/_cacache/tmp`.
+
+For daily cleanup, preview the plist with `scripts/install-sync-agent.sh --prune --dry-run`, then reinstall with `--prune` and your usual schedule and channel. Reinstall without `--prune` to disable cleanup. `sync.mjs --prune` requires both Boat and workflow checks to confirm idle before pruning, honors `--dry-run` and rejects `--force`. Workflow preflight never runs cleanup.
 
 ## 3. Verify
 

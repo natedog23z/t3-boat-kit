@@ -35,6 +35,8 @@ Replace `<RELEASE_TAG>` with the latest dated release tag in [CHANGELOG.md](./CH
 
   (or `--ref <40-char-sha> --all` to pin an exact commit). It moves the kit to the newest release tag, installs workflows and skills, and moves `t3boat`, `t3-relay` and `t3-board` to their `versions.json` pins (install + tests, rollback on failure, `t3-relay` restart; dirty checkouts are skipped). It refuses to run while a Boat sandbox or a T3 workflow run is active, and never overwrites your local config or Keychain secrets. The Chief of Staff's 07:00 check tells you when an update ships; [scripts/install-sync-agent.sh](./scripts/install-sync-agent.sh) optionally runs the sync daily at 05:00 when nothing is active. Or tell your coding agent: *"Follow `~/t3-workflow/repos/t3-boat-kit/UPDATE.md` to update my workflow kit to `<40-char-commit-sha>`."* See [UPDATE.md](./UPDATE.md).
 
+**Optional host cleanup (#40).** Preview with `node scripts/prune-host.mjs --dry-run`. Remove `--dry-run` to delete eligible T3 worktrees and Refinery run directories at least 24 hours old. Add `--prune` to `scripts/install-sync-agent.sh` for daily idle cleanup. See [UPDATE.md](./UPDATE.md#optional-host-cleanup) for the safety checks and limits.
+
 ## Customization
 
 - **Machine and account config** lives outside this repository in `~/.config/t3-workflow/local.json` (`0600`, including `modelProfile`), `~/t3boat-run/run-mcp.sh`, `~/.config/t3-relay/routes.json`, `~/t3-workflow/repos/t3-relay/.env` (`0600`) and the `t3-board` project's Vercel environment variables. Updates never overwrite these.
@@ -83,6 +85,8 @@ This repository is canonical for `workflows/`, `claude/`, `skills/` and `grokbot
 - `scripts/` — Tools the workflow runs:
   - [scripts/sync.mjs](./scripts/sync.mjs) — Installs workflows and skills locally behind an active-work gate, reports companion-repo drift and, with `--all`, updates drifted companion repos with tests and rollback (`--dry-run`, `--if-idle`, `--channel`, `--ref`, `--all`, `--no-restart`, `--check-only`, `--json`; `node scripts/sync.mjs --help`)
   - [scripts/install-sync-agent.sh](./scripts/install-sync-agent.sh) — Optional macOS LaunchAgent: `sync.mjs --channel stable --all --if-idle` daily at 05:00 (`--channel`, `--hour`, `--minute`, `--label`, `--dry-run`, `--uninstall`)
+  - [scripts/prune-host.mjs](./scripts/prune-host.mjs) — Standalone host cleanup, also available through `sync.mjs --prune`. Use `--dry-run --json` for a machine-readable preview.
+  - [scripts/fixtures/prune/](./scripts/fixtures/prune/run.mjs) — Offline pruning tests with temporary Git worktrees and synthetic T3 state. CI runs `node scripts/fixtures/prune/run.mjs`.
   - [scripts/fixtures/sync/](./scripts/fixtures/sync/run.mjs) — Sync fixtures; CI runs them with `node scripts/fixtures/sync/run.mjs`
   - [scripts/preflight.mjs](./scripts/preflight.mjs) — Epic preflight (Node ≥ 23.6, no dependencies): blocks on an allowlist overlap with a running epic, a second migration in flight or an unavailable model; asks for a brief fix on a missing allowlist path or a branch that breaks `branchPattern`; warns on malformed `## Merge rules`, CI not required, or unavailable branch-protection data. Inputs and usage: [run brief section 1](./grokbot/run-brief-template.md) and `node scripts/preflight.mjs --help`.
   - [scripts/fixtures/preflight/](./scripts/fixtures/preflight/README.md) — One fixture per finding with its expected result; CI runs them with `node scripts/fixtures/preflight/run.mjs`
