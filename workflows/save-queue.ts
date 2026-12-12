@@ -133,6 +133,32 @@ const gitBlobSha = (text: string): string => {
   return createHash("sha1").update(`blob ${body.length}\0`).update(body).digest("hex");
 };
 
+// Legacy history, epics and upstream syncs keep their existing status conventions.
+// A v2 wave stores a compact receipt. Full QA evidence stays on the T3 run.
+function waveQueueProblem(items: readonly unknown[]): string | null {
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object") continue;
+    const item = raw as Record<string, unknown>;
+    if (item.type !== "wave" || item.workflow === "run-epic" || !("acceptanceCriteria" in item)) continue;
+    const criteria = item.acceptanceCriteria;
+    const problem = `wave ${item.id}: `;
+    if (!Array.isArray(criteria) || !criteria.length || criteria.some((c) =>
+      typeof c?.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(c.id) || typeof c.text !== "string" || !c.text.trim() ||
+      !["browser", "runtime", "check", "inspection"].includes(c.proof)) ||
+      new Set(criteria.map((c) => c.id)).size !== criteria.length) return problem + "invalid frozen criteria";
+    if (["queued", "launching", "running", "blocked"].includes(String(item.status))) continue;
+    if (item.status !== "landed") return problem + "v2 waves can finish only as landed";
+    const verified = item.verifiedCriteria;
+    if (typeof item.runId !== "string" || !item.runId.trim() ||
+        typeof item.publishedSha !== "string" || !BLOB_SHA_RE.test(item.publishedSha) || item.qaSha !== item.publishedSha ||
+        !Array.isArray(verified) || verified.length !== criteria.length ||
+        !criteria.every((c) => verified.some((r) => r?.id === c.id && r.proof === c.proof))) {
+      return problem + "missing matching QA and publication receipt";
+    }
+  }
+  return null;
+}
+
 /**
  * Writes queue.json once. Throws StaleQueueBlob on a CAS conflict and a plain Error on anything
  * else (bad input, network, gh). `cas`: undefined = legacy v1, null = must not exist, string = exact blob SHA.
@@ -332,6 +358,16 @@ export default workflow(
     const branch = (input.branch ?? "t3-state").trim();
     yield* title(`Save queue.json (${input.repo}@${branch})`);
     yield* tags(["queue", input.repo]);
+
+    let items: unknown;
+    try {
+      items = JSON.parse(input.queueJson)?.items;
+    } catch {
+      return yield* stop("Invalid queue JSON");
+    }
+    if (!Array.isArray(items)) return yield* stop("queueJson must contain an items array");
+    const problem = waveQueueProblem(items);
+    if (problem) return yield* stop(problem);
 
     const cas = input.expectedQueueBlobSha;
     if (typeof cas === "string" && !BLOB_SHA_RE.test(cas)) {

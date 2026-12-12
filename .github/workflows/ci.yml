@@ -203,7 +203,9 @@ jobs:
         run: node scripts/fixtures/refinery/run.mjs
 
       - name: SWARM guard fixtures
-        run: node scripts/fixtures/swarm/run.mjs
+        run: |
+          node scripts/fixtures/swarm/run.mjs
+          node scripts/fixtures/swarm/completion.mjs
 
       - name: t3-kit-mcp typecheck and tests
         working-directory: mcp
