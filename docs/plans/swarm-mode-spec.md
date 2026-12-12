@@ -43,11 +43,14 @@ Both Astra 6.3 and Fable validated the core architecture (isolated parallel work
 SWARM never lets an agent authorize its own direct trunk pushes. Both topologies start with a **2-minute owner enrollment** committed directly by the owner:
 
 ### Use Case A: Greenfield Project From Zero (`topology: "greenfield"`)
-- **Enrollment (owner-committed baseline on `main`):**
+- **Deployment / Trunk Goal (confirmed with owner before enrolling or first SWARM launch):**
+  - **Direct on `main`:** SWARM publishes verified waves straight to `main` (zero GitHub clicks; hosts watching `main` auto-deploy straight to Production).
+  - **Staging/playtest trunk (for example `swarm-trunk` set as GitHub default branch):** SWARM publishes verified waves to `swarm-trunk` for zero-click Preview deployments; Production stays on `main` until the owner merges one promotion PR.
+- **Enrollment (owner-committed baseline on the chosen trunk):**
   1. Create repo + initial scaffold (or run foundation setup as a single `run-epic` SAFE PR so the owner reviews the skeleton).
   2. Commit `AGENTS.md` with `## Merge rules` (`who: swarm`, `deploy-on-merge: no`, `verify: <cmd>`, optional `affected-verify: <cmd>`), `tsconfig.json` (`forceConsistentCasingInFileNames: true`), and `queue.json` on `t3-state` (`manager: "claude"`).
-  3. Register the repo in T3 Code and attach it to Boat (`boat env add-repo`).
-- **Execution:** Waves run `run-swarm` targeting `main`, building disjoint feature slices in parallel and publishing atomically once per wave.
+  3. Register the repo in T3 Code and attach it to Boat on its trunk (`boat env add-repo <env> <owner>/<repo> --branch <trunk>`; on a shared env, prefer a dedicated one, see section 4, Preflight Guards).
+- **Execution:** Waves run `run-swarm` targeting the chosen trunk (`main` or staging trunk), building disjoint feature slices in parallel and publishing atomically once per wave.
 
 ### Use Case B: Big Open-Source Repo Fork (`topology: "oss-fork"`, e.g., T3 Code)
 - **Branch topology (resolves both policy authority and Boat boot-ref quirks):**
@@ -85,7 +88,7 @@ SWARM never lets an agent authorize its own direct trunk pushes. Both topologies
 - lab-dirs: src/lab/
 - qa-isolation: T3CODE_HOME=/tmp/t3-lab-qa PORT=3999 APP_ID=dev.t3.lab
 ```
-*(Greenfield repos omit the `upstream-*`, `mirror-branch`, `lab-dirs`, and `qa-isolation` keys and may set `verify-location: local`. `prepare:` is optional: an owner-pinned prep command (for example a frozen-lockfile install) that the Boat verifier runs in the clean checkout before `verify` / `affected-verify`; like `verify`, it comes only from `AGENTS.md` at `startSha`.)*
+*(Greenfield repos omit the `upstream-*`, `mirror-branch`, `lab-dirs`, and `qa-isolation` keys and may set `verify-location: local`. `prepare:` is optional: an owner-pinned prep command (for example a frozen-lockfile install) that the Boat verifier runs in the clean checkout before `verify` / `affected-verify`; like `verify`, it comes only from `AGENTS.md` at `startSha`. Under `verify-location: local`, `verify:`, `affected-verify:` and any custom Base-Test Replay command (`baseTestCmd`) run on the Mac mini in a fresh detached worktree of the exact SHA with **no `node_modules/`** and no Boat-only `prepare:` step (that runs only on the Boat verifier VM, never on the credentials Mac), so each command must be self-contained, for example `npm ci --prefer-offline --no-audit --silent && npm test`. Never symlink or copy a `node_modules/` into the worktree.)*
 
 **Hard Preflight & Refinery Invariants:**
 1. **Strictness order:** `owner-only` > `manager-bot` > `parent` > `swarm`. Missing/malformed section → `owner-only`. Malformed includes more than one `## Merge rules` heading, a heading inside a code fence, an unknown key, a missing required key (`who`, `conditions`, `deploy-on-merge`), a line that is not `- key: value`, and a **repeated key**: the first value is kept and the section is invalid, so `who: owner-only` followed by `who: swarm` never authorizes SWARM (`scripts/preflight.mjs` warns `merge-rules-duplicate-key`).
@@ -122,6 +125,14 @@ SWARM never lets an agent authorize its own direct trunk pushes. Both topologies
 - **Explicit spend ceilings:** Every wave Launch Card freezes `maxWorkers` (default 3 greenfield / 2–3 big fork), `vmSize`, `maxVmCreates` (e.g. 6), and `maxVmMinutes` (e.g. 180) so spend is explicitly bounded rather than relying on concurrency alone.
 
 
+### Preflight Guards (pilot hardening)
+Both `run-swarm` and `sync-upstream` run these before any VM is created. Each one stops cleanly with a `setup:`, `policy:` or `capacity:` reason that names the fix; none of them mutates shared state.
+- **Boat env branch (read-only):** the pinned `t3boat` CLI `create` takes no environment flag, so every VM clones from the account's default Boat environment, `base` (set `T3_SWARM_BOAT_ENV` only if the default env has another name; `local.json` `boatEnv` is the MCP `boatEnvironment` and is not what the CLI uses). Preflight runs `boat env info <env> --json` and requires `environment.selectedRepositories` to list the repo (`owner/repo`, case-insensitive) with `baseBranch` exactly equal to trunk. Otherwise it stops with `setup:` and the exact fix, `boat env add-repo <env> <owner>/<repo> --branch <trunk>`. That command mints a new env version and changes the branch for **every** user of the env, so on a shared env prefer a dedicated one. The workflows never run `add-repo` themselves, and an unknown response shape fails closed without echoing the env (it can hold variables, secret files and setup scripts).
+- **Ref namespace `t3-swarm/`:** working refs live under `refs/heads/t3-swarm/<waveSlug>/<runId>/...` (`candidate`, `probe`, `<slice>/a<n>`, `stabilize/a1`) and `refs/heads/t3-swarm/sync/<runId>/...` (`candidate`, `probe`). T3.store keys stay `run-swarm/...` and `sync-upstream/...`. Git cannot hold a branch and a namespace of the same name, so preflight lists origin's branches (`git ls-remote --heads`) and stops with `setup:` if any branch equals a namespace ancestor of the run refs (`t3-swarm`, `t3-swarm/<waveSlug>`, `t3-swarm/sync`, `t3-swarm/<…>/<runId>`), sits under a planned ref, or already exists inside the run namespace. `mirror-branch` must lie outside `t3-swarm/` (`policy:`). Every generated ref also passes `git check-ref-format`, and the wave slug is a letter or digit followed by up to 63 of `[A-Za-z0-9._-]`, with no `..`, no trailing `.` or `.lock`, and never `sync`.
+- **Stale remote-tracking refs (manual, targeted):** a clone that still tracks a deleted `origin/t3-swarm` (or an old `origin/swarm`, from before the rename) cannot fetch `t3-swarm/...` branches (`cannot lock ref ... exists`). The run itself is unaffected (preflight reads the remote, and the Refinery clone is fresh per run). In your own clone, fix it with `git remote prune origin`, or delete just that ref with `git update-ref -d refs/remotes/origin/t3-swarm`. The workflows never delete local branches or remote-tracking refs.
+- **Disk gate (20 GB):** preflight stops with `capacity:` below 20 GB free in the home volume, naming the measured free GB, the 20 GB floor and an inspection command (`du -sh ~/t3-refinery/*/*/* ~/.t3/worktrees/* 2>/dev/null | sort -h | tail -20`). Per-run clones under `~/t3-refinery/` belong to their runs (a finished run removes its own) and `~/.t3/worktrees/` holds T3 thread worktrees: remove only what you have confirmed is finished. The workflows never delete other runs' directories or worktrees.
+- **t3boat failure classification:** only a real non-zero exit is read. On `create`, a timeout or rejected call is always ambiguous (a VM may exist; the run stops `vm-recovery-ambiguous`), and an exit is `setup` (no VM left) only for a pre-create refusal or t3boat's stderr line `[t3boat] setup failed, sandbox deleted:`; `commit guard:` alone is not enough, and any deleting-failed, keeping, retained or orphan text overrides every setup match back to ambiguous. A returned `sandboxId` is always destroyed. On `delete`, only an exit with a sandbox-specific not-found (and no transport error) counts as already gone; a timeout or rejection is a failed cleanup.
+
 ### Model Allocation (default `multi-model` profile)
 Cross-family by design: the model that writes a slice never grades it, and the deterministic gate spends no tokens.
 
@@ -149,7 +160,7 @@ Resolved from the kit checkout at preflight (with kit SHA recorded in preflight 
 - **Non-zero exit** is reserved exclusively for unexpected script/infrastructure crashes (causing T3 to pause/retry the step rather than falsely bouncing a Node stack trace to a worker).
 
 ### Per-Slice Integration Pipeline (Target = `candidateSha`, NOT `origin/<trunk>`)
-Workers push to `refs/heads/swarm/<waveSlug>/<runId>/<sliceSlug>/a<attempt>` and return exact 40-char `headSha`. For each slice in deterministic order:
+Workers push to `refs/heads/t3-swarm/<waveSlug>/<runId>/<sliceSlug>/a<attempt>` and return exact 40-char `headSha`. For each slice in deterministic order:
 
 1. **Idempotency check:** Inspect `candidateSha` ancestry for a wave commit whose `Swarm-Run`, `Swarm-Slice` **and** `Swarm-Worker-Sha` trailers all match this slice. If present (crash-after-commit replay), return `already-integrated` with the existing commit SHA. With `--expected-candidate-sha` (the candidate the workflow last journaled), the tip must be exactly that SHA, or one squash commit whose parent is that SHA and whose three trailers match (`already-integrated`); any other tip returns `candidate-moved` (`expectedCandidateSha`, `actualCandidateSha`) and changes nothing.
 2. **Fetch & Pin:** Fetch exact ref and assert `rev-parse FETCH_HEAD === headSha` (guards against a worker's dangling background process pushing after turn end). Compute `diffBase = git merge-base <workerBaseSha> <headSha>`.
@@ -165,8 +176,8 @@ Workers push to `refs/heads/swarm/<waveSlug>/<runId>/<sliceSlug>/a<attempt>` and
    - Apply slice diff onto current `candidateSha` and create an **immutable candidate commit** `[wave-<waveSlug>/<sliceSlug>] <title>` with trailers (`Swarm-Wave`, `Swarm-Run`, `Swarm-Slice`, `Swarm-Worker-Sha`).
    - Because intra-wave allowlists are mechanically disjoint, a text conflict here is flagged as `conflict` (invariant violation) and bounced rather than invoking an ad-hoc Arbiter.
 6. **Stage 4 — Verify Exact Candidate Commit (`verify-fail` / `integrated`):**
-   - Push `candidateSha` to staging ref `refs/heads/swarm/<waveSlug>/<runId>/candidate`.
-   - Run pinned `affected-verify` (or `verify` on greenfield) against that **exact committed SHA** in a clean checkout (on the Boat verifier VM if `verify-location: boat`, or in a clean local checkout with process-group `kill -PGID` timeout if `local`), with `CI=1`.
+   - Push `candidateSha` to staging ref `refs/heads/t3-swarm/<waveSlug>/<runId>/candidate`.
+   - Run pinned `affected-verify` (or `verify` on greenfield) against that **exact committed SHA** in a clean checkout (on the Boat verifier VM if `verify-location: boat`, or in a clean local checkout with process-group `kill -PGID` timeout if `local`), with `CI=1`. A local checkout is a fresh detached worktree with no `node_modules/` and no `prepare:` run, so local `verify` / `affected-verify` / `baseTestCmd` must install what they need themselves (see section 3).
    - On pass → advance `candidateSha`, return `integrated`.
    - On fail → reset candidate ref to previous `candidateSha`, return `verify-fail` + stderr tail so the workflow can bounce the slice to its parked worker VM (rebased on the latest `candidateSha` via the staging ref, max 1–2 attempts).
 
@@ -236,15 +247,15 @@ After all slices settle onto `candidateSha`:
 ```
 
 **Durable Execution Flow (`run-swarm.ts`):**
-1. **`preflight`:** Acquire per-repo+trunk `within` lock (`limit: 1`), resolve T3 project & models, read `AGENTS.md` from `origin/<default>` (enforce `who: swarm`, `deploy-on-merge: no`, `verify`, `qa-isolation`), verify `T3BOAT_MAX_SIZE`, check Mac mini disk (>20 GB), record kit + `refinery-land.mjs` SHA, and run **baseline health check** on `startSha` (cached by SHA; stop as `baseline-red` if trunk is already broken).
-2. **`plan-wave`:** Single planner turn outputs `slices[]` (capped at `maxWorkers`, no intra-wave `dependsOn` in v1, max 1 migration slice, dependency adds hoisted into a single dedicated slice if any), `testContractChanges`, `touchesUi`. Deterministic post-check validates non-empty allowlists, no globs, case-folded disjointness (inlined pure overlap check, since T3 workflows only import `node:*`), and `lab-dirs` compliance for forks.
+1. **`preflight`:** Acquire per-repo+trunk `within` lock (`limit: 1`), resolve T3 project & models, read `AGENTS.md` from `origin/<default>` (enforce `who: swarm`, `deploy-on-merge: no`, `verify`, `qa-isolation`), verify `T3BOAT_MAX_SIZE`, check Mac mini disk (>= 20 GB), run the read-only Boat env branch check and the `t3-swarm/` ref namespace check (section 4, Preflight Guards), record kit + `refinery-land.mjs` SHA, and run **baseline health check** on `startSha` (cached by SHA; stop as `baseline-red` if trunk is already broken).
+2. **`plan-wave`:** Single planner turn outputs `slices[]` (capped at `maxWorkers`, no intra-wave `dependsOn` in v1, max 1 migration slice, dependency adds hoisted into a single dedicated slice if any), `testContractChanges`, `touchesUi`. **Cross-slice export contract:** whenever parallel slices share an interface (one slice imports, calls or tests a file another slice creates or edits), both slice goals spell out the same exact file path, exported symbol names and signatures; work that needs another slice's implementation (not just its contract) moves to a later wave. Deterministic post-check validates non-empty allowlists, no globs, case-folded disjointness (inlined pure overlap check, since T3 workflows only import `node:*`), and `lab-dirs` compliance for forks.
 3. **`work` (bounded parallel workers):** Launch `Effect.forEach` (`concurrency: maxWorkers`) with stable step names `work/<slice>/a1`, targeting each slice's Boat VM with a hard timeout (e.g., 45 min) and `blocked: quota` detection. On completion, verify remote ref exists at returned `headSha` and **park** the VM.
-4. **`land` (deterministic sequential Refinery loop):** Integrate completed slices in fixed plan order (`land/<slice>/a1`). Any `verify-fail` / `test-integrity-reject` bounces once (`work/<slice>/a2` on resumed VM rebased on staging ref → `land/<slice>/a2`).
+4. **`land` (deterministic sequential Refinery loop):** Integrate completed slices in fixed plan order (`land/<slice>/a1`). Any `verify-fail` / `test-integrity-reject` bounces once (`work/<slice>/a2` on resumed VM rebased on staging ref → `land/<slice>/a2`); the repair brief carries the slice goal **and** its `acceptanceCriteria`.
 5. **`full-verify` + `wave-qa`:** Run uncached `verify` on `candidateSha` (bisect & drop offender if red) → run Bookend QA (`qa-r1`, max 1 stabilization round + re-verify) → atomic CAS push to `origin/<trunk>` → destroy VMs → emit terminal `STATUS [wave-<waveSlug>] done: ...`.
 
 ### 6B. `workflows/sync-upstream.ts` (v1 — Dedicated OSS Fork Sync)
 Separate workflow so upstream sync never contorts `run-swarm`:
-1. **Preflight:** Read `upstream-repo`, `upstream-branch`, `mirror-branch`, and `lab` (`default`) from `AGENTS.md`. Select the **newest upstream commit with green CI** (never blindly `HEAD`). Verify `mirror-branch` is a strict ancestor of `upstreamSha` (refuse diverged/force-pushed mirror).
+1. **Preflight:** Read `upstream-repo`, `upstream-branch`, `mirror-branch`, and `lab` (`default`) from `AGENTS.md`. Select the **newest upstream commit with green CI** (never blindly `HEAD`). Verify `mirror-branch` is a strict ancestor of `upstreamSha` (refuse diverged/force-pushed mirror). `mirror-branch` must lie outside `t3-swarm/`; the same Boat env branch check, `t3-swarm/sync/<runId>` ref namespace check and 20 GB disk gate as `run-swarm` run before any VM (section 4, Preflight Guards).
 2. **Isolated Merge on Boat VM:** Because upstream sync routinely updates lockfiles and dependencies, run `git merge --no-ff <upstreamSha>` inside a Boat `medium` VM:
    - Detect conflicts via `git diff --name-only --diff-filter=U` (unmerged index).
    - Take upstream's lockfile and regenerate (never hand-merge lockfiles).
@@ -331,7 +342,7 @@ Do **not** rely on deterministic `T3.step()` blocks printing `STATUS` lines (the
    - `t3-relay`'s workflow enricher includes `waveSnapshot` in its workflow payload and change signature (preserving the existing restricted scalar payload sent to Claude routines).
 2. **Explicit `t3-board` Outcome Mapping & Wave Card:**
    - Update `t3-board`'s `src/lib/steps.ts` so `landed` → shipped, `partial-land` → warning/needs-attention, and stopped/failed runs → blocked (never falling through to `completed`).
-   - Set workflow `subject()` once to the branch-form Compare URL (`https://github.com/<repo>/compare/<trunk>...swarm/<waveSlug>/<runId>/candidate` while running; `compareUrl` in result once published).
+   - Set workflow `subject()` once to the branch-form Compare URL (`https://github.com/<repo>/compare/<trunk>...t3-swarm/<waveSlug>/<runId>/candidate` while running; `compareUrl` in result once published).
    - `t3-board` renders a **Wave Card** showing: `Preflight → Plan → Workers → Refinery → Full Verify → Wave QA → Published`, per-slice status pills driven by `waveSnapshot`, active/parked VM count, and the 1-tap Compare Diff button.
 3. **Human-Readable `STATUS` Lines:** Agent turns (`plan-wave`, `wave-qa`, final summary) emit standard `STATUS [wave-<slug>] <phase>: ...` ending with a terminal `STATUS [wave-<slug>] done: ...` so existing relay phase checks never flag finished waves as idle.
 

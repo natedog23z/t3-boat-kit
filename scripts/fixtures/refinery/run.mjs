@@ -6,7 +6,7 @@
 //
 // Every scenario builds its own throwaway world under the OS temp dir: a bare "remote.git", a
 // "seed" clone that pushes the baseline to main, a "refinery" clone the script runs in, and one
-// clone per worker that pushes its slice to refs/heads/swarm/w1/run1/<slice>/a1. Git runs with an
+// clone per worker that pushes its slice to refs/heads/t3-swarm/w1/run1/<slice>/a1. Git runs with an
 // isolated config (no global or system config), so your identity, hooks and signing settings are
 // never used. Covers docs/plans/swarm-mode-spec.md section 9 for Slice S1. Exits 1 on any failure.
 
@@ -149,7 +149,7 @@ const BASE_FILES = {
   "test/math.test.mjs": MATH_TEST,
 };
 
-const CANDIDATE = "swarm/w1/run1/candidate";
+const CANDIDATE = "t3-swarm/w1/run1/candidate";
 
 function makeWorld(name) {
   const dir = path.join(tmpRoot, name);
@@ -182,7 +182,7 @@ function worker(w, slice, { files = {}, run, index, base = w.startSha, message }
   if (index) index(dir);
   git(dir, "commit", "--quiet", "--allow-empty", "-m", message ?? `work on ${slice}`);
   const sha = git(dir, "rev-parse", "HEAD");
-  const ref = `swarm/w1/run1/${slice}/a1`;
+  const ref = `t3-swarm/w1/run1/${slice}/a1`;
   git(dir, "push", "--quiet", "--force", "origin", `HEAD:refs/heads/${ref}`);
   return { slice, ref, sha, base, dir };
 }

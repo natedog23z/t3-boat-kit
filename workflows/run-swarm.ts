@@ -52,9 +52,8 @@ const MAX_VM_CREATES_CAP = 50;
 const MAX_VM_MINUTES_CAP = 24 * 60;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const WAVE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const SLICE_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
-// Slice slugs that would collide with the run's own refs (refs/heads/swarm/<wave>/<run>/<name>) or VM slots.
+// Slice slugs that would collide with the run's own refs (refs/heads/t3-swarm/<wave>/<run>/<name>) or VM slots.
 const RESERVED_SLUGS = new Set(["candidate", "probe", "verifier", "stabilize", "sync"]);
 const SIZES = ["small", "medium", "large"];
 const INFRA_MARKER = "T3-SWARM-INFRA";
@@ -689,12 +688,211 @@ function asSandbox(raw: unknown): BoatSandbox | null {
   };
 }
 
-type BoatErrorKind = "capacity" | "setup" | "error";
+// <swarm-guards> Pure helpers shared verbatim by run-swarm.ts and sync-upstream.ts (keep the two copies
+// identical; scripts/fixtures/swarm/run.mjs extracts this block from both files and tests it offline).
 
-function classifyBoatError(text: string): BoatErrorKind {
-  if (/start limit:|concurrency limit|nextStartAt/i.test(text)) return "capacity";
-  if (/repo-not-on-boat-env|exceeds the cap|T3BOAT_MAX_SIZE|BOAT_API_KEY|T3BOAT_ALLOWED_OWNERS|not allowed/i.test(text)) return "setup";
+/** The t3boat / boat call a failure came from: only `create` may read t3boat's deletion confirmation. */
+type BoatOp = "create" | "resume" | "park" | "delete";
+
+/** A finished CLI call; a timeout or a rejected promise is reported as code -1 (or timedOut). */
+interface BoatOutcome {
+  code: number;
+  stdout: string;
+  stderr: string;
+  timedOut?: boolean;
+}
+
+/**
+ * capacity: refused before anything started (start or concurrency limit). setup: a configuration
+ * refusal after which no VM is left (or t3boat confirmed it deleted the VM). ambiguous: a VM may exist
+ * (timeout, rejected call, retained sandbox, failed deletion). already-gone: delete found no sandbox.
+ */
+type BoatErrorKind = "capacity" | "setup" | "error" | "ambiguous" | "already-gone";
+
+/** t3boat's own progress line once a failed setup's sandbox is confirmed deleted (anchored, stderr only). */
+const BOAT_SETUP_DELETED_RE = /^\[t3boat\] setup failed, sandbox deleted:/m;
+/** Any sign the sandbox survived a failure. Always wins over a setup match: cleanup is never bypassed. */
+const BOAT_RETAINED_RE =
+  /delete failed|failed to delete|deleting sandbox\b[^\n]*\bfailed|sandbox left behind|sandbox retained|keeping sandbox|still exists|orphan/i;
+const BOAT_CAPACITY_RE = /start limit:|concurrency limit|nextStartAt/i;
+const BOAT_SETUP_RE = /repo-not-on-boat-env|exceeds the cap|T3BOAT_MAX_SIZE|BOAT_API_KEY|T3BOAT_ALLOWED_OWNERS|not allowed/i;
+const BOAT_TRANSPORT_RE =
+  /proxyconnect|no such host|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|network|dial tcp|i\/o timeout|TLS handshake|\bdns\b|configuration|profile/i;
+const BOAT_NOT_FOUND_RE =
+  /sandbox(?:\s+[A-Za-z0-9._-]+)?\s+(?:not found|does not exist)|no such sandbox|no managed sandbox|(?:\b404\b[^\n]*sandbox|sandbox[^\n]*\b404\b)/i;
+
+/**
+ * Classifies a failed t3boat / boat call. Only a real non-zero exit (code > 0, not timed out) is read
+ * at all: a timeout or rejected promise is "ambiguous" on create (a VM may exist) and "error" on every
+ * other call (delete fails closed, never "already-gone").
+ */
+function classifyBoatError(op: BoatOp, r: BoatOutcome): BoatErrorKind {
+  const exited = r.code > 0 && r.timedOut !== true;
+  if (!exited) return op === "create" ? "ambiguous" : "error";
+  const text = `${r.stderr}\n${r.stdout}`;
+  if (op === "delete") return BOAT_NOT_FOUND_RE.test(text) && !BOAT_TRANSPORT_RE.test(text) ? "already-gone" : "error";
+  if (op === "create" && BOAT_RETAINED_RE.test(text)) return "ambiguous";
+  if (BOAT_CAPACITY_RE.test(text)) return "capacity";
+  if (op === "create" && BOAT_SETUP_DELETED_RE.test(r.stderr)) return "setup";
+  if (op === "create" || op === "resume") return BOAT_SETUP_RE.test(text) ? "setup" : "error";
   return "error";
+}
+
+/**
+ * Checks `boat env info <env> --json` for the repo and its clone branch. Returns null when the env
+ * clones `repo` from `trunk`, else a setup: message with the exact fix. Never quotes the env's contents
+ * (variables, secret files, setup scripts): an unknown response shape fails closed with no echo.
+ */
+function boatEnvRepoProblem(raw: unknown, boatEnv: string, repo: string, trunk: string): string | null {
+  const fix = `boat env add-repo ${boatEnv} ${repo} --branch ${trunk}`;
+  const shared = `(this mints a new version of the Boat environment "${boatEnv}" and changes what every sandbox on that env clones; if "${boatEnv}" is shared with other repos or branches, use a dedicated env instead)`;
+  const env = raw && typeof raw === "object" ? (raw as Record<string, unknown>).environment : null;
+  const rows = env && typeof env === "object" ? (env as Record<string, unknown>).selectedRepositories : null;
+  if (!env || typeof env !== "object" || !Array.isArray(rows)) {
+    return `setup: \`boat env info ${boatEnv} --json\` has an unknown response shape (no environment.selectedRepositories array); check the env by hand with \`boat env info ${boatEnv}\``;
+  }
+  const isDefault = (env as Record<string, unknown>).isDefault;
+  if (isDefault !== true) {
+    return isDefault === false
+      ? `setup: the Boat environment "${boatEnv}" is not the account's default environment (isDefault: false), but the pinned t3boat CLI always creates VMs against the default environment; set T3_SWARM_BOAT_ENV to the default env or update the default env on Boat`
+      : `setup: \`boat env info ${boatEnv} --json\` has an unknown response shape (environment.isDefault is not a boolean); check the env by hand with \`boat env info ${boatEnv}\``;
+  }
+  const want = repo.trim().toLowerCase();
+  let row: Record<string, unknown> | null = null;
+  for (const r of rows) {
+    if (!r || typeof r !== "object") {
+      return `setup: \`boat env info ${boatEnv} --json\` lists a repository entry of an unknown shape; check the env by hand with \`boat env info ${boatEnv}\``;
+    }
+    const name = (r as Record<string, unknown>).fullName;
+    if (typeof name === "string" && name.trim().toLowerCase() === want) row = r as Record<string, unknown>;
+  }
+  if (!row) return `setup: ${repo} is not on the Boat environment "${boatEnv}", so VMs cannot clone it. Fix: \`${fix}\` ${shared}`;
+  const branch = row.baseBranch;
+  if (typeof branch !== "string" || !branch) {
+    return `setup: the Boat environment "${boatEnv}" lists ${repo} without a baseBranch; check it with \`boat env info ${boatEnv}\` and fix it with \`${fix}\` ${shared}`;
+  }
+  if (branch !== trunk) {
+    return `setup: the Boat environment "${boatEnv}" clones ${repo} from branch "${branch}", not trunk "${trunk}", so every VM would start from the wrong branch. Fix: \`${fix}\` ${shared}`;
+  }
+  return null;
+}
+
+/** Why a wave slug cannot name `t3-swarm/<slug>/...` refs, or null. git check-ref-format still runs on every ref. */
+function waveSlugProblem(slug: string): string | null {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(slug)) return `"${slug}" must be a letter or digit followed by up to 63 letters, digits, ".", "_" or "-"`;
+  if (slug.includes("..")) return `"${slug}" must not contain ".."`;
+  if (slug.endsWith(".")) return `"${slug}" must not end with "."`;
+  if (/\.lock$/i.test(slug)) return `"${slug}" must not end with ".lock"`;
+  if (slug.toLowerCase() === "sync") return `"${slug}" is reserved for sync-upstream (t3-swarm/sync/...)`;
+  return null;
+}
+
+/** Branch refs from `git ls-remote --heads` output ("<sha>\t<ref>" lines). */
+function parseLsRemoteHeads(out: string): string[] {
+  const refs: string[] = [];
+  for (const line of out.split("\n")) {
+    const ref = line.split("\t")[1]?.trim();
+    if (ref && ref.startsWith("refs/heads/")) refs.push(ref);
+  }
+  return refs;
+}
+
+/**
+ * Refs that would make pushing one of `planned` fail or collide: the same ref, a namespace ancestor
+ * (a branch `t3-swarm` blocks `t3-swarm/x/...`), a descendant, or any ref already inside an `owned`
+ * namespace (the run's own prefix must be empty). Each message names the blocking ref.
+ */
+function refNamespaceConflicts(existing: ReadonlyArray<string>, planned: ReadonlyArray<string>, owned: ReadonlyArray<string> = []): string[] {
+  const out = new Set<string>();
+  for (const e of existing) {
+    for (const p of planned) {
+      if (e === p) out.add(`${e} already exists (it is one of this run's refs)`);
+      else if (p.startsWith(`${e}/`)) out.add(`${e} is a branch where this run needs the namespace ${e}/ (for ${p})`);
+      else if (e.startsWith(`${p}/`)) out.add(`${e} sits under ${p}, which this run must create as a branch`);
+    }
+    for (const o of owned) if (e.startsWith(`${o}/`)) out.add(`${e} already exists inside this run's namespace ${o}/`);
+  }
+  return [...out];
+}
+
+/** The remediation text for a namespace conflict found on origin before any VM is created. */
+function refConflictMessage(repo: string, conflicts: ReadonlyArray<string>): string {
+  const ref = /^refs\/heads\/(\S+)/.exec(conflicts[0] ?? "")?.[1] ?? "<branch>";
+  return (
+    `setup: ref namespace conflict on origin (${repo}): ${conflicts.join("; ")}. Git cannot hold a branch and a namespace of the same name, ` +
+    `so pushes would fail mid-run. Rename or delete the conflicting branch on origin (e.g. \`git push origin :${ref}\` once you have checked nobody needs it), then relaunch.`
+  );
+}
+
+/** The capacity stop for a Mac mini below the free-disk floor: measured, required, and where to look. */
+function diskStopMessage(freeGb: number, minGb: number, what: string): string {
+  return (
+    `capacity: only ${freeGb.toFixed(1)} GB free on the Mac mini; ${what} needs >= ${minGb} GB free in the home volume. ` +
+    "Inspect before deleting anything: `du -sh ~/t3-refinery/*/*/* ~/.t3/worktrees/* 2>/dev/null | sort -h | tail -20`. " +
+    "Per-run clones under ~/t3-refinery/ belong to their runs (a finished run removes its own), and ~/.t3/worktrees/ holds T3 thread worktrees: " +
+    "remove only what you have confirmed is finished, then relaunch."
+  );
+}
+// </swarm-guards>
+
+/** The wave slug without a leading "wave-" (the tag adds it back). */
+function cleanWaveSlug(waveSlug: string): string {
+  return waveSlug.trim().replace(/^wave-/, "");
+}
+
+/** The run's working-ref namespace on origin: t3-swarm/<wave>/<run> (candidate, probe, <slice>/a<n>). */
+function swarmRefBase(waveSlug: string, runId: string): string {
+  return `t3-swarm/${cleanWaveSlug(waveSlug)}/${runId}`;
+}
+
+/**
+ * The Boat environment every VM clones from must hold the repo on its trunk. Read-only: a shared env is
+ * never mutated here (no `boat env add-repo`); a missing repo or another baseBranch stops the run with
+ * the exact fix. t3boat's CLI `create` (the pinned t3boat) takes no environment flag, so VMs clone from
+ * the account's default Boat environment, "base"; T3_SWARM_BOAT_ENV names it only when the account's
+ * default env is called something else. (local.json `boatEnv` is the MCP boatEnvironment, which the CLI
+ * never passes, so it is not what VMs clone from.)
+ */
+async function boatEnvPreflight(repo: string, trunk: string): Promise<string | null> {
+  const boatEnv = process.env.T3_SWARM_BOAT_ENV?.trim() || "base";
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(boatEnv)) return `setup: T3_SWARM_BOAT_ENV "${boatEnv}" is not a Boat environment name`;
+  let r: ProcResult;
+  try {
+    r = await runProc("boat", ["env", "info", boatEnv, "--json", "--no-update"], { timeoutMs: 90_000 });
+  } catch {
+    return `setup: \`boat env info ${boatEnv} --json\` did not finish (timeout or spawn error); check \`boat env info ${boatEnv}\` by hand`;
+  }
+  if (r.code !== 0) {
+    // Only boat's first error line: never the response body (it can carry env variables or scripts).
+    const firstLine = (r.stderr.trim().split("\n")[0] ?? "").slice(0, 200);
+    return `setup: \`boat env info ${boatEnv} --json\` exited ${r.code}${firstLine ? `: ${firstLine}` : ""}`;
+  }
+  let json: unknown = null;
+  try {
+    json = JSON.parse(r.stdout);
+  } catch {
+    json = null;
+  }
+  return boatEnvRepoProblem(json, boatEnv, repo, trunk);
+}
+
+/**
+ * Before any VM exists: every ref the run will push passes `git check-ref-format`, and no branch on
+ * origin shares its namespace (`git ls-remote --heads`). `alsoExisting` adds refs the run will create
+ * or move that may not exist yet. Stale local remote-tracking refs are never touched here.
+ */
+async function refPreflight(repo: string, planned: ReadonlyArray<string>, owned: ReadonlyArray<string>, alsoExisting: ReadonlyArray<string> = []): Promise<string | null> {
+  for (const ref of [...planned, ...owned]) {
+    const r = await runProc("git", ["check-ref-format", ref], { timeoutMs: 10_000 });
+    if (r.code !== 0) return `setup: the generated ref "${ref}" is not a valid git ref name (git check-ref-format)`;
+  }
+  const out = await runCmd(
+    "git",
+    ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "ls-remote", "--heads", `https://github.com/${repo}.git`],
+    120_000,
+  );
+  const conflicts = refNamespaceConflicts([...parseLsRemoteHeads(out), ...alsoExisting], planned, owned);
+  return conflicts.length > 0 ? refConflictMessage(repo, conflicts) : null;
 }
 
 async function boatCli(args: ReadonlyArray<string>, timeoutMs: number): Promise<ProcResult & { json: unknown }> {
@@ -970,7 +1168,7 @@ async function destroyOne(sandboxId: string): Promise<{ ok: boolean; message: st
   const first = await boatCli(["destroy", sandboxId], 10 * 60_000);
   if (first.code === 0) return { ok: true, message: "destroyed" };
   const firstText = `${first.stderr}${first.stdout}`.trim();
-  if (!/no managed sandbox/i.test(firstText)) return { ok: false, message: tailText(`t3boat destroy refused or failed: ${firstText}`, 1500) };
+  if (!(first.code > 0 && /no managed sandbox/i.test(firstText))) return { ok: false, message: tailText(`t3boat destroy refused or failed: ${firstText}`, 1500) };
   let second: ProcResult;
   try {
     second = await runProc("boat", ["delete", "--yes", "--no-update", sandboxId], { timeoutMs: 120_000 });
@@ -979,11 +1177,10 @@ async function destroyOne(sandboxId: string): Promise<{ ok: boolean; message: st
   }
   if (second.code === 0) return { ok: true, message: "deleted with boat delete (not managed by t3boat)" };
   const secondText = `${second.stderr}${second.stdout}`.trim();
-  // Only an explicit sandbox-specific not-found answer means the sandbox is gone; DNS, proxy, config
-  // and transport errors ("no such host", "proxyconnect tcp: 404", "profile does not exist", ...) fail cleanup.
-  const transport = /proxyconnect|no such host|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|network|dial tcp|i\/o timeout|TLS handshake|\bdns\b|configuration|profile/i;
-  const notFound = /sandbox(?:\s+[A-Za-z0-9._-]+)?\s+(?:not found|does not exist)|no such sandbox|no managed sandbox|(?:\b404\b[^\n]*sandbox|sandbox[^\n]*\b404\b)/i;
-  if (notFound.test(secondText) && !transport.test(secondText)) return { ok: true, message: "already gone" };
+  // Only an explicit sandbox-specific not-found exit means the sandbox is gone; DNS, proxy, config and
+  // transport errors ("no such host", "proxyconnect tcp: 404", "profile does not exist", ...), timeouts
+  // and rejected calls fail cleanup (classifyBoatError("delete", ...)).
+  if (classifyBoatError("delete", second) === "already-gone") return { ok: true, message: "already gone" };
   return { ok: false, message: tailText(`t3boat destroy: ${firstText} | boat delete: ${secondText}`, 1500) };
 }
 
@@ -1055,11 +1252,14 @@ function createVm(ctx: VmContext, slotId: string, desiredMinutes: number, keepAl
     }
     const text = `${r.stderr}\n${r.stdout}`;
     if (r.code !== 0 || !sb) {
-      const kind = r.code > 0 ? classifyBoatError(text) : "error";
+      // r.code -1 is a timeout or a rejected call: always ambiguous (classifyBoatError gates on code > 0).
+      const kind = r.code !== 0 ? classifyBoatError("create", r) : "error";
       const message = r.code !== 0 ? tailText(text.trim(), 1500) : `t3boat create returned no sandbox: ${tailText(r.stdout, 800)}`;
-      if (sb) return yield* discardVm(ctx, lease, kind, message);
+      // With a sandbox id the VM is always destroyed here, whatever the classification said.
+      if (sb) return yield* discardVm(ctx, lease, kind === "ambiguous" ? "error" : kind, message);
       if (kind === "capacity" || kind === "setup") {
-        // t3boat refused before creating anything (start limit, size cap, credentials).
+        // t3boat refused before creating anything (start limit, size cap, credentials), or confirmed on
+      // stderr that it deleted the sandbox of a failed setup; a retained or undeleted sandbox is "ambiguous".
         yield* updateLedger(ctx, (l) => replaceLease(l, { ...settleMinutes(intent, Date.now()), state: "destroyed", error: message }));
         return vmFail(kind, message);
       }
@@ -1121,7 +1321,7 @@ function resumeVm(ctx: VmContext, slotId: string, desiredMinutes: number) {
     const text = `${r.stderr}\n${r.stdout}`;
     const sb = r.code === 0 ? asSandbox(r.json) : null;
     if (!sb || !sb.environmentId || !sb.projectId) {
-      const kind = r.code === 0 ? "error" : classifyBoatError(text);
+      const kind = r.code === 0 ? "error" : classifyBoatError("resume", r);
       const message = tailText(text.trim(), 1500);
       // The provisioning minutes are banked; the lease stays parked.
       yield* updateLedger(ctx, (l) => replaceLease(l, { ...settleMinutes(adm.lease, Date.now()), error: `resume failed: ${message}` }));
@@ -1834,7 +2034,7 @@ async function swarmPreflight(input: typeof RunSwarmInput.Type, runId: string): 
 
   // Host capacity.
   const freeGb = await freeDiskGb(os.homedir());
-  if (freeGb < MIN_FREE_DISK_GB) return block(`capacity: only ${freeGb.toFixed(1)} GB free on the Mac mini; SWARM needs >= ${MIN_FREE_DISK_GB} GB`);
+  if (freeGb < MIN_FREE_DISK_GB) return block(diskStopMessage(freeGb, MIN_FREE_DISK_GB, "SWARM"));
 
   // t3boat launcher + size cap.
   const runner = boatRunner();
@@ -1852,14 +2052,18 @@ async function swarmPreflight(input: typeof RunSwarmInput.Type, runId: string): 
       `setup: vmSize ${vmSize} exceeds the t3boat cap T3BOAT_MAX_SIZE=${boatMaxSize}. Fix: add \`export T3BOAT_MAX_SIZE=${vmSize}\` to ~/t3boat-run/run-mcp.sh, or launch with vmSize "${boatMaxSize}".`,
     );
   }
-  const boatEnv = process.env.T3_SWARM_BOAT_ENV?.trim();
-  if (boatEnv) {
-    try {
-      await runCmd("boat", ["env", "add-repo", boatEnv, input.repo], 60_000);
-    } catch (e) {
-      return block(`setup: boat env add-repo ${boatEnv} ${input.repo} failed: ${errText(e)}`);
-    }
-  }
+  // VMs clone from the Boat environment: it must hold this repo on trunk (read-only check, never add-repo).
+  const envProblem = await boatEnvPreflight(input.repo, trunk);
+  if (envProblem) return block(envProblem);
+
+  // Every ref this wave pushes is a valid name, and nothing on origin shares its namespace, before any VM.
+  const refBase = swarmRefBase(input.waveSlug, runId);
+  const refProblem = await refPreflight(
+    input.repo,
+    [`refs/heads/${refBase}/candidate`, `refs/heads/${refBase}/probe`, `refs/heads/${refBase}/stabilize/a1`],
+    [`refs/heads/${refBase}`],
+  );
+  if (refProblem) return block(refProblem);
 
   // Per-run Refinery clone + pinned kit copy (resumed runs keep using exactly this copy).
   const paths = runPaths(input.repo, runId);
@@ -2025,12 +2229,11 @@ export default workflow(
       }),
   },
   Effect.fn(function* (input, run) {
-    const cleanSlug = input.waveSlug.trim().replace(/^wave-/, "");
+    const cleanSlug = cleanWaveSlug(input.waveSlug);
     const tag = `wave-${cleanSlug}`;
     yield* title(`[${tag}] ${input.title}`);
-    if (!WAVE_SLUG_RE.test(cleanSlug) || cleanSlug.includes("..")) {
-      return yield* stop(`setup: waveSlug "${input.waveSlug}" must match ${WAVE_SLUG_RE}`);
-    }
+    const slugProblem = waveSlugProblem(cleanSlug);
+    if (slugProblem) return yield* stop(`setup: waveSlug "${input.waveSlug}": ${slugProblem}`);
 
     const pre = yield* step(
       "preflight",
@@ -2046,7 +2249,7 @@ export default workflow(
     const trunk = info.trunk;
     const paths = runPaths(input.repo, run.id);
     const pin = { nodeBin: info.nodeBin, refineryHash: info.refineryHash };
-    const refBase = `swarm/${cleanSlug}/${run.id}`;
+    const refBase = swarmRefBase(input.waveSlug, run.id);
     const candidateRefShort = `${refBase}/candidate`;
     const candidateRef = `refs/heads/${candidateRefShort}`;
     const probeRef = `refs/heads/${refBase}/probe`;
@@ -2221,6 +2424,8 @@ export default workflow(
         const worktree = { type: "worktree", baseRef: `origin/${trunk}`, startFromOrigin: true } as const;
         const planRules = [
           `- At most ${info.maxWorkers} slices; every slice runs in parallel on its own VM, so slices may NOT depend on each other (no dependsOn in this wave).`,
+          "- Cross-slice export contract: whenever two slices share an interface (one slice imports, calls or tests a file another slice creates or edits), BOTH slice goals must spell out the same exact file path, the exact exported symbol names and their exact signatures (parameters, return type), so each worker builds to the contract without seeing the other's code.",
+          "- If a slice genuinely needs another slice's implementation to exist (not just its agreed contract) to build or pass its tests, it is not parallel: leave it out of this wave and say so in the plan summary so it runs in a later wave.",
           "- Allowlists are exact repo-relative files or directories (directories end with \"/\"), no globs, pairwise disjoint (case-insensitive), and as tight as possible.",
           `- Slugs: lowercase letters, digits and dashes (max 40), unique; never ${[...RESERVED_SLUGS].join(", ")}.`,
           "- At most one migration slice (isMigration). Any dependency/lockfile change goes into ONE dedicated slice with isDeps=true.",
@@ -2251,7 +2456,7 @@ export default workflow(
             "## Instructions",
             "1. Read AGENTS.md, README and the relevant source. Do NOT edit, commit or push anything.",
             "2. Split the goal into independent, disjoint slices that can be built in parallel and integrated in plan order.",
-            "3. For each slice give slug, title, goal, allowlist, acceptanceCriteria (testable), isMigration and isDeps.",
+            "3. For each slice give slug, title, goal, allowlist, acceptanceCriteria (testable), isMigration and isDeps. Where slices share an interface, write the shared file path, exported names and signatures identically into every goal involved.",
             "",
             "## Plan rules (checked mechanically)",
             ...planRules,
@@ -2534,6 +2739,10 @@ export default workflow(
               `5. Commit, \`git push origin HEAD:refs/heads/${a2Ref}\`, confirm the remote ref, stop background processes, and return status "pushed" with the exact 40-char headSha (status "blocked" if it cannot be fixed inside the rules).`,
               "",
               `Slice goal: ${slice.goal}`,
+              "",
+              "## Acceptance criteria (the repair must still meet every one)",
+              ...slice.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`),
+              "",
               ...sliceRulesText(slice, { topology: info.topology, labDirs: info.labDirs, allowProtectedPaths }),
               `Include this exact line in your final message before submitting: STATUS [${tag}] work: ${slice.slug} a2 pushed`,
             ].join("\n"),
