@@ -21,12 +21,32 @@
 // then `STATUS [<epicId>] <phase>: preflight ...`, ready to post as the parent's STATUS line.
 
 import fs from "node:fs";
+import { normPath, entriesOverlap, coveredBy, extractMergeRulesBlock } from "./lib/allowlist.mjs";
 
 const LEVELS = ["ok", "warn", "fix", "block"];
 const EXIT = { ok: 0, warn: 0, block: 1, fix: 3 };
-const MERGE_RULE_KEYS = ["who", "conditions", "deploy-on-merge", "docs-only-qa-exemption", "status-only-qa-exemption"];
+const MERGE_RULE_KEYS = [
+  "who",
+  "conditions",
+  "deploy-on-merge",
+  "docs-only-qa-exemption",
+  "status-only-qa-exemption",
+  // SWARM keys (docs/plans/swarm-mode-spec.md section 3); fork-only keys are optional on greenfield repos.
+  "verify",
+  "affected-verify",
+  "verify-location",
+  "upstream-repo",
+  "upstream-branch",
+  "mirror-branch",
+  "lab-dirs",
+  "qa-isolation",
+  // Optional owner-pinned prep command run before `verify` on the Boat verifier (for example an install step).
+  "prepare",
+];
 const MERGE_RULE_REQUIRED = ["who", "conditions", "deploy-on-merge"];
-const WHO_VALUES = ["owner-only", "manager-bot", "parent"];
+// Strictness order, strictest first: owner-only > manager-bot > parent > swarm.
+const WHO_VALUES = ["owner-only", "manager-bot", "parent", "swarm"];
+const VERIFY_LOCATIONS = ["boat", "local"];
 
 class InputError extends Error {}
 
@@ -137,12 +157,7 @@ const normModel = (s) => s.trim().replace(/\s*\/\s*/g, "/");
 
 // ---------- paths ----------
 
-// Directory entries end in "/"; "dir/**" means the same as "dir/".
-function normPath(p) {
-  let s = String(p).trim().replace(/^\.\//, "");
-  if (s.endsWith("/**")) s = s.slice(0, -2);
-  return s;
-}
+// normPath, entriesOverlap and coveredBy come from ./lib/allowlist.mjs (shared with refinery-land.mjs).
 
 function makeTree(text) {
   const files = new Set(text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean));
@@ -157,80 +172,94 @@ function makeTree(text) {
 // An entry without a trailing "/" that names a directory on the default branch covers that directory.
 const asDirIfTreeSaysSo = (p, tree) => (!p.endsWith("/") && !tree.files.has(p) && tree.isDir(p) ? `${p}/` : p);
 
-// Two entries overlap when they are equal or one sits under the other's directory entry.
-// This is a string rule on the allowlist entries themselves, so a file that does not exist yet
-// under an allowlisted directory still overlaps.
-function entriesOverlap(a, b) {
-  if (a === b) return true;
-  if (a.endsWith("/") && b.startsWith(a)) return true;
-  if (b.endsWith("/") && a.startsWith(b)) return true;
-  return false;
-}
-
-const coveredBy = (p, entries) => entries.some((e) => e === p || (e.endsWith("/") && p.startsWith(e)));
-
 // ---------- merge rules ----------
 
-function checkMergeRules(text, add) {
+// Parses "## Merge rules" with the shared extractMergeRulesBlock and adds findings.
+// Returns { who, effectiveWho, swarmAuthorized }: who is the declared value, or null when the
+// section is missing; effectiveWho is "owner-only" whenever the section is invalid in any way
+// (fenced or repeated heading, duplicate, unknown, missing or malformed key lines, bad who value),
+// so a defective section never authorizes SWARM or any looser policy.
+function checkMergeRules(text, addFinding) {
+  // Every merge-rules-* or swarm-* finding makes the section invalid: none of them may authorize SWARM.
+  let flagged = false;
+  const add = (level, code, message) => {
+    if (code.startsWith("merge-rules-") || code.startsWith("swarm-")) flagged = true;
+    addFinding(level, code, message);
+  };
+  const result = (who, invalid) => {
+    const effectiveWho = invalid || who === null || !WHO_VALUES.includes(who) ? "owner-only" : who;
+    return { who, effectiveWho, swarmAuthorized: effectiveWho === "swarm" };
+  };
   if (text === null) {
     add("warn", "merge-rules-missing", "target repo has no AGENTS.md; owner-only applies");
-    return;
+    return result(null, true);
   }
-  const lines = text.split(/\r?\n/);
-  let fence = null;
-  const outside = [];
-  const inside = [];
-  lines.forEach((line, idx) => {
-    // CommonMark fences: open with 3+ backticks or tildes; close with the same character,
-    // at least as many, and nothing else on the line.
-    const f = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
-    if (f && !fence) {
-      fence = f[1];
-      return;
-    }
-    if (f && f[1][0] === fence[0] && f[1].length >= fence.length && f[2].trim() === "") {
-      fence = null;
-      return;
-    }
-    if (/^\s{0,3}##\s+Merge rules\s*#*\s*$/i.test(line)) (fence ? inside : outside).push(idx);
-  });
+  const rules = extractMergeRulesBlock(text);
+  const inside = rules.fencedHeadingLines;
+  const outside = rules.headingLines;
   if (inside.length > 0) {
-    add("warn", "merge-rules-in-fence", `AGENTS.md has "## Merge rules" inside a code fence (line ${inside.map((i) => i + 1).join(", ")}); paste it without the fence. The strictest reading (owner-only) applies`);
+    add("warn", "merge-rules-in-fence", `AGENTS.md has "## Merge rules" inside a code fence (line ${inside.join(", ")}); paste it without the fence. The strictest reading (owner-only) applies`);
   }
   if (outside.length > 1) {
-    add("warn", "merge-rules-duplicate", `AGENTS.md has ${outside.length} "## Merge rules" headings (lines ${outside.map((i) => i + 1).join(", ")}); keep one. The strictest reading applies`);
+    add("warn", "merge-rules-duplicate", `AGENTS.md has ${outside.length} "## Merge rules" headings (lines ${outside.join(", ")}); keep one. The strictest reading applies`);
   }
-  if (outside.length === 0) {
+  if (!rules.found) {
     if (inside.length === 0) add("warn", "merge-rules-missing", 'AGENTS.md has no "## Merge rules" section; owner-only applies');
-    return;
+    return result(null, true);
   }
-  const start = outside[0];
+  let invalid = inside.length > 0 || outside.length > 1 || rules.malformedLines.length > 0;
+  for (const key of rules.duplicateKeys ?? []) {
+    invalid = true;
+    add("warn", "merge-rules-duplicate-key", `AGENTS.md "## Merge rules" has more than one "${key}" line; keep one. The strictest reading (owner-only) applies`);
+  }
+  for (const line of rules.malformedLines) {
+    add("warn", "merge-rules-malformed-line", `AGENTS.md line ${line} in "## Merge rules" is not "- key: value"; the strictest reading applies`);
+  }
   const keys = new Map();
-  for (let i = start + 1; i < lines.length; i++) {
-    const line = lines[i];
-    if (/^\s{0,3}#{1,2}\s/.test(line)) break;
-    if (line.trim() === "") continue;
-    const m = line.match(/^\s*[-*]\s+([A-Za-z][A-Za-z0-9-]*)\s*:\s*(.*)$/);
-    if (!m) {
-      add("warn", "merge-rules-malformed-line", `AGENTS.md line ${i + 1} in "## Merge rules" is not "- key: value"; the strictest reading applies`);
-      continue;
-    }
-    const key = m[1].toLowerCase();
+  for (const [key, value] of Object.entries(rules.keys)) {
     if (!MERGE_RULE_KEYS.includes(key)) {
-      add("warn", "merge-rules-unknown-key", `AGENTS.md "## Merge rules" has unknown key "${m[1]}" (line ${i + 1}); known keys: ${MERGE_RULE_KEYS.join(", ")}. The strictest reading applies`);
+      invalid = true;
+      add("warn", "merge-rules-unknown-key", `AGENTS.md "## Merge rules" has unknown key "${key}"; known keys: ${MERGE_RULE_KEYS.join(", ")}. The strictest reading applies`);
       continue;
     }
-    keys.set(key, m[2].trim());
+    keys.set(key, value);
   }
   for (const key of MERGE_RULE_REQUIRED) {
-    if (!keys.has(key)) add("warn", "merge-rules-missing-key", `AGENTS.md "## Merge rules" has no "${key}" line; the strictest reading applies`);
+    if (!keys.has(key)) {
+      invalid = true;
+      add("warn", "merge-rules-missing-key", `AGENTS.md "## Merge rules" has no "${key}" line; the strictest reading applies`);
+    } else if (!keys.get(key).trim()) {
+      invalid = true;
+      add("warn", "merge-rules-bad-value", `AGENTS.md "## Merge rules" "${key}" is empty; the strictest reading applies`);
+    }
   }
-  if (keys.has("who") && !WHO_VALUES.includes(keys.get("who"))) {
-    add("warn", "merge-rules-bad-value", `AGENTS.md "## Merge rules" who is "${keys.get("who")}", not one of ${WHO_VALUES.join(" | ")}; owner-only applies`);
+  const who = keys.get("who") || null;
+  if (who !== null && !WHO_VALUES.includes(who)) {
+    invalid = true;
+    add("warn", "merge-rules-bad-value", `AGENTS.md "## Merge rules" who is "${who}", not one of ${WHO_VALUES.join(" | ")}; owner-only applies`);
   }
-  if (keys.has("deploy-on-merge") && !["yes", "no"].includes(keys.get("deploy-on-merge"))) {
-    add("warn", "merge-rules-bad-value", `AGENTS.md "## Merge rules" deploy-on-merge is "${keys.get("deploy-on-merge")}", not yes | no; treat merging as deploying`);
+  const deploy = keys.get("deploy-on-merge");
+  if (deploy !== undefined && !["yes", "no"].includes(deploy)) {
+    add("warn", "merge-rules-bad-value", `AGENTS.md "## Merge rules" deploy-on-merge is "${deploy}", not yes | no; treat merging as deploying`);
   }
+  const verifyLocation = keys.get("verify-location");
+  if (verifyLocation !== undefined && !VERIFY_LOCATIONS.includes(verifyLocation)) {
+    add("warn", "merge-rules-bad-value", `AGENTS.md "## Merge rules" verify-location is "${verifyLocation}", not ${VERIFY_LOCATIONS.join(" | ")}; verification runs on a Boat VM`);
+  }
+  if (who === "swarm") {
+    if (deploy !== "no") {
+      add("block", "swarm-deploy-on-merge", `SWARM mode requires deploy-on-merge: no; AGENTS.md ${deploy === undefined ? "has no deploy-on-merge line" : `says "${deploy}"`}`);
+    }
+    if (!keys.get("verify")) {
+      add("block", "swarm-verify-missing", "SWARM mode requires a pinned verify command in AGENTS.md ## Merge rules");
+    }
+  }
+  // Only a single, clean section can opt into SWARM (or any policy looser than owner-only).
+  if (flagged) invalid = true;
+  if (who === "swarm" && invalid) {
+    add("warn", "swarm-not-authorized", 'AGENTS.md "## Merge rules" declares who: swarm but the section is invalid; owner-only applies and SWARM is not authorized');
+  }
+  return result(who, invalid);
 }
 
 // ---------- branch protection ----------
@@ -387,12 +416,14 @@ function runPreflight(opts) {
   }
 
   // 6. Merge rules shape: warning, strictest reading applies.
-  checkMergeRules(agentsText, add);
+  const mergeRules = checkMergeRules(agentsText, add);
 
   // 7. CI required on the default branch: warning; unavailable data is a separate warning.
+  // SWARM repos publish without PRs and gate on the pinned verify command, not GitHub CI, so
+  // neither warning applies to who: swarm.
   const prot = opts.protection.map(readProtection);
   const required = [...new Set(prot.filter((p) => p.state === "known").flatMap((p) => p.contexts))];
-  if (required.length === 0) {
+  if (required.length === 0 && !mergeRules.swarmAuthorized) {
     const unavailable = prot.filter((p) => p.state === "unavailable");
     if (unavailable.length > 0) {
       add("warn", "protection-unavailable", `branch-protection data unavailable (${unavailable.map((p) => p.note).join("; ")}); cannot tell whether CI is a required check`);
@@ -411,7 +442,14 @@ function runPreflight(opts) {
     const detail = findings.filter((f) => f.level === "block").map((f) => `${f.code} (${f.message})`).join("; ");
     status = `STATUS [${epicId}] blocked: preflight ${detail}; needs owner decision`;
   }
-  return { result, exitCode: EXIT[result], findings, status, requiredChecks: required };
+  return {
+    result,
+    exitCode: EXIT[result],
+    findings,
+    status,
+    requiredChecks: required,
+    mergeRules: { who: mergeRules.who, effectiveWho: mergeRules.effectiveWho, swarmAuthorized: mergeRules.swarmAuthorized },
+  };
 }
 
 function main() {

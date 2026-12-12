@@ -1,10 +1,11 @@
-// run-epic (v3): one epic, end to end, as a T3 workflow.
+// run-epic (v4): one epic, end to end, as a T3 workflow.
 //
 // Plan v1 (planner) -> plan review (reviewer) -> Plan v2 (planner) -> build on Boat or a local
 // worktree + Draft PR (builder) -> independent QA, max 3 rounds with a prior-findings checklist and
 // browser QA when the plan touches UI (qa) -> follow-up GitHub issues -> mark ready -> CI wait ->
 // SAFE handoff, or YOLO check-behind / update-branch / pinned squash-merge. onEnd deletes every
-// Boat VM the run recorded.
+// Boat VM the run recorded. v4: everything after preflight runs inside the per-repo+trunk `within`
+// lock (`repo-trunk:<owner/repo>:<base>`, limit 1) shared with run-swarm and sync-upstream.
 //
 // Models come from ~/.config/t3-workflow/local.json (optional; see resolveModels below) and fall
 // back to the "multi-model" profile. Installed by scripts/sync.mjs into ~/.t3/workflows/, where
@@ -18,7 +19,7 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-const { workflow, step, agent, pullRequests, title, tags, subject, stop, store } = T3;
+const { workflow, step, agent, within, pullRequests, title, tags, subject, stop, store } = T3;
 
 const MAX_QA_ROUNDS = 3;
 const DEFAULT_CODEX_QA_MODEL_ID = "gpt-6.3-astra";
@@ -161,14 +162,132 @@ async function runCmd(cmd: string, args: ReadonlyArray<string>, timeoutMs = 120_
   return stdout.trim();
 }
 
-function parseMergeRulesWho(agentsMd: string | null): "owner-only" | "manager-bot" | "parent" {
-  if (!agentsMd) return "owner-only";
-  const match = agentsMd.match(/^##\s+Merge rules\s*\r?\n([\s\S]*?)(?=\r?\n##\s|$)/m);
-  if (!match) return "owner-only";
-  const whoMatch = match[1].match(/^\s*-\s*who:\s*([a-z-]+)\s*$/m);
-  const raw = whoMatch?.[1];
+type AgentsWho = "owner-only" | "manager-bot" | "parent";
+// Strictest first. A SWARM repo (who: swarm) has no run-epic YOLO path: it reads as owner-only here.
+const WHO_STRICTNESS: ReadonlyArray<AgentsWho> = ["owner-only", "manager-bot", "parent"];
+const stricterWho = (a: AgentsWho, b: AgentsWho): AgentsWho =>
+  WHO_STRICTNESS.indexOf(a) <= WHO_STRICTNESS.indexOf(b) ? a : b;
+
+// Same fence-aware parser and key rules as scripts/lib/allowlist.mjs and scripts/preflight.mjs.
+const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
+const MERGE_HEADING_RE = /^\s{0,3}##\s+Merge rules\s*#*\s*$/i;
+const SECTION_END_RE = /^\s{0,3}#{1,2}\s/;
+const KEY_LINE_RE = /^\s*[-*]\s+([A-Za-z][A-Za-z0-9-]*)\s*:\s*(.*)$/;
+const MERGE_RULE_KEYS = [
+  "who",
+  "conditions",
+  "deploy-on-merge",
+  "docs-only-qa-exemption",
+  "status-only-qa-exemption",
+  "verify",
+  "affected-verify",
+  "verify-location",
+  "prepare",
+  "upstream-repo",
+  "upstream-branch",
+  "mirror-branch",
+  "lab-dirs",
+  "qa-isolation",
+];
+const MERGE_RULE_REQUIRED = ["who", "conditions", "deploy-on-merge"];
+
+interface MergeRules {
+  found: boolean;
+  keys: Record<string, string>;
+  duplicateKeys: string[];
+  headingLines: number[];
+  fencedHeadingLines: number[];
+  malformedLines: number[];
+}
+
+/** Same contract as scripts/lib/allowlist.mjs: a repeated key keeps its FIRST value and is listed in duplicateKeys. */
+function extractMergeRulesBlock(agentsMdText: string | null): MergeRules {
+  const empty: MergeRules = { found: false, keys: {}, duplicateKeys: [], headingLines: [], fencedHeadingLines: [], malformedLines: [] };
+  if (typeof agentsMdText !== "string") return empty;
+  const lines = agentsMdText.replace(/\r\n?/g, "\n").split("\n");
+  let fence: string | null = null;
+  const sections: Array<{ start: number; lines: string[] }> = [];
+  const fencedHeadingLines: number[] = [];
+  let current: { start: number; lines: string[] } | null = null;
+  lines.forEach((line, idx) => {
+    const f = line.match(FENCE_RE);
+    let fenceLine = false;
+    if (f && !fence) {
+      fence = f[1];
+      fenceLine = true;
+    } else if (f && fence && f[1][0] === fence[0] && f[1].length >= fence.length && f[2].trim() === "") {
+      fence = null;
+      fenceLine = true;
+    }
+    if (!fenceLine && !fence && MERGE_HEADING_RE.test(line)) {
+      current = { start: idx, lines: [line] };
+      sections.push(current);
+      return;
+    }
+    if (!fenceLine && fence === null && SECTION_END_RE.test(line)) {
+      current = null;
+      return;
+    }
+    if (!fenceLine && fence && MERGE_HEADING_RE.test(line)) fencedHeadingLines.push(idx + 1);
+    if (current) current.lines.push(line);
+  });
+  if (sections.length === 0) return { ...empty, fencedHeadingLines };
+  const keys: Record<string, string> = {};
+  const duplicateKeys: string[] = [];
+  const malformedLines: number[] = [];
+  const first = sections[0];
+  first.lines.slice(1).forEach((line, i) => {
+    if (line.trim() === "") return;
+    const m = line.match(KEY_LINE_RE);
+    if (!m) {
+      malformedLines.push(first.start + i + 2);
+      return;
+    }
+    const key = m[1].toLowerCase();
+    if (Object.hasOwn(keys, key)) {
+      if (!duplicateKeys.includes(key)) duplicateKeys.push(key);
+      return;
+    }
+    keys[key] = m[2].trim();
+  });
+  return { found: true, keys, duplicateKeys, headingLines: sections.map((s) => s.start + 1), fencedHeadingLines, malformedLines };
+}
+
+/**
+ * The AGENTS.md "## Merge rules" who: value, or "owner-only" unless the section is valid in every way:
+ * exactly one heading outside a code fence and none inside one, every line "- key: value", no duplicate
+ * or unknown keys, non-empty who/conditions/deploy-on-merge, and deploy-on-merge yes | no.
+ */
+function parseMergeRulesWho(agentsMd: string | null): AgentsWho {
+  const rules = extractMergeRulesBlock(agentsMd);
+  if (!rules.found) return "owner-only";
+  if (rules.headingLines.length !== 1 || rules.fencedHeadingLines.length > 0) return "owner-only";
+  if (rules.malformedLines.length > 0 || rules.duplicateKeys.length > 0) return "owner-only";
+  if (Object.keys(rules.keys).some((k) => !MERGE_RULE_KEYS.includes(k))) return "owner-only";
+  if (MERGE_RULE_REQUIRED.some((k) => !(rules.keys[k] ?? "").trim())) return "owner-only";
+  if (!["yes", "no"].includes(rules.keys["deploy-on-merge"])) return "owner-only";
+  const raw = rules.keys.who;
   if (raw === "parent" || raw === "manager-bot" || raw === "owner-only") return raw;
   return "owner-only";
+}
+
+/** Reads origin/<baseBranch>'s tip SHA and its AGENTS.md "## Merge rules" who: value. */
+async function readTrunkPolicy(repo: string, baseBranch: string): Promise<{ baseSha: string; agentsWho: AgentsWho }> {
+  const baseSha = await runCmd("gh", ["api", `repos/${repo}/commits/${baseBranch}`, "--jq", ".sha"], 20_000);
+  if (!/^[0-9a-f]{40}$/.test(baseSha)) {
+    throw new Error(`Unexpected base SHA for ${repo}@${baseBranch}: ${baseSha}`);
+  }
+  let agentsMd: string | null = null;
+  try {
+    agentsMd = await runCmd(
+      "gh",
+      ["api", `repos/${repo}/contents/AGENTS.md?ref=${baseSha}`, "-H", "Accept: application/vnd.github.raw"],
+      20_000,
+    );
+  } catch {
+    agentsMd = null;
+  }
+  return { baseSha, agentsWho: parseMergeRulesWho(agentsMd) };
 }
 
 function vmStoreEntry(runId: string) {
@@ -458,7 +577,7 @@ const RunEpicResult = Schema.Struct({
 export default workflow(
   "run-epic",
   {
-    version: 3,
+    version: 4,
     payload: RunEpicInput,
     returns: RunEpicResult,
     concurrency: 4,
@@ -502,30 +621,7 @@ export default workflow(
           const repoMetaRaw = await runCmd("gh", ["api", `repos/${input.repo}`], 20_000);
           const repoMeta = JSON.parse(repoMetaRaw) as { default_branch?: string };
           const baseBranch = input.baseBranch ?? repoMeta.default_branch ?? "main";
-          const baseSha = await runCmd(
-            "gh",
-            ["api", `repos/${input.repo}/commits/${baseBranch}`, "--jq", ".sha"],
-            20_000,
-          );
-          if (!/^[0-9a-f]{40}$/.test(baseSha)) {
-            throw new Error(`Unexpected base SHA for ${input.repo}@${baseBranch}: ${baseSha}`);
-          }
-          let agentsMd: string | null = null;
-          try {
-            agentsMd = await runCmd(
-              "gh",
-              [
-                "api",
-                `repos/${input.repo}/contents/AGENTS.md?ref=${baseSha}`,
-                "-H",
-                "Accept: application/vnd.github.raw",
-              ],
-              20_000,
-            );
-          } catch {
-            agentsMd = null;
-          }
-          const agentsWho = parseMergeRulesWho(agentsMd);
+          const { baseSha, agentsWho } = await readTrunkPolicy(input.repo, baseBranch);
           const effectiveMode: "yolo" | "safe" =
             input.mode === "safe" ? "safe" : agentsWho === "parent" ? "yolo" : "safe";
           return {
@@ -549,442 +645,496 @@ export default workflow(
     }
     const project = pre.project;
 
-    // Runs journaled before model profiles existed carry no `models`: replay with the v3 defaults.
-    const fallback = MODEL_PROFILES["multi-model"];
-    const plannerModel = pre.models?.planner ?? fallback.planner;
-    const builderModel = pre.models?.builder ?? fallback.builder;
-    const qaModel = pre.models?.qa ?? (input.qaModel?.trim() ? resolveQaOverride(input.qaModel.trim()) : fallback.qa);
-    const worktree = { type: "worktree", baseRef: `origin/${pre.baseBranch}`, startFromOrigin: true } as const;
+    // v4: everything after preflight holds the repo+trunk lock shared with run-swarm and sync-upstream,
+    // so an epic and a SWARM wave never race on the same repo/trunk.
+    return yield* within(
+      `repo-trunk:${input.repo.toLowerCase()}:${pre.baseBranch}`,
+      { limit: 1 },
+      Effect.gen(function* () {
+        // Runs journaled before model profiles existed carry no `models`: replay with the v3 defaults.
+        const fallback = MODEL_PROFILES["multi-model"];
+        const plannerModel = pre.models?.planner ?? fallback.planner;
+        const builderModel = pre.models?.builder ?? fallback.builder;
+        const qaModel = pre.models?.qa ?? (input.qaModel?.trim() ? resolveQaOverride(input.qaModel.trim()) : fallback.qa);
+        const worktree = { type: "worktree", baseRef: `origin/${pre.baseBranch}`, startFromOrigin: true } as const;
 
-    const plan1 = yield* agent("plan-v1", {
-      project,
-      title: `[${tag}] Plan v1 (${plannerModel.model})`,
-      model: plannerModel,
-      workspace: worktree,
-      runtimeMode: "full-access",
-      timeout: "30 minutes",
-      returns: PlanV1,
-      brief: [
-        `You are the T3 parent planner for [${tag}] "${input.title}" in ${input.repo} (base ${pre.baseBranch} @ ${pre.baseSha}).`,
-        `Effective merge mode: ${pre.effectiveMode.toUpperCase()} (AGENTS.md who=${pre.agentsWho}).`,
-        "",
-        "## Goal",
-        input.goal,
-        "",
-        "## Instructions",
-        "1. Read AGENTS.md, README.md, any northstar/architecture docs, and relevant source files in this checkout.",
-        "2. Write a crisp, concrete implementation plan (Plan v1) split into small, focused slices for ONE epic PR.",
-        "3. For each slice, list exact file allowlists and testable acceptance criteria.",
-        "4. List the exact required build/test/lint commands (requiredChecks) and set touchesUi=true if any slice changes UI/UX or gameplay rendering.",
-        "5. Do NOT edit or commit any files yet — return the structured Plan v1 only.",
-        `6. Include this exact line in your final message before submitting: STATUS [${tag}] plan: v1 complete`,
-      ].join("\n"),
-    });
+        // Re-pin inside the lock: a run may queue here for a long time behind another epic or wave
+        // (and T3 releases `within` capacity while a run is paused), so trunk and AGENTS.md may have
+        // moved since preflight. Take the current base SHA, and tighten (never loosen) the merge mode
+        // if "## Merge rules" changed meanwhile.
+        const pinned = yield* step(
+          "pin-base",
+          {
+            returns: Schema.Struct({
+              baseSha: Schema.String,
+              agentsWho: Schema.Literals(["owner-only", "manager-bot", "parent"]),
+              effectiveMode: Schema.Literals(["yolo", "safe"]),
+              policyChanged: Schema.Boolean,
+            }),
+            retry: { times: 2, schedule: Schedule.exponential("2 seconds") },
+          },
+          Effect.tryPromise({
+            try: async () => {
+              const now = await readTrunkPolicy(input.repo, pre.baseBranch);
+              const agentsWho = stricterWho(pre.agentsWho, now.agentsWho);
+              const effectiveMode: "yolo" | "safe" =
+                pre.effectiveMode === "yolo" && now.agentsWho === "parent" ? "yolo" : "safe";
+              return { baseSha: now.baseSha, agentsWho, effectiveMode, policyChanged: now.agentsWho !== pre.agentsWho };
+            },
+            catch: (err) => new Error(`pin-base failed: ${err instanceof Error ? err.message : String(err)}`),
+          }),
+        );
 
-    const review = yield* agent("plan-review", {
-      project,
-      title: `[${tag}] Plan review (${builderModel.model})`,
-      model: builderModel,
-      workspace: worktree,
-      runtimeMode: "full-access",
-      timeout: "20 minutes",
-      returns: PlanReview,
-      brief: [
-        `Review Plan v1 ONCE for [${tag}] "${input.title}" in ${input.repo} @ ${pre.baseSha}.`,
-        "Look ONLY for real architectural, scope, allowlist, missing-file, or verification risks. Do NOT nitpick style or invent weird edge cases.",
-        "Do NOT edit any files.",
-        `Include this exact line in your final message before submitting: STATUS [${tag}] plan-review: complete`,
-        "",
-        "## Goal",
-        input.goal,
-        "",
-        "## Plan v1",
-        plan1.value.planMarkdown,
-      ].join("\n"),
-    });
-
-    const plan2 = yield* agent("plan-v2", {
-      thread: plan1.thread,
-      timeout: "20 minutes",
-      returns: PlanV2,
-      brief: [
-        `Incorporate the single-pass plan review into Plan v2 for [${tag}] on branch ${branch}.`,
-        "Only adopt real value-add fixes; ignore nitpicks. Keep all slice allowlists tight and acceptance criteria testable.",
-        "Do NOT code the implementation yet — return the final Plan v2.",
-        `Include this exact line in your final message before submitting: STATUS [${tag}] plan: v2 complete`,
-        "",
-        "## Plan Review Findings",
-        JSON.stringify(review.value, null, 2),
-      ].join("\n"),
-    });
-
-    const builderInstructions =
-      builderMode === "boat"
-        ? [
-            "1. Create a Boat.dev VM via t3boat MCP (`boat_sandbox_create`) sized appropriately for this repo (or check `boat_sandbox_list` first).",
-            `2. On the VM, fetch origin, create branch \`${branch}\` from \`${pre.baseSha}\`, and verify \`git rev-parse HEAD\` equals \`${pre.baseSha}\`.`,
-            "3. Implement every slice cleanly on that branch. Run all required checks to completion on the exact final commit you push.",
-            `4. Push \`${branch}\` to origin, then PARK the Boat VM (\`boat_sandbox_park\`) so it can be resumed quickly if QA finds an issue. Record every sandbox ID you created in \`sandboxIds\`.`,
-          ]
-        : [
-            `1. In this isolated worktree, create branch \`${branch}\` from \`${pre.baseSha}\` and verify \`git rev-parse HEAD\` equals \`${pre.baseSha}\`.`,
-            "2. Implement every slice cleanly on that branch. Run all required checks to completion on the exact final commit you push.",
-            `3. Push \`${branch}\` to origin. Return \`sandboxIds: []\`.`,
-          ];
-
-    const build = yield* agent("build", {
-      project,
-      title: `[${tag}] Build (${builderModel.model}${builderMode === "boat" ? " / Boat" : ""})`,
-      model: builderModel,
-      workspace: worktree,
-      runtimeMode: "full-access",
-      timeout: "2 hours",
-      returns: BuildResult,
-      brief: [
-        `Build [${tag}] "${input.title}" in ${input.repo} from base ${pre.baseBranch} @ ${pre.baseSha} onto branch \`${branch}\`.`,
-        "Keep the implementation direct, readable, and proportionate to Plan v2 — no speculative abstractions, dead code, or over-engineered guards for unlikely edge cases.",
-        "",
-        "## Execution steps",
-        ...builderInstructions,
-        `5. Open ONE Draft PR against \`${pre.baseBranch}\` with title \`[${tag}] ${input.title}\` (\`gh pr create --draft ...\`) so CI starts immediately while QA runs.`,
-        "6. Return the exact 40-char pushed `headSha`, `prNumber`, `prUrl`, `sandboxIds`, `touchesUi`, and `checksRun`.",
-        `7. Include this exact line in your final message before submitting: STATUS [${tag}] build: draft PR opened`,
-        "",
-        "## Required checks",
-        plan2.value.requiredChecks.join(", ") || "Run the repo's build/test checks from package.json and AGENTS.md",
-        "",
-        "## Plan v2",
-        plan2.value.planMarkdown,
-      ].join("\n"),
-    });
-
-    const prNumber = build.value.prNumber;
-    const prUrl = build.value.prUrl;
-    const touchesUi = plan2.value.touchesUi || build.value.touchesUi;
-    let currentSha = build.value.headSha;
-    let trackedVms = [...build.value.sandboxIds];
-
-    yield* subject(prUrl);
-
-    if (trackedVms.length > 0) {
-      yield* step("track-vms-init", { returns: Schema.Void }, vmStoreEntry(run.id).set(trackedVms));
-    }
-
-    let qaPassed = false;
-    let roundsRun = 0;
-    let priorOpenFindings: Array<typeof QaFinding.Type> = [];
-    const followUpsToFile: Array<typeof QaFinding.Type> = [];
-    let lastBlockers: Array<typeof QaFinding.Type> = [];
-    let lastMajors: Array<typeof QaFinding.Type> = [];
-
-    for (let round = 1; round <= MAX_QA_ROUNDS; round++) {
-      roundsRun = round;
-      const priorChecklist =
-        round === 1
-          ? "Round 1: fresh full pass against acceptance criteria."
-          : [
-              `Round ${round} Prior Findings Checklist — verify each item below FIRST, plus probe immediate neighbors, without inventing new nitpicks:`,
-              ...priorOpenFindings.map((f, idx) => `${idx + 1}. [${f.severity}] ${f.title} (repro: ${f.repro})`),
-            ].join("\n");
-
-      const browserRule = touchesUi
-        ? "UI/UX changed: run real browser QA against a local dev server started in this worktree at exact HEAD on a free port, confirm zero console/runtime errors, and KILL the dev server before ending."
-        : "No UI/UX files changed: skip browser QA and verify via build/tests/code review.";
-
-      const qa = yield* agent(`qa-r${round}`, {
-        project,
-        title: `[${tag}] QA r${round} (${qaModel.model})`,
-        model: qaModel,
-        workspace: worktree,
-        runtimeMode: "full-access",
-        timeout: "45 minutes",
-        returns: QaVerdict,
-        brief: [
-          `You are the bookend reviewer & QA (round ${round} of ${MAX_QA_ROUNDS}) for [${tag}] PR #${prNumber} (${prUrl}) at exact head SHA \`${currentSha}\`.`,
-          "Verify that the feature planned in Plan v2 actually works end to end as shipped, and catch real blockers or broken acceptance criteria — NOT contrived edge cases.",
-          "",
-          "## Setup",
-          `1. Run \`git fetch origin ${branch} && git checkout ${currentSha}\` and confirm \`git rev-parse HEAD\` equals \`${currentSha}\`.`,
-          "2. Do NOT edit or push repository files.",
-          "",
-          "## Review & QA focus (shipped feature + real blockers only)",
-          "- Check the user-facing feature against Plan v2's goal and acceptance criteria, run required build/typecheck/tests, and verify the real code paths and runtime behavior.",
-          "- **Do NOT fail QA or request over-engineering** for theoretical or strange edge cases, unlikely race conditions, speculative future-proofing, or style preferences.",
-          "- If the PR works as intended with no real blockers or broken acceptance criteria, return `verdict: \"pass\"`. Keep `followUps` brief and only for genuinely worthwhile polish (no busywork).",
-          "",
-          "## Severity policy",
-          "- `blocker`: build/typecheck/tests broken, runtime crash / white screen, security or data-loss bug, or core shipped feature does not work.",
-          "- `major`: concrete, reproducible user-facing bug or broken acceptance criterion from Plan v2 introduced by this PR.",
-          "- `minor` / `nit`: optional polish or low-probability edge cases — put in `followUps` only if genuinely useful, NEVER fail QA for them.",
-          `- Pre-existing baseline issues: if a finding reproduces identically on \`${pre.baseBranch}\` without this PR's changes, put it in \`followUps\` — NEVER fail QA for a pre-existing issue.`,
-          "- Set `verdict: \"fail\"` ONLY if `blockers.length > 0 || majors.length > 0`. Otherwise `verdict: \"pass\"`.",
-          "",
-          "## Browser QA",
-          browserRule,
-          "",
-          "## Scope & Checklist",
-          priorChecklist,
-          "",
-          "## Plan v2 Acceptance Criteria",
-          plan2.value.planMarkdown,
-          "",
-          "## Required PR comment",
-          `Post a concise PR comment on #${prNumber} starting with \`QA PASS: ${currentSha}\` or \`QA FAIL: ${currentSha}\` listing checks run and any findings, then return the structured verdict.`,
-          `Include this exact line in your final message before submitting: STATUS [${tag}] qa: round ${round} complete`,
-        ].join("\n"),
-      });
-
-      followUpsToFile.push(...qa.value.followUps);
-      lastBlockers = [...qa.value.blockers];
-      lastMajors = [...qa.value.majors];
-
-      if (qa.value.verdict === "pass" || (lastBlockers.length === 0 && lastMajors.length === 0)) {
-        qaPassed = true;
-        break;
-      }
-
-      priorOpenFindings = [...lastBlockers, ...lastMajors];
-
-      if (round < MAX_QA_ROUNDS) {
-        const fix = yield* agent(`fix-r${round}`, {
-          thread: build.thread,
-          timeout: "1 hour",
-          returns: FixResult,
+        const plan1 = yield* agent("plan-v1", {
+          project,
+          title: `[${tag}] Plan v1 (${plannerModel.model})`,
+          model: plannerModel,
+          workspace: worktree,
+          runtimeMode: "full-access",
+          timeout: "30 minutes",
+          returns: PlanV1,
           brief: [
-            `QA round ${round} found ${priorOpenFindings.length} real issue(s) on PR #${prNumber} at \`${currentSha}\`.`,
-            builderMode === "boat"
-              ? "For trivial 1-2 line fixes you may fix directly; for substantive fixes resume your parked Boat VM (`boat_sandbox_resume`), apply the fixes, run all required checks on the exact pushed SHA, push to `" + branch + "`, and re-park the VM."
-              : `Fix these on \`${branch}\`, run all required checks on the exact pushed SHA, and push.`,
-            "Fix ONLY the numbered blockers/majors below (do NOT chase minor/nit follow-ups).",
-            `Include this exact line in your final message before submitting: STATUS [${tag}] build: fix round ${round} pushed`,
+            `You are the T3 parent planner for [${tag}] "${input.title}" in ${input.repo} (base ${pre.baseBranch} @ ${pinned.baseSha}).`,
+            `Effective merge mode: ${pinned.effectiveMode.toUpperCase()} (AGENTS.md who=${pinned.agentsWho}).`,
             "",
-            ...priorOpenFindings.map(
-              (f, idx) =>
-                `${idx + 1}. [${f.severity}] ${f.title}\n   Repro: ${f.repro}\n   Actual: ${f.actual}\n   Expected: ${f.expected}\n   Files: ${f.files.join(", ") || "see repro"}`,
-            ),
+            "## Goal",
+            input.goal,
+            "",
+            "## Instructions",
+            "1. Read AGENTS.md, README.md, any northstar/architecture docs, and relevant source files in this checkout.",
+            "2. Write a crisp, concrete implementation plan (Plan v1) split into small, focused slices for ONE epic PR.",
+            "3. For each slice, list exact file allowlists and testable acceptance criteria.",
+            "4. List the exact required build/test/lint commands (requiredChecks) and set touchesUi=true if any slice changes UI/UX or gameplay rendering.",
+            "5. Do NOT edit or commit any files yet — return the structured Plan v1 only.",
+            `6. Include this exact line in your final message before submitting: STATUS [${tag}] plan: v1 complete`,
           ].join("\n"),
         });
 
-        currentSha = fix.value.headSha;
-        const mergedVms = Array.from(new Set([...trackedVms, ...fix.value.sandboxIds]));
-        if (mergedVms.length !== trackedVms.length) {
-          trackedVms = mergedVms;
-          yield* step(`track-vms-r${round}`, { returns: Schema.Void }, vmStoreEntry(run.id).set(trackedVms));
+        const review = yield* agent("plan-review", {
+          project,
+          title: `[${tag}] Plan review (${builderModel.model})`,
+          model: builderModel,
+          workspace: worktree,
+          runtimeMode: "full-access",
+          timeout: "20 minutes",
+          returns: PlanReview,
+          brief: [
+            `Review Plan v1 ONCE for [${tag}] "${input.title}" in ${input.repo} @ ${pinned.baseSha}.`,
+            "Look ONLY for real architectural, scope, allowlist, missing-file, or verification risks. Do NOT nitpick style or invent weird edge cases.",
+            "Do NOT edit any files.",
+            `Include this exact line in your final message before submitting: STATUS [${tag}] plan-review: complete`,
+            "",
+            "## Goal",
+            input.goal,
+            "",
+            "## Plan v1",
+            plan1.value.planMarkdown,
+          ].join("\n"),
+        });
+
+        const plan2 = yield* agent("plan-v2", {
+          thread: plan1.thread,
+          timeout: "20 minutes",
+          returns: PlanV2,
+          brief: [
+            `Incorporate the single-pass plan review into Plan v2 for [${tag}] on branch ${branch}.`,
+            "Only adopt real value-add fixes; ignore nitpicks. Keep all slice allowlists tight and acceptance criteria testable.",
+            "Do NOT code the implementation yet — return the final Plan v2.",
+            `Include this exact line in your final message before submitting: STATUS [${tag}] plan: v2 complete`,
+            "",
+            "## Plan Review Findings",
+            JSON.stringify(review.value, null, 2),
+          ].join("\n"),
+        });
+
+        const builderInstructions =
+          builderMode === "boat"
+            ? [
+                "1. Create a Boat.dev VM via t3boat MCP (`boat_sandbox_create`) sized appropriately for this repo (or check `boat_sandbox_list` first).",
+                `2. On the VM, fetch origin, create branch \`${branch}\` from \`${pinned.baseSha}\`, and verify \`git rev-parse HEAD\` equals \`${pinned.baseSha}\`.`,
+                "3. Implement every slice cleanly on that branch. Run all required checks to completion on the exact final commit you push.",
+                `4. Push \`${branch}\` to origin, then PARK the Boat VM (\`boat_sandbox_park\`) so it can be resumed quickly if QA finds an issue. Record every sandbox ID you created in \`sandboxIds\`.`,
+              ]
+            : [
+                `1. In this isolated worktree, create branch \`${branch}\` from \`${pinned.baseSha}\` and verify \`git rev-parse HEAD\` equals \`${pinned.baseSha}\`.`,
+                "2. Implement every slice cleanly on that branch. Run all required checks to completion on the exact final commit you push.",
+                `3. Push \`${branch}\` to origin. Return \`sandboxIds: []\`.`,
+              ];
+
+        const build = yield* agent("build", {
+          project,
+          title: `[${tag}] Build (${builderModel.model}${builderMode === "boat" ? " / Boat" : ""})`,
+          model: builderModel,
+          workspace: worktree,
+          runtimeMode: "full-access",
+          timeout: "2 hours",
+          returns: BuildResult,
+          brief: [
+            `Build [${tag}] "${input.title}" in ${input.repo} from base ${pre.baseBranch} @ ${pinned.baseSha} onto branch \`${branch}\`.`,
+            "Keep the implementation direct, readable, and proportionate to Plan v2 — no speculative abstractions, dead code, or over-engineered guards for unlikely edge cases.",
+            "",
+            "## Execution steps",
+            ...builderInstructions,
+            `5. Open ONE Draft PR against \`${pre.baseBranch}\` with title \`[${tag}] ${input.title}\` (\`gh pr create --draft ...\`) so CI starts immediately while QA runs.`,
+            "6. Return the exact 40-char pushed `headSha`, `prNumber`, `prUrl`, `sandboxIds`, `touchesUi`, and `checksRun`.",
+            `7. Include this exact line in your final message before submitting: STATUS [${tag}] build: draft PR opened`,
+            "",
+            "## Required checks",
+            plan2.value.requiredChecks.join(", ") || "Run the repo's build/test checks from package.json and AGENTS.md",
+            "",
+            "## Plan v2",
+            plan2.value.planMarkdown,
+          ].join("\n"),
+        });
+
+        const prNumber = build.value.prNumber;
+        const prUrl = build.value.prUrl;
+        const touchesUi = plan2.value.touchesUi || build.value.touchesUi;
+        let currentSha = build.value.headSha;
+        let trackedVms = [...build.value.sandboxIds];
+
+        yield* subject(prUrl);
+
+        if (trackedVms.length > 0) {
+          yield* step("track-vms-init", { returns: Schema.Void }, vmStoreEntry(run.id).set(trackedVms));
         }
-      }
-    }
 
-    // Any blocker left after the last round stops the run: never merge or hand off over a blocker.
-    if (!qaPassed && lastBlockers.length > 0) {
-      return yield* stop(
-        `QA failed after ${MAX_QA_ROUNDS} rounds with ${lastBlockers.length} blocker(s) on PR #${prNumber} @ ${currentSha}: ${lastBlockers.map((b) => b.title).join("; ")}`,
-      );
-    }
+        let qaPassed = false;
+        let roundsRun = 0;
+        let priorOpenFindings: Array<typeof QaFinding.Type> = [];
+        const followUpsToFile: Array<typeof QaFinding.Type> = [];
+        let lastBlockers: Array<typeof QaFinding.Type> = [];
+        let lastMajors: Array<typeof QaFinding.Type> = [];
 
-    // YOLO round-3 rule: 0 blockers and only majors left -> file the majors as follow-up issues and
-    // merge once CI is green (outcome "merged", qaPassed false). SAFE hands off as needs-owner-review.
-    if (!qaPassed && pre.effectiveMode === "yolo") {
-      followUpsToFile.push(...lastMajors);
-    }
+        for (let round = 1; round <= MAX_QA_ROUNDS; round++) {
+          roundsRun = round;
+          const priorChecklist =
+            round === 1
+              ? "Round 1: fresh full pass against acceptance criteria."
+              : [
+                  `Round ${round} Prior Findings Checklist — verify each item below FIRST, plus probe immediate neighbors, without inventing new nitpicks:`,
+                  ...priorOpenFindings.map((f, idx) => `${idx + 1}. [${f.severity}] ${f.title} (repro: ${f.repro})`),
+                ].join("\n");
 
-    const followUpIssues =
-      followUpsToFile.length === 0
-        ? []
-        : yield* step(
-            "file-followups",
-            { returns: Schema.Array(Schema.String) },
+          const browserRule = touchesUi
+            ? "UI/UX changed: run real browser QA against a local dev server started in this worktree at exact HEAD on a free port, confirm zero console/runtime errors, and KILL the dev server before ending."
+            : "No UI/UX files changed: skip browser QA and verify via build/tests/code review.";
+
+          const qa = yield* agent(`qa-r${round}`, {
+            project,
+            title: `[${tag}] QA r${round} (${qaModel.model})`,
+            model: qaModel,
+            workspace: worktree,
+            runtimeMode: "full-access",
+            timeout: "45 minutes",
+            returns: QaVerdict,
+            brief: [
+              `You are the bookend reviewer & QA (round ${round} of ${MAX_QA_ROUNDS}) for [${tag}] PR #${prNumber} (${prUrl}) at exact head SHA \`${currentSha}\`.`,
+              "Verify that the feature planned in Plan v2 actually works end to end as shipped, and catch real blockers or broken acceptance criteria — NOT contrived edge cases.",
+              "",
+              "## Setup",
+              `1. Run \`git fetch origin ${branch} && git checkout ${currentSha}\` and confirm \`git rev-parse HEAD\` equals \`${currentSha}\`.`,
+              "2. Do NOT edit or push repository files.",
+              "",
+              "## Review & QA focus (shipped feature + real blockers only)",
+              "- Check the user-facing feature against Plan v2's goal and acceptance criteria, run required build/typecheck/tests, and verify the real code paths and runtime behavior.",
+              "- **Do NOT fail QA or request over-engineering** for theoretical or strange edge cases, unlikely race conditions, speculative future-proofing, or style preferences.",
+              "- If the PR works as intended with no real blockers or broken acceptance criteria, return `verdict: \"pass\"`. Keep `followUps` brief and only for genuinely worthwhile polish (no busywork).",
+              "",
+              "## Severity policy",
+              "- `blocker`: build/typecheck/tests broken, runtime crash / white screen, security or data-loss bug, or core shipped feature does not work.",
+              "- `major`: concrete, reproducible user-facing bug or broken acceptance criterion from Plan v2 introduced by this PR.",
+              "- `minor` / `nit`: optional polish or low-probability edge cases — put in `followUps` only if genuinely useful, NEVER fail QA for them.",
+              `- Pre-existing baseline issues: if a finding reproduces identically on \`${pre.baseBranch}\` without this PR's changes, put it in \`followUps\` — NEVER fail QA for a pre-existing issue.`,
+              "- Set `verdict: \"fail\"` ONLY if `blockers.length > 0 || majors.length > 0`. Otherwise `verdict: \"pass\"`.",
+              "",
+              "## Browser QA",
+              browserRule,
+              "",
+              "## Scope & Checklist",
+              priorChecklist,
+              "",
+              "## Plan v2 Acceptance Criteria",
+              plan2.value.planMarkdown,
+              "",
+              "## Required PR comment",
+              `Post a concise PR comment on #${prNumber} starting with \`QA PASS: ${currentSha}\` or \`QA FAIL: ${currentSha}\` listing checks run and any findings, then return the structured verdict.`,
+              `Include this exact line in your final message before submitting: STATUS [${tag}] qa: round ${round} complete`,
+            ].join("\n"),
+          });
+
+          followUpsToFile.push(...qa.value.followUps);
+          lastBlockers = [...qa.value.blockers];
+          lastMajors = [...qa.value.majors];
+
+          if (qa.value.verdict === "pass" || (lastBlockers.length === 0 && lastMajors.length === 0)) {
+            qaPassed = true;
+            break;
+          }
+
+          priorOpenFindings = [...lastBlockers, ...lastMajors];
+
+          if (round < MAX_QA_ROUNDS) {
+            const fix = yield* agent(`fix-r${round}`, {
+              thread: build.thread,
+              timeout: "1 hour",
+              returns: FixResult,
+              brief: [
+                `QA round ${round} found ${priorOpenFindings.length} real issue(s) on PR #${prNumber} at \`${currentSha}\`.`,
+                builderMode === "boat"
+                  ? "For trivial 1-2 line fixes you may fix directly; for substantive fixes resume your parked Boat VM (`boat_sandbox_resume`), apply the fixes, run all required checks on the exact pushed SHA, push to `" + branch + "`, and re-park the VM."
+                  : `Fix these on \`${branch}\`, run all required checks on the exact pushed SHA, and push.`,
+                "Fix ONLY the numbered blockers/majors below (do NOT chase minor/nit follow-ups).",
+                `Include this exact line in your final message before submitting: STATUS [${tag}] build: fix round ${round} pushed`,
+                "",
+                ...priorOpenFindings.map(
+                  (f, idx) =>
+                    `${idx + 1}. [${f.severity}] ${f.title}\n   Repro: ${f.repro}\n   Actual: ${f.actual}\n   Expected: ${f.expected}\n   Files: ${f.files.join(", ") || "see repro"}`,
+                ),
+              ].join("\n"),
+            });
+
+            currentSha = fix.value.headSha;
+            const mergedVms = Array.from(new Set([...trackedVms, ...fix.value.sandboxIds]));
+            if (mergedVms.length !== trackedVms.length) {
+              trackedVms = mergedVms;
+              yield* step(`track-vms-r${round}`, { returns: Schema.Void }, vmStoreEntry(run.id).set(trackedVms));
+            }
+          }
+        }
+
+        // Any blocker left after the last round stops the run: never merge or hand off over a blocker.
+        if (!qaPassed && lastBlockers.length > 0) {
+          return yield* stop(
+            `QA failed after ${MAX_QA_ROUNDS} rounds with ${lastBlockers.length} blocker(s) on PR #${prNumber} @ ${currentSha}: ${lastBlockers.map((b) => b.title).join("; ")}`,
+          );
+        }
+
+        // YOLO round-3 rule: 0 blockers and only majors left -> file the majors as follow-up issues and
+        // merge once CI is green (outcome "merged", qaPassed false). SAFE hands off as needs-owner-review.
+        if (!qaPassed && pinned.effectiveMode === "yolo") {
+          followUpsToFile.push(...lastMajors);
+        }
+
+        const followUpIssues =
+          followUpsToFile.length === 0
+            ? []
+            : yield* step(
+                "file-followups",
+                { returns: Schema.Array(Schema.String) },
+                Effect.tryPromise({
+                  try: async () => {
+                    const created: string[] = [];
+                    const seenTitles = new Set<string>();
+                    for (const item of followUpsToFile) {
+                      const key = item.title.trim().toLowerCase();
+                      if (!key || seenTitles.has(key)) continue;
+                      seenTitles.add(key);
+                      const issueTitle = `[${tag}] follow-up (${item.severity}): ${item.title}`.slice(0, 200);
+                      const issueBody = [
+                        `Follow-up filed automatically from PR #${prNumber} (${prUrl}) at \`${currentSha}\` (after ${roundsRun} QA round(s)).`,
+                        "",
+                        `- **Severity:** \`${item.severity}\``,
+                        `- **Repro:** ${item.repro}`,
+                        `- **Actual:** ${item.actual}`,
+                        `- **Expected:** ${item.expected}`,
+                        `- **Files:** ${item.files.join(", ") || "n/a"}`,
+                      ].join("\n");
+                      const url = await runCmd(
+                        "gh",
+                        ["issue", "create", "--repo", input.repo, "--title", issueTitle, "--body", issueBody],
+                        20_000,
+                      );
+                      if (url) created.push(url);
+                    }
+                    return created;
+                  },
+                  catch: (err) =>
+                    new Error(`Failed filing follow-up issues: ${err instanceof Error ? err.message : String(err)}`),
+                }),
+              );
+
+        yield* step("mark-ready", { returns: Schema.Void }, pullRequests.act({ project, url: prUrl }, "ready"));
+
+        const standing = yield* pullRequests.wait(
+          "ci-checks",
+          { project, url: prUrl },
+          { until: "checks", timeout: "2 hours" },
+        );
+
+        if (Option.isNone(standing)) {
+          return yield* stop(`Timed out waiting for CI checks on PR #${prNumber} @ ${currentSha}`);
+        }
+        if (standing.value.state !== "open") {
+          return yield* stop(`PR #${prNumber} is ${standing.value.state} before ship step`);
+        }
+        if (standing.value.checks !== "passing") {
+          return yield* stop(`CI checks on PR #${prNumber} @ ${currentSha} are "${standing.value.checks}" (must be passing)`);
+        }
+
+        if (pinned.effectiveMode === "safe") {
+          const statusLabel = qaPassed ? "ready-to-merge" : "needs-owner-review";
+          yield* step(
+            "post-safe-comment",
+            { returns: Schema.Void },
+            pullRequests.comment(
+              { project, url: prUrl },
+              [
+                `STATUS [${tag}] ${statusLabel}: PR #${prNumber}, head ${currentSha}, ${prUrl}`,
+                `- CI: passing | QA: ${qaPassed ? "PASS" : `unfinished after ${roundsRun} rounds (${lastMajors.length} major)`}`,
+                `- Follow-up issues: ${followUpIssues.length > 0 ? followUpIssues.join(", ") : "none"}`,
+                `- Mode: SAFE (AGENTS.md \`who: ${pinned.agentsWho}\`) — ready for owner merge on GitHub.`,
+              ].join("\n"),
+            ),
+          );
+          return {
+            outcome: qaPassed ? "ready-for-owner" : "needs-owner-review",
+            mode: "safe",
+            repo: input.repo,
+            slug: cleanSlug,
+            prNumber,
+            prUrl,
+            headSha: currentSha,
+            mergeSha: null,
+            qaRounds: roundsRun,
+            qaPassed,
+            followUpIssues,
+          };
+        }
+
+        // YOLO: if the base moved while this epic ran (clean BEHIND, zero conflicts), update the
+        // branch from base and wait for CI once more before the pinned squash-merge.
+        const behindCheck = yield* step(
+          "check-behind",
+          { returns: Schema.Struct({ mergeStateStatus: Schema.String, headSha: Schema.String }) },
+          Effect.tryPromise({
+            try: async () => {
+              const raw = await runCmd(
+                "gh",
+                ["pr", "view", String(prNumber), "--repo", input.repo, "--json", "mergeStateStatus,headRefOid"],
+                20_000,
+              );
+              const parsed = JSON.parse(raw) as { mergeStateStatus?: string; headRefOid?: string };
+              return {
+                mergeStateStatus: parsed.mergeStateStatus ?? "UNKNOWN",
+                headSha: parsed.headRefOid ?? currentSha,
+              };
+            },
+            catch: (err) => new Error(`check-behind failed: ${err instanceof Error ? err.message : String(err)}`),
+          }),
+        );
+
+        if (behindCheck.mergeStateStatus === "DIRTY") {
+          return yield* stop(`PR #${prNumber} has merge conflicts with ${pre.baseBranch}`);
+        }
+
+        let mergeTargetSha = behindCheck.headSha;
+        if (behindCheck.mergeStateStatus === "BEHIND") {
+          yield* step(
+            "update-branch",
+            { returns: Schema.Void },
+            pullRequests.act({ project, url: prUrl }, "update-branch"),
+          );
+          const updatedStanding = yield* pullRequests.wait(
+            "ci-checks-after-update",
+            { project, url: prUrl },
+            { until: "checks", timeout: "2 hours" },
+          );
+          if (Option.isNone(updatedStanding)) {
+            return yield* stop(`Timed out waiting for CI checks after updating PR #${prNumber}`);
+          }
+          if (updatedStanding.value.state !== "open") {
+            return yield* stop(`PR #${prNumber} is ${updatedStanding.value.state} after branch update`);
+          }
+          if (updatedStanding.value.checks !== "passing") {
+            return yield* stop(
+              `CI checks after updating PR #${prNumber} are "${updatedStanding.value.checks}" (must be passing)`,
+            );
+          }
+          mergeTargetSha = yield* step(
+            "read-updated-head",
+            { returns: Schema.String },
             Effect.tryPromise({
               try: async () => {
-                const created: string[] = [];
-                const seenTitles = new Set<string>();
-                for (const item of followUpsToFile) {
-                  const key = item.title.trim().toLowerCase();
-                  if (!key || seenTitles.has(key)) continue;
-                  seenTitles.add(key);
-                  const issueTitle = `[${tag}] follow-up (${item.severity}): ${item.title}`.slice(0, 200);
-                  const issueBody = [
-                    `Follow-up filed automatically from PR #${prNumber} (${prUrl}) at \`${currentSha}\` (after ${roundsRun} QA round(s)).`,
-                    "",
-                    `- **Severity:** \`${item.severity}\``,
-                    `- **Repro:** ${item.repro}`,
-                    `- **Actual:** ${item.actual}`,
-                    `- **Expected:** ${item.expected}`,
-                    `- **Files:** ${item.files.join(", ") || "n/a"}`,
-                  ].join("\n");
-                  const url = await runCmd(
-                    "gh",
-                    ["issue", "create", "--repo", input.repo, "--title", issueTitle, "--body", issueBody],
-                    20_000,
-                  );
-                  if (url) created.push(url);
+                const sha = await runCmd(
+                  "gh",
+                  ["pr", "view", String(prNumber), "--repo", input.repo, "--json", "headRefOid", "--jq", ".headRefOid"],
+                  20_000,
+                );
+                if (!/^[0-9a-f]{40}$/.test(sha)) {
+                  throw new Error(`Unexpected updated headRefOid: ${sha}`);
                 }
-                return created;
+                return sha;
               },
-              catch: (err) =>
-                new Error(`Failed filing follow-up issues: ${err instanceof Error ? err.message : String(err)}`),
+              catch: (err) => new Error(`read-updated-head failed: ${err instanceof Error ? err.message : String(err)}`),
             }),
           );
+        }
 
-    yield* step("mark-ready", { returns: Schema.Void }, pullRequests.act({ project, url: prUrl }, "ready"));
-
-    const standing = yield* pullRequests.wait(
-      "ci-checks",
-      { project, url: prUrl },
-      { until: "checks", timeout: "2 hours" },
-    );
-
-    if (Option.isNone(standing)) {
-      return yield* stop(`Timed out waiting for CI checks on PR #${prNumber} @ ${currentSha}`);
-    }
-    if (standing.value.state !== "open") {
-      return yield* stop(`PR #${prNumber} is ${standing.value.state} before ship step`);
-    }
-    if (standing.value.checks !== "passing") {
-      return yield* stop(`CI checks on PR #${prNumber} @ ${currentSha} are "${standing.value.checks}" (must be passing)`);
-    }
-
-    if (pre.effectiveMode === "safe") {
-      const statusLabel = qaPassed ? "ready-to-merge" : "needs-owner-review";
-      yield* step(
-        "post-safe-comment",
-        { returns: Schema.Void },
-        pullRequests.comment(
-          { project, url: prUrl },
-          [
-            `STATUS [${tag}] ${statusLabel}: PR #${prNumber}, head ${currentSha}, ${prUrl}`,
-            `- CI: passing | QA: ${qaPassed ? "PASS" : `unfinished after ${roundsRun} rounds (${lastMajors.length} major)`}`,
-            `- Follow-up issues: ${followUpIssues.length > 0 ? followUpIssues.join(", ") : "none"}`,
-            `- Mode: SAFE (AGENTS.md \`who: ${pre.agentsWho}\`) — ready for owner merge on GitHub.`,
-          ].join("\n"),
-        ),
-      );
-      return {
-        outcome: qaPassed ? "ready-for-owner" : "needs-owner-review",
-        mode: "safe",
-        repo: input.repo,
-        slug: cleanSlug,
-        prNumber,
-        prUrl,
-        headSha: currentSha,
-        mergeSha: null,
-        qaRounds: roundsRun,
-        qaPassed,
-        followUpIssues,
-      };
-    }
-
-    // YOLO: if the base moved while this epic ran (clean BEHIND, zero conflicts), update the
-    // branch from base and wait for CI once more before the pinned squash-merge.
-    const behindCheck = yield* step(
-      "check-behind",
-      { returns: Schema.Struct({ mergeStateStatus: Schema.String, headSha: Schema.String }) },
-      Effect.tryPromise({
-        try: async () => {
-          const raw = await runCmd(
-            "gh",
-            ["pr", "view", String(prNumber), "--repo", input.repo, "--json", "mergeStateStatus,headRefOid"],
-            20_000,
-          );
-          const parsed = JSON.parse(raw) as { mergeStateStatus?: string; headRefOid?: string };
-          return {
-            mergeStateStatus: parsed.mergeStateStatus ?? "UNKNOWN",
-            headSha: parsed.headRefOid ?? currentSha,
-          };
-        },
-        catch: (err) => new Error(`check-behind failed: ${err instanceof Error ? err.message : String(err)}`),
-      }),
-    );
-
-    if (behindCheck.mergeStateStatus === "DIRTY") {
-      return yield* stop(`PR #${prNumber} has merge conflicts with ${pre.baseBranch}`);
-    }
-
-    let mergeTargetSha = behindCheck.headSha;
-    if (behindCheck.mergeStateStatus === "BEHIND") {
-      yield* step(
-        "update-branch",
-        { returns: Schema.Void },
-        pullRequests.act({ project, url: prUrl }, "update-branch"),
-      );
-      const updatedStanding = yield* pullRequests.wait(
-        "ci-checks-after-update",
-        { project, url: prUrl },
-        { until: "checks", timeout: "2 hours" },
-      );
-      if (Option.isNone(updatedStanding)) {
-        return yield* stop(`Timed out waiting for CI checks after updating PR #${prNumber}`);
-      }
-      if (updatedStanding.value.state !== "open") {
-        return yield* stop(`PR #${prNumber} is ${updatedStanding.value.state} after branch update`);
-      }
-      if (updatedStanding.value.checks !== "passing") {
-        return yield* stop(
-          `CI checks after updating PR #${prNumber} are "${updatedStanding.value.checks}" (must be passing)`,
-        );
-      }
-      mergeTargetSha = yield* step(
-        "read-updated-head",
-        { returns: Schema.String },
-        Effect.tryPromise({
-          try: async () => {
-            const sha = await runCmd(
-              "gh",
-              ["pr", "view", String(prNumber), "--repo", input.repo, "--json", "headRefOid", "--jq", ".headRefOid"],
-              20_000,
-            );
-            if (!/^[0-9a-f]{40}$/.test(sha)) {
-              throw new Error(`Unexpected updated headRefOid: ${sha}`);
-            }
-            return sha;
+        // The owner may have tightened "## Merge rules" while this epic ran: re-read AGENTS.md on the
+        // live base branch and merge only if it still says who: parent.
+        const mergePolicy = yield* step(
+          "recheck-merge-policy",
+          {
+            returns: Schema.Struct({ baseSha: Schema.String, agentsWho: Schema.Literals(["owner-only", "manager-bot", "parent"]) }),
+            retry: { times: 2, schedule: Schedule.exponential("2 seconds") },
           },
-          catch: (err) => new Error(`read-updated-head failed: ${err instanceof Error ? err.message : String(err)}`),
-        }),
-      );
-    }
+          Effect.tryPromise({
+            try: () => readTrunkPolicy(input.repo, pre.baseBranch),
+            catch: (err) => new Error(`recheck-merge-policy failed: ${err instanceof Error ? err.message : String(err)}`),
+          }),
+        );
+        if (mergePolicy.agentsWho !== "parent") {
+          return yield* stop(
+            `Merge policy tightened while [${tag}] ran: AGENTS.md on ${pre.baseBranch} @ ${mergePolicy.baseSha} now says who: ${mergePolicy.agentsWho}. PR #${prNumber} @ ${mergeTargetSha} is CI-green and left for the owner; not merging.`,
+          );
+        }
 
-    const mergeSha = yield* step(
-      "merge-pr",
-      { returns: Schema.String },
-      Effect.tryPromise({
-        try: async () => {
-          await runCmd(
-            "gh",
-            [
-              "pr",
-              "merge",
-              String(prNumber),
-              "--repo",
-              input.repo,
-              "--squash",
-              "--delete-branch",
-              "--match-head-commit",
-              mergeTargetSha,
-            ],
-            60_000,
-          );
-          const sha = await runCmd(
-            "gh",
-            ["pr", "view", String(prNumber), "--repo", input.repo, "--json", "mergeCommit", "--jq", ".mergeCommit.oid"],
-            20_000,
-          );
-          return sha || mergeTargetSha;
-        },
-        catch: (err) => new Error(`Pinned squash-merge failed: ${err instanceof Error ? err.message : String(err)}`),
+        const mergeSha = yield* step(
+          "merge-pr",
+          { returns: Schema.String },
+          Effect.tryPromise({
+            try: async () => {
+              await runCmd(
+                "gh",
+                [
+                  "pr",
+                  "merge",
+                  String(prNumber),
+                  "--repo",
+                  input.repo,
+                  "--squash",
+                  "--delete-branch",
+                  "--match-head-commit",
+                  mergeTargetSha,
+                ],
+                60_000,
+              );
+              const sha = await runCmd(
+                "gh",
+                ["pr", "view", String(prNumber), "--repo", input.repo, "--json", "mergeCommit", "--jq", ".mergeCommit.oid"],
+                20_000,
+              );
+              return sha || mergeTargetSha;
+            },
+            catch: (err) => new Error(`Pinned squash-merge failed: ${err instanceof Error ? err.message : String(err)}`),
+          }),
+        );
+
+        return {
+          outcome: "merged",
+          mode: "yolo",
+          repo: input.repo,
+          slug: cleanSlug,
+          prNumber,
+          prUrl,
+          headSha: mergeTargetSha,
+          mergeSha,
+          qaRounds: roundsRun,
+          qaPassed,
+          followUpIssues,
+        };
       }),
     );
-
-    return {
-      outcome: "merged",
-      mode: "yolo",
-      repo: input.repo,
-      slug: cleanSlug,
-      prNumber,
-      prUrl,
-      headSha: mergeTargetSha,
-      mergeSha,
-      qaRounds: roundsRun,
-      qaPassed,
-      followUpIssues,
-    };
   }),
 );

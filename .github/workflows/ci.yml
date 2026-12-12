@@ -196,6 +196,9 @@ jobs:
       - name: Sync script fixtures
         run: node scripts/fixtures/sync/run.mjs
 
+      - name: Refinery script fixtures
+        run: node scripts/fixtures/refinery/run.mjs
+
       - name: t3-kit-mcp typecheck and tests
         working-directory: mcp
         run: |
