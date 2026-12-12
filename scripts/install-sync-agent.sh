@@ -8,7 +8,7 @@
 # ~/Library/Logs/t3-kit-sync.log.
 #
 #   scripts/install-sync-agent.sh [--channel stable|main] [--hour 0-23] [--minute 0-59] [--label <label>]
-#                                 [--dry-run] [--uninstall] [--help]
+#                                 [--prune] [--dry-run] [--uninstall] [--help]
 set -euo pipefail
 
 LABEL="com.t3workflow.t3-kit-sync"
@@ -16,6 +16,7 @@ CHANNEL="stable"
 HOUR=5
 MINUTE=0
 DRY_RUN=0
+PRUNE_ARG=""
 UNINSTALL=0
 NODE_BIN="/opt/homebrew/bin/node"
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -28,6 +29,7 @@ Usage: scripts/install-sync-agent.sh [options]
   --hour <0-23>            local hour of the daily run (default: 5)
   --minute <0-59>          minute of the daily run (default: 0)
   --label <label>          LaunchAgent label (default: com.t3workflow.t3-kit-sync)
+  --prune                  also prune finished worktrees and Refinery runs when idle
   --dry-run                print the plist; write and load nothing
   --uninstall              unload and remove the LaunchAgent
   --help                   show this help
@@ -48,6 +50,7 @@ while [ $# -gt 0 ]; do
     --minute) [ $# -ge 2 ] || die "--minute needs a value"; MINUTE="$2"; shift 2 ;;
     --label) [ $# -ge 2 ] || die "--label needs a value"; LABEL="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
+    --prune) PRUNE_ARG="<string>--prune</string>"; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option: $1" ;;
@@ -92,7 +95,7 @@ render_plist() {
     <string>--channel</string>
     <string>$CHANNEL</string>
     <string>--all</string>
-    <string>--if-idle</string>
+    <string>--if-idle</string>$PRUNE_ARG
   </array>
   <key>WorkingDirectory</key>
   <string>$kit</string>

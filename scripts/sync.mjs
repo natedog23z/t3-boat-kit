@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Installs or updates the kit's T3 workflows and skills on this machine. Zero dependencies; Node >= 23.6.
 //
-//   node scripts/sync.mjs [--dry-run] [--if-idle] [--force] [--json] [--all [--no-restart]]
+//   node scripts/sync.mjs [--dry-run] [--if-idle] [--force | --prune] [--json] [--all [--no-restart]]
 //                         [--channel stable|main | --ref <tag-or-40-char-sha> | --skip-git]
 //                         [--kit-dir <path>] [--home <path>]
 //   node scripts/sync.mjs --check-only [--json] [--kit-dir <path>] [--home <path>]
@@ -68,6 +68,7 @@ const USAGE = `Usage: node scripts/sync.mjs [options]
   --dry-run              print planned actions; change nothing
   --if-idle              exit 0 (not 1) when active T3 workflows or Boat sandboxes block the sync
   --force                skip the active-work gate (manual or emergency use only)
+  --prune                prune finished worktrees and Refinery runs only after both checks confirm idle
   --all                  also move drifted companion repos (t3boat, t3-relay, t3-board) to their
                          versions.json pins: install, test, roll back on failure, restart t3-relay
   --no-restart           with --all: do not restart the t3-relay LaunchAgent
@@ -93,6 +94,7 @@ function parseCli(argv) {
         "dry-run": { type: "boolean", default: false },
         "if-idle": { type: "boolean", default: false },
         force: { type: "boolean", default: false },
+        prune: { type: "boolean", default: false },
         all: { type: "boolean", default: false },
         "no-restart": { type: "boolean", default: false },
         "check-only": { type: "boolean", default: false },
@@ -120,17 +122,19 @@ function parseCli(argv) {
     throw new UsageError(`--ref must be a tag name or a 40-char lowercase SHA, got "${v.ref}"`);
   }
   if (v["check-only"]) {
-    const clash = ["dry-run", "if-idle", "force", "all", "no-restart", "skip-git"].filter((k) => v[k]);
+    const clash = ["dry-run", "if-idle", "force", "prune", "all", "no-restart", "skip-git"].filter((k) => v[k]);
     if (v.channel !== undefined) clash.push("channel");
     if (v.ref !== undefined) clash.push("ref");
     if (clash.length) throw new UsageError(`--check-only cannot be combined with --${clash.join(", --")}`);
   }
   if (v["no-restart"] && !v.all) throw new UsageError("--no-restart only applies with --all");
+  if (v.prune && v.force) throw new UsageError("--prune cannot be combined with --force");
   const defaultKit = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   return {
     dryRun: v["dry-run"],
     ifIdle: v["if-idle"],
     force: v.force,
+    prune: v.prune,
     all: v.all,
     noRestart: v["no-restart"],
     checkOnly: v["check-only"],
@@ -235,6 +239,19 @@ function checkWorkflows(home) {
     }
   }
   return { status: active.length ? "active" : "idle", detail: `${active.length} run(s)`, active };
+}
+
+function pruneHost(opts) {
+  const script = fileURLToPath(new URL("./prune-host.mjs", import.meta.url));
+  const env = { ...process.env, HOME: opts.home };
+  if (opts.home !== os.homedir()) env.T3CODE_HOME = path.join(opts.home, ".t3");
+  const t3 = findT3(opts.home);
+  if (t3) env.PATH = path.dirname(t3) + path.delimiter + env.PATH;
+  const r = run(process.execPath, [script, "--json", ...(opts.dryRun ? ["--dry-run"] : [])], {
+    env, timeout: INSTALL_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024,
+  });
+  if (!r.ok) throw new Error("host prune failed. Check T3 CLI and local thread state.");
+  return JSON.parse(r.stdout);
 }
 
 // ---------- Git ----------
@@ -650,6 +667,10 @@ function printText(summary) {
   else out.push(`gate: boat ${g.boat.status} (${g.boat.detail}); workflows ${g.workflows.status} (${g.workflows.detail})`);
   for (const a of [...(g.boat?.active ?? []), ...(g.workflows?.active ?? [])]) out.push(`  active: ${a}`);
   if (summary.message) out.push(summary.message);
+  if (summary.prune) {
+    const p = summary.prune;
+    out.push(`prune: ${p.items.length} ${summary.dryRun ? "eligible" : "removed"}, ${p.skipped.length} skipped, ${p.reclaimedBytes} bytes reclaimed`);
+  }
   if (summary.git) {
     out.push(`git: ${summary.git.mode} ${summary.git.from ?? "?"} -> ${summary.git.to ?? "?"}`);
     for (const a of summary.git.actions) out.push(`  ${summary.dryRun ? "would " : ""}${a}`);
@@ -723,18 +744,28 @@ function main() {
     summary.gate.boat = checkBoat(opts.home);
     summary.gate.workflows = checkWorkflows(opts.home);
     const checks = [summary.gate.boat, summary.gate.workflows];
-    const errored = checks.filter((c) => c.status === "error");
+    const errored = checks.filter((c) => c.status === "error" || (opts.prune && c.status === "skipped"));
     const active = checks.some((c) => c.status === "active");
     if (errored.length > 0) {
       summary.blocked = true;
-      summary.message = `active-work check failed (failing closed): ${errored.map((c) => c.detail).join("; ")}. Fix it or rerun with --force.`;
-      if (!opts.dryRun) return finish(1, "check-failed");
+      summary.message = `active-work check failed (failing closed): ${errored.map((c) => c.detail).join("; ")}.`;
+      if (!opts.prune) summary.message += " Fix it or rerun with --force.";
+      if (!opts.dryRun || opts.prune) return finish(1, "check-failed");
     } else if (active) {
       summary.blocked = true;
       summary.message = opts.dryRun
         ? "active T3 workflows or Boat sandboxes found: a real run would not sync now."
         : "active T3 workflows or Boat sandboxes found; not syncing. Rerun when idle (or --force).";
       if (!opts.dryRun) return opts.ifIdle ? finish(0, "skipped-active-work") : finish(1, "blocked-active-work");
+    }
+  }
+
+  if (opts.prune && !summary.blocked) {
+    try {
+      summary.prune = pruneHost(opts);
+    } catch (err) {
+      summary.message = err.message;
+      return finish(1, "prune-failed");
     }
   }
 
