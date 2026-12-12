@@ -12,7 +12,7 @@ Claude is the primary outer-loop orchestrator for the kit, reachable from deskto
 |---|---|
 | [project-instructions.md](./project-instructions.md) | Per-repo manager project instructions: **Slim MCP Bootstrap** (recommended, with `t3-kit-mcp`), **Standalone** full instructions, and the **Chief of Staff** variant |
 | [routine-prompt.md](./routine-prompt.md) | Prompt for each project's API-triggered scheduled routine, plus the Chief of Staff scheduled health check |
-| [skill/SKILL.md](./skill/SKILL.md) | `t3-claude-manager` skill (`skill-rev: 8`): SWARM / YOLO / SAFE, 4-question Launch Card, discriminated `queue.json` with `save-queue` v2 CAS, launch-intent protocol, `run-epic` / `run-swarm` / `sync-upstream` dispatch and chaining |
+| [skill/SKILL.md](./skill/SKILL.md) | `t3-claude-manager` skill (`skill-rev: 9`): SWARM / YOLO / SAFE, 4-question Launch Card, discriminated `queue.json` with `save-queue` v2 CAS, launch-intent protocol, `run-epic` / `run-swarm` / `sync-upstream` dispatch and chaining |
 
 ## Always current: `t3-kit-mcp`
 
@@ -26,7 +26,7 @@ Without `t3-kit-mcp`, use the **Standalone** instructions and upload [skill/SKIL
 
 ## Workflows on the Mac: `workflows/` + `scripts/sync.mjs`
 
-`run-epic` ([run-epic.ts](../workflows/run-epic.ts), v4), `run-swarm` ([run-swarm.ts](../workflows/run-swarm.ts), v1), `sync-upstream` ([sync-upstream.ts](../workflows/sync-upstream.ts), v1) and `save-queue` ([save-queue.ts](../workflows/save-queue.ts), v2) live in this repo. `run-epic`, `run-swarm` and `sync-upstream` share one `repo-trunk` lock per repo and trunk, so they never race. `node scripts/sync.mjs` installs them into `~/.t3/workflows/` (T3 hot-reloads that folder; turn on **Settings → Labs → Workflows**) and links the shared skills, refusing to run while a Boat sandbox or workflow run is active. Claude starts and inspects them through the T3 Connect **`Workflow runs`** tool (`list`, `read`, `start`; `start` deduplicates by idempotency key, so reissuing an identical start returns the existing run). T3 releases the `repo-trunk` lock while a run is paused, so every workflow re-checks trunk and `## Merge rules` inside the lock when it resumes.
+`run-epic` ([run-epic.ts](../workflows/run-epic.ts), v4), `run-swarm` ([run-swarm.ts](../workflows/run-swarm.ts), v2), `sync-upstream` ([sync-upstream.ts](../workflows/sync-upstream.ts), v1) and `save-queue` ([save-queue.ts](../workflows/save-queue.ts), v2) live in this repo. `run-epic`, `run-swarm` and `sync-upstream` share one `repo-trunk` lock per repo and trunk, so they never race. `node scripts/sync.mjs` installs them into `~/.t3/workflows/` (T3 hot-reloads that folder; turn on **Settings → Labs → Workflows**) and links the shared skills, refusing to run while a Boat sandbox or workflow run is active. Claude starts and inspects them through the T3 Connect **`Workflow runs`** tool (`list`, `read`, `start`; `start` deduplicates by idempotency key, so reissuing an identical start returns the existing run). T3 releases the `repo-trunk` lock while a run is paused, so every workflow re-checks trunk and `## Merge rules` inside the lock when it resumes.
 
 **Staying in sync is one command:** `node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --channel stable --all` (or `--ref <40-char-sha> --all`) moves the kit to the newest release, syncs workflows and skills, and moves each drifted companion repo to its `versions.json` pin (install + tests, rollback on failure, `t3-relay` restart). `--check-only --json` reports what is installed without changing anything. The Chief of Staff's 07:00 check tells you when an update is out; for hands-off updates, `scripts/install-sync-agent.sh` installs an optional LaunchAgent that runs `sync.mjs --channel stable --all --if-idle` daily at 05:00 and skips any day an epic or Boat VM is active.
 
@@ -36,7 +36,7 @@ One field in each repo's `AGENTS.md` (`## Merge rules` → `who:`, read from `or
 
 | `AGENTS.md` `who:` | Branch protection | Mode | Who merges? | What Claude does |
 |---|---|---|---|---|
-| `swarm` (+ `deploy-on-merge: no`, `verify:`) | Optional trunk ruleset (Refinery-only push) | **SWARM** (solo greenfield repos and solo OSS forks) | `run-swarm` (one CAS push per wave) and `sync-upstream`; no PRs | Wakes on `workflow.run_ended` (`landed`, `partial-land`, `synced`), records the result via `save-queue`, launches the next item (~1 fire per wave) |
+| `swarm` (+ `deploy-on-merge: no`, `verify:`) | Optional trunk ruleset (Refinery-only push) | **SWARM** (solo greenfield repos and solo OSS forks) | `run-swarm` (one CAS push per wave) and `sync-upstream`; no PRs | Wakes on `workflow.run_ended` (`landed`, `synced`), records the result via `save-queue`, launches the next item (~1 fire per wave) |
 | `parent` | Required CI only | **YOLO** (new repos, no customers) | `run-epic` on the Mac (`gh pr merge --squash --match-head-commit <sha>`) | Wakes on `workflow.run_ended`, updates `queue.json` via `save-queue`, launches the next epic via `run-epic` (~1 fire per epic) |
 | `owner-only` *(or missing / `manager-bot`)* | Required CI + owner approval | **SAFE** (guarded / customer repos) | Owner on GitHub | Wakes on `workflow.run_ended` (`ready-for-owner`) and posts the PR card; wakes on the merge, updates `queue.json` via `save-queue`, launches the next epic (~2 fires per epic) |
 

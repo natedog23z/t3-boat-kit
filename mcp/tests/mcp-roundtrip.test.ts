@@ -259,19 +259,19 @@ describe("MCP round trip against this repository's own checkout", () => {
       assert.ok(data.claudeSkills.length >= 1, "at least one Claude skill");
       const versions = new Map(data.workflows.map((w: { name: string; version: number }) => [w.name, w.version]));
       assert.equal(versions.get("run-epic"), 4, "run-epic v4 present in real manifest");
-      assert.equal(versions.get("run-swarm"), 1, "run-swarm v1 present in real manifest");
+      assert.equal(versions.get("run-swarm"), 2, "run-swarm v2 present in real manifest");
       assert.equal(versions.get("save-queue"), 2, "save-queue v2 present in real manifest");
       assert.equal(versions.get("sync-upstream"), 1, "sync-upstream v1 present in real manifest");
 
       const swarm = JSON.parse(textOf(await client.callTool({ name: "kit_get_workflow_contract", arguments: { name: "run-swarm" } }), 0));
       assert.equal(swarm.workflow.name, "run-swarm");
-      assert.equal(swarm.workflow.version, 1);
+      assert.equal(swarm.workflow.version, 2);
       assert.equal(swarm.workflow.file, "workflows/run-swarm.ts");
-      assert.deepEqual(swarm.workflow.output.outcome.enum, ["landed", "partial-land"]);
-      for (const key of ["project", "repo", "itemId", "attempt", "waveSlug", "title", "goal"]) {
+      assert.deepEqual(swarm.workflow.output.outcome.enum, ["landed"]);
+      for (const key of ["project", "repo", "itemId", "attempt", "waveSlug", "title", "goal", "acceptanceCriteria"]) {
         assert.equal(swarm.workflow.input[key]?.required, true, `run-swarm input ${key} is required`);
       }
-      for (const key of ["maxWorkers", "vmSize", "maxVmCreates", "maxVmMinutes", "qaModel", "allowProtectedPaths", "baseTestCmd"]) {
+      for (const key of ["maxStages", "maxWorkers", "vmSize", "maxVmCreates", "maxVmMinutes", "qaModel", "allowProtectedPaths", "baseTestCmd"]) {
         assert.equal(swarm.workflow.input[key]?.required, false, `run-swarm input ${key} is optional`);
       }
       assert.equal(swarm.workflow.output.publishedSha.nullable, true);

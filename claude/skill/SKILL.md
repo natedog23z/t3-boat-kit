@@ -11,7 +11,7 @@ description: >-
   run-epic, run-swarm and sync-upstream T3 workflows.
 ---
 kit-version: 2026.12.4
-skill-rev: 8
+skill-rev: 9
 
 # T3 Claude manager
 
@@ -49,6 +49,8 @@ Before any write, read `queue.json` from branch `t3-state` together with its **b
 - The run's output carries `queueBlobSha`: pass it as the next write's `expectedQueueBlobSha` in the same turn. Never reuse an older SHA.
 - If `save-queue` stops with `stale-queue-blob: expected <x>, live <y>`, someone else wrote first: reread live `queue.json` (and its blob SHA), recompute your change from that state (the item may already be handled), and write again only if still needed. Never resend the stale JSON.
 
+For a wave tightened to SAFE, record `workflow: "run-epic"` and follow the epic PR rules. For each SWARM wave, keep the original scoped request in `goal`. Before Launch show and freeze a nonempty `acceptanceCriteria` list on the queue item. Each entry has a unique `id` (1–64 letters, digits, underscores or dashes), observable `text` and `proof`. Use `browser` for web flows, `runtime` for other executable behavior through the real interface, `check` for automated assertions and `inspection` for directly reviewable artifacts. Split mixed outcomes. Account for every requested behavior, including integration and regressions. Preserve this list across retries. Freeze `maxStages` in the run budget (default 4, integer 1–16 including repairs). Use run-swarm v2 only. If the installed workflow lacks this input, pause for an update. T3 runs the dependent stages within the same launch.
+
 ## `queue.json` (discriminated items)
 
 ```json
@@ -58,7 +60,7 @@ Before any write, read `queue.json` from branch `t3-state` together with its **b
            "maxWorkers": 3, "vmSize": "medium", "maxVmCreates": 6, "maxVmMinutes": 180, "qaModel": "gemini-4-neon", "builderMode": "boat" },
   "items": [
     { "id": "e1", "type": "epic", "slug": "auth-foundation", "title": "...", "goal": "...", "status": "merged", "mergeSha": "<40-char>" },
-    { "id": "w1", "type": "wave", "slug": "command-palette", "title": "...", "goal": "...", "attempt": 1, "status": "running", "runId": "wf_..." },
+    { "id": "w1", "type": "wave", "slug": "command-palette", "title": "Open palette", "goal": "Open the web palette with Ctrl+K", "acceptanceCriteria": [{"id":"open","text":"Ctrl+K opens the palette","proof":"browser"}], "attempt": 1, "status": "running", "runId": "wf_..." },
     { "id": "s1", "type": "upstream-sync", "slug": "sync-2026-12-14", "title": "Sync upstream into lab", "attempt": 1, "status": "queued" }
   ]
 }
@@ -82,7 +84,7 @@ Before any write, read `queue.json` from branch `t3-state` together with its **b
    1. `save-queue` (CAS) with the `run` block and the item `status: "launching"`.
    2. Start the workflow with its idempotency key. The payload is built only from the frozen `run` block and the item, so it is identical every time it is rebuilt:
       - `type: "epic"`, or any item when the Launch Card mode is SAFE: `run-epic`, `idempotencyKey: "<repo>:<bare-slug>"` (strip a leading `epic-`), `input: { project, repo, slug, title, goal, mode, builderMode, qaModel }`. `run-epic` only knows `mode: "auto"` and `"safe"`: send `"auto"` only when `run.mode` is `"auto"` on a YOLO repo, and `"safe"` otherwise. On a SWARM repo (`run.mode: "swarm"`) an epic item always gets `mode: "safe"`; never forward `"swarm"` to `run-epic`.
-      - `type: "wave"`: `run-swarm`, `idempotencyKey: "<repo>:wave:<itemId>:a<attempt>"`, `input: { project, repo, itemId, attempt, waveSlug, title, goal, maxWorkers, vmSize, maxVmCreates, maxVmMinutes, qaModel }` (bare `waveSlug`, no leading `wave-`; omit unset fields).
+      - `type: "wave"`: `run-swarm`, `idempotencyKey: "<repo>:wave:<itemId>:a<attempt>"`, `input: { project, repo, itemId, attempt, waveSlug, title, goal, acceptanceCriteria, maxStages, maxWorkers, vmSize, maxVmCreates, maxVmMinutes, qaModel }` (bare `waveSlug`, no leading `wave-`; omit unset fields).
       - `type: "upstream-sync"`: `sync-upstream`, `idempotencyKey: "<repo>:upstream-sync:<itemId>:a<attempt>"`, `input: { project, repo, itemId, attempt, slug, vmSize, qaModel }` (forward `run.vmSize` when it is set, else omit it for the `medium` default; `upstreamSha` only when the owner pins one).
       - A wave or upstream sync tightened to SAFE runs as an epic (`run-epic`, `mode: "safe"`, the item's `slug` and `title`). Its `goal` is the item's `goal`; a sync item without one gets: "Merge the newest green commit of `<upstream-repo>`/`<upstream-branch>` (from `AGENTS.md`; or `<upstreamSha>` when the owner pinned one) into `<trunk>` as one two-parent merge commit (never a squash or rebase); keep everything under `lab-dirs` and `AGENTS.md` `## Merge rules` unchanged; never touch `<mirror-branch>`; open the PR for the owner, who merges it with a merge commit." Write that goal into the item in the step-1 save so every rebuild sends the same payload.
    3. `save-queue` (CAS, chained from the returned `queueBlobSha`) with `runId` and `status: "running"`.
@@ -104,8 +106,8 @@ Before any write, read `queue.json` from branch `t3-state` together with its **b
 ### `workflow.run_ended` for `run-swarm` and `sync-upstream`
 Inspect the run's live status **and** its returned `outcome` (**Workflow runs** `read`). A stopped, cancelled or failed run has no landing outcome: never treat it as landed or synced.
 - **Exit silently** if the item already records this `runId` with `status: "landed"` and the run's `publishedSha`, or `status: "synced"` and the run's `publishedLabSha` (`null` for `already-up-to-date`), and the next item is already `launching` / `running` or the queue is done. This is the PR-free equivalent of the `merged` guard.
-- `run-swarm` `landed`: record `landed`, `publishedSha`, `compareUrl`; chain. Echo `compareUrl`, the landed slices, every `testContractChanges` entry and `followUpIssues`.
-- `run-swarm` `partial-land`: record `partial-land`, `publishedSha`, `compareUrl` and `bouncedSlices`, then **pause** the queue. Echo the same fields plus each bounced slice and its `verdict`, and offer a **1-reply retry**: on "retry", set the item to `attempt + 1` with its `goal` narrowed to the bounced slices and launch it (the new idempotency key starts a clean run).
+- `run-swarm` `landed`: For v2 require completed status, `qaPassed: true`, matching nonempty 40-character `qaSha`, `candidateSha` and `publishedSha`, empty `uncoveredCriteria`, `deferredWork` and `bouncedSlices`, and exactly one passing `criteriaResults` row per frozen ID with matching proof and nonempty action, observed result and evidence. On any mismatch or missing field record `blocked`, pause and report the gap. Never mark a wave `merged`. Otherwise record `landed`, `runId`, `qaSha`, `publishedSha`, `compareUrl` and `verifiedCriteria` (only the `{id, proof}` pairs from passing rows, never raw evidence); chain. Echo `compareUrl`, the landed slices, every `testContractChanges` entry and `followUpIssues`.
+- `run-swarm` `partial-land`: legacy v1 only. Record `partial-land`, `publishedSha`, `compareUrl` and `bouncedSlices`, then **pause** the queue. Echo the same fields plus each bounced slice and its `verdict`, and offer a **1-reply retry**: on "retry", set the item to `attempt + 1` with its `goal` narrowed to the bounced slices and launch it (the new idempotency key starts a clean run).
 - `sync-upstream` `synced` or `already-up-to-date`: record `synced`, `upstreamSha`, `publishedLabSha`; chain. Echo `remergeDiffSummary`, and flag `mirrorUpdated: false` (only the mirror fast-forward failed; the lab is never rolled back).
 - Stopped: see below.
 

@@ -75,7 +75,7 @@ const PROTECTED_PATHS = [
 ];
 const LOCKFILES = new Set(["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "cargo.lock"]);
 const DEP_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides", "resolutions"];
-const TEST_PATTERNS = [/(^|\/)[^/]+\.(test|spec)\.[^/]+$/i, /(^|\/)__tests__\//, /^scripts\/fixtures\//, /^tests?\//];
+const TEST_PATTERNS = [/(^|\/)(?:test_[^/]+\.py|[^/]+_test\.(?:go|py|rb)|[^/]+_spec\.rb)$/i, /(^|\/)tests?\//i, /(^|\/)[^/]+\.(test|spec)\.[^/]+$/i, /(^|\/)__tests__\//, /^scripts\/fixtures\//];
 const ENV_KEEP = ["PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TMP", "TEMP", "SHELL", "USER", "LOGNAME", "TERM", "TZ"];
 const GIT_ENV_DROP = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_PREFIX"];
 
@@ -863,6 +863,9 @@ async function cmdIntegrate(o) {
     const mb = git(repo, ["merge-base", workerBaseSha, workerSha], { allowFail: true });
     if (mb.code !== 0) return reject("policy-reject", [{ code: "worker-base-unrelated", message: `${workerBaseSha} and ${workerSha} share no history` }]);
     const diffBase = mb.stdout.trim();
+    if (diffBase !== workerBaseSha || !isAncestor(repo, startSha, workerBaseSha) || !isAncestor(repo, workerBaseSha, cand.sha)) {
+      return reject("policy-reject", [{ code: "worker-base-mismatch", message: "worker must descend from its pinned base on the candidate history" }]);
+    }
     const entries = parseNameStatus(git(repo, ["diff", "--no-ext-diff", "--no-textconv", "--name-status", "-M", "-z", diffBase, workerSha]).stdout);
     if (entries.length === 0) return reject("policy-reject", [{ code: "empty-diff", message: "the slice changes nothing" }], { diffBase });
 
@@ -871,7 +874,9 @@ async function cmdIntegrate(o) {
     if (violations.length > 0) return reject("policy-reject", violations, { diffBase });
 
     // Stage 2a: pre-existing tests may not disappear unless the frozen plan names them exactly.
-    const guardedTest = (p) => startFiles.has(p) && isTestPath(p) && !coveredByExact(p, contract, { caseInsensitive: false });
+    // Later stages inherit every test added by verified stages. Exemptions remain pinned to trunk.
+    const guardFiles = workerBaseSha === startSha ? startFiles : new Set(lsTree(repo, workerBaseSha));
+    const guardedTest = (p) => guardFiles.has(p) && isTestPath(p) && !coveredByExact(p, contract, { caseInsensitive: false });
     const deletedTests = entries.flatMap((e) => (e.status === "D" ? [e.path] : e.status === "R" ? [e.oldPath] : [])).filter(guardedTest);
     if (deletedTests.length > 0) {
       return reject(
@@ -922,16 +927,16 @@ async function cmdIntegrate(o) {
         return reject("policy-reject", [{ code: "merge-rules-changed", path: "AGENTS.md", message: 'the candidate result changes AGENTS.md "## Merge rules"' }], { diffBase });
       }
 
-      // Stage 2b: Base-Test Replay. Put the startSha version of each modified pre-existing test
+      // Stage 2b: Base-Test Replay. Put the worker base version of each modified pre-existing test
       // back on top of the new code and run it; a weakened or skipped test fails here.
       if (modifiedTests.length > 0) {
-        git(wt.dir, ["checkout", "--quiet", startSha, "--", ...modifiedTests]);
+        git(wt.dir, ["checkout", "--quiet", workerBaseSha, "--", ...modifiedTests]);
         const cmd = replayCmd.includes("{files}") ? replayCmd.replaceAll("{files}", modifiedTests.map(shQuote).join(" ")) : replayCmd;
         const r = await runCommand(cmd, { cwd: wt.dir, timeoutMs: replayTimeoutMs });
         if (!r.ok) {
           return reject(
             "test-integrity-reject",
-            [{ code: "base-test-replay-failed", files: modifiedTests, message: "the startSha version of a modified pre-existing test fails against the new code" }],
+            [{ code: "base-test-replay-failed", files: modifiedTests, message: "the worker base version of a modified pre-existing test fails against the new code" }],
             { diffBase, failingCommand: cmd, files: modifiedTests, ...verifyFields(r) },
           );
         }

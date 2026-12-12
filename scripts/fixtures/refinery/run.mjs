@@ -461,6 +461,27 @@ test("5b. policy guard admits owner-authorized protected, dependency and AGENTS.
 
 const BROKEN_MATH = "export const add = (x, y) => x * y;\n";
 
+test("Sequential stages protect inherited tests and reject workers on a stale base", (expect) => {
+  const w = makeWorld("stage-tests");
+  const flags = { allowlist: ["src/"], "base-test-cmd": "node --test {files}" };
+  const first = worker(w, "foundation", { files: {
+    "src/extra.test.mjs": MATH_TEST, "src/math_test.go": "package example", "src/test_math.py": "assert True",
+  } });
+  const result = integrate(w, first, flags);
+  if (!verdict(expect, result, "integrated")) return;
+  const base = result.json.candidateSha;
+  const stale = worker(w, "stale", { files: { "src/new.mjs": "export {}" } });
+  verdict(expect, integrate(w, stale, { ...flags, "worker-base-sha": base }), "policy-reject");
+  for (const file of ["src/math_test.go", "src/test_math.py"]) {
+    const drop = worker(w, "drop", { base, files: { [file]: null } });
+    verdict(expect, integrate(w, drop, flags), "test-integrity-reject");
+  }
+  const weaken = worker(w, "weaken", { base, files: { "src/math.mjs": BROKEN_MATH, "src/extra.test.mjs": "// disabled" } });
+  verdict(expect, integrate(w, weaken, flags), "test-integrity-reject");
+  const valid = worker(w, "wire", { base, files: { "src/new.mjs": "export {}" } });
+  verdict(expect, integrate(w, valid, flags), "integrated");
+});
+
 test("6a. Base-Test Replay: weakened, skipped or deleted tests are rejected; an honest refactor passes", (expect) => {
   const w = makeWorld("tests");
   const flags = { allowlist: ["src/math.mjs", "test/"], "base-test-cmd": "node --test {files}" };
