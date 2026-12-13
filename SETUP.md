@@ -126,7 +126,7 @@ chmod 600 ~/.config/t3-workflow/local.json
    T3_BIN="$(command -v t3 || echo "$HOME/.t3/bin/t3")"
    "$T3_BIN" --version                         # MUST be >= 0.1.15
    ```
-3. Human enables **Settings → Labs → Workflows**. *(Linked environments graduated out of Labs in T3 Code `0.1.16` and works out of the box; on `0.1.15`, also enable **Settings → Labs → Linked environments**.)*
+3. Human enables **Settings → Labs → Workflows**. *(Linked environments graduated out of Labs in T3 Code `0.1.16` and works out of the box; on `0.1.15`, also enable **Settings → Labs → Linked environments**. Optional on `0.1.16+`: enable **Settings → Labs → Background compaction** (beta) to prepare context compaction ahead of time for long Claude and Codex builder/worker turns.)*
 4. Human signs in the providers in **Settings → Providers**: **Claude** and **Antigravity** for `multi-model` (Claude + Codex for `claude-codex`; Claude only for `claude-only`).
 5. **T3 Connect:** if not already enabled during initial setup, confirm zero active T3 threads first (enabling Connect may restart T3 and stop running agent turns). Then run `"$T3_BIN" connect` in Terminal (equivalent to `t3 up --connect`; on a headless Mac mini, `"$T3_BIN" connect --for you@example.com` lets a signed-in device approve access without storing your main sign-in on the mini), or turn on **T3 Connect** in **Settings → Sharing & access**. Direct pairing through T3 Connect (`0.1.16+`) survives relay outages; either way, keep **per-device approval ON**.
 
