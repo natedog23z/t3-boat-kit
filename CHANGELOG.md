@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- **Host pruner gone-upstream & squash-merge fix:** [scripts/prune-host.mjs](./scripts/prune-host.mjs) now verifies whether a configured upstream ref still exists before running `rev-list` (avoiding bogus `unreadable` skips on `[gone]` remote branches after `git fetch --prune`) and adds a read-only merge-equivalence check (`git cherry` + `git patch-id` against trunk commits with the same changed file set) so merged, rebased, and multi-commit squash-merged worktrees prune cleanly while genuinely unpushed, post-squash follow-up, and orphan-history branches are preserved as `unpushed`. Covered by new offline fixtures in [scripts/fixtures/prune/run.mjs](./scripts/fixtures/prune/run.mjs).
+
 - SWARM now waits for every VM in a stage before starting workers. It checks remaining time and retries a transient network setup failure once after confirmed deletion, within the original limits. SWARM and upstream sync can recover the exact VM ID or confirmed deletion from a local create receipt after workflow interruption. Unknown outcomes retain the cleanup guard.
 
 - **SWARM v2 and Claude skill revision 9.** Freeze project-specific acceptance criteria at launch. Run dependent stages on one candidate, protect inherited tests, and require per-criterion evidence before publication. Failed behavior can trigger corrective stages within the original budget. Relay and Board pins include stage counts and verification status. Update the installed workflow and manager together while idle. Existing v1 queue items need a checklist before relaunch.

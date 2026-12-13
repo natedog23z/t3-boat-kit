@@ -116,6 +116,74 @@ else echo '[]'; fi
   git(lost, "commit", "-qm", "unpushed", "--allow-empty");
   const unpublished = tree("unpublished", "-b", "unpublished");
   git(unpublished, "commit", "-qm", "unpushed", "--allow-empty");
+  // Gone-upstream and squash/rebase-merged fixtures (remote branch deleted & pruned).
+  const goneMerged = tree("gone-merged", "-b", "gone-merged");
+  write(path.join(goneMerged, "gone-merged.txt"), "merged\n");
+  git(goneMerged, "add", "gone-merged.txt");
+  git(goneMerged, "commit", "-qm", "gone-merged");
+  git(goneMerged, "push", "-q", "-u", "origin", "gone-merged");
+  git(repo, "merge", "-q", "--no-ff", "gone-merged", "-m", "merge gone-merged");
+  git(repo, "push", "-q", "origin", "main");
+  git(repo, "push", "-q", "origin", "--delete", "gone-merged");
+  age(goneMerged);
+
+  const goneSquashed = tree("gone-squashed", "-b", "gone-squashed");
+  write(path.join(goneSquashed, "sq1.txt"), "one\n");
+  git(goneSquashed, "add", "sq1.txt");
+  git(goneSquashed, "commit", "-qm", "sq1");
+  write(path.join(goneSquashed, "sq2.txt"), "two\n");
+  git(goneSquashed, "add", "sq2.txt");
+  git(goneSquashed, "commit", "-qm", "sq2");
+  git(goneSquashed, "push", "-q", "-u", "origin", "gone-squashed");
+  git(repo, "merge", "-q", "--squash", "gone-squashed");
+  git(repo, "commit", "-qm", "squash gone-squashed");
+  git(repo, "push", "-q", "origin", "main");
+  git(repo, "push", "-q", "origin", "--delete", "gone-squashed");
+  age(goneSquashed);
+
+  const goneRebased = tree("gone-rebased", "-b", "gone-rebased");
+  write(path.join(goneRebased, "rebased.txt"), "rebased\n");
+  git(goneRebased, "add", "rebased.txt");
+  git(goneRebased, "commit", "-qm", "rebased");
+  git(goneRebased, "push", "-q", "-u", "origin", "gone-rebased");
+  git(repo, "cherry-pick", "gone-rebased");
+  write(path.join(repo, "later.txt"), "after-squash\n");
+  git(repo, "add", "later.txt");
+  git(repo, "commit", "-qm", "later commit on main");
+  git(repo, "push", "-q", "origin", "main");
+  git(repo, "push", "-q", "origin", "--delete", "gone-rebased");
+  age(goneRebased);
+
+  const goneUnpushed = tree("gone-unpushed", "-b", "gone-unpushed");
+  write(path.join(goneUnpushed, "dropped.txt"), "never-merged\n");
+  git(goneUnpushed, "add", "dropped.txt");
+  git(goneUnpushed, "commit", "-qm", "never merged");
+  git(goneUnpushed, "push", "-q", "-u", "origin", "gone-unpushed");
+  git(repo, "push", "-q", "origin", "--delete", "gone-unpushed");
+  age(goneUnpushed);
+
+  const squashedExtra = tree("squashed-extra", "-b", "squashed-extra");
+  write(path.join(squashedExtra, "extra1.txt"), "first\n");
+  git(squashedExtra, "add", "extra1.txt");
+  git(squashedExtra, "commit", "-qm", "extra1");
+  git(repo, "merge", "-q", "--squash", "squashed-extra");
+  git(repo, "commit", "-qm", "squash extra1");
+  git(repo, "push", "-q", "origin", "main");
+  write(path.join(squashedExtra, "extra2.txt"), "unmerged-followup\n");
+  git(squashedExtra, "add", "extra2.txt");
+  git(squashedExtra, "commit", "-qm", "unmerged followup");
+  age(squashedExtra);
+
+  const orphanHist = tree("orphan-history", "--detach");
+  git(orphanHist, "checkout", "-q", "--orphan", "orphan-history");
+  git(orphanHist, "rm", "-rfq", ".");
+  write(path.join(orphanHist, "state.json"), "{}\n");
+  git(orphanHist, "add", "state.json");
+  git(orphanHist, "commit", "-qm", "orphan commit");
+  age(path.join(orphanHist, ".git"));
+  age(orphanHist);
+
+  git(repo, "fetch", "-q", "--prune", "origin");
   const unreadable = tree("bad-index", "--detach");
   write(git(unreadable, "rev-parse", "--path-format=absolute", "--git-path", "index"), "invalid index");
   const young = tree("young", "--detach");
@@ -228,9 +296,9 @@ else echo '[]'; fi
   });
   db.exec("DELETE FROM workflow_runs");
   const result = cli();
-  test("pushed, detached, merged, idle-automated and internal-symlink worktrees unregistered, bytes accounted", () => {
+  test("pushed, detached, merged, gone-merged/squashed/rebased, idle-automated and internal-symlink worktrees unregistered, bytes accounted", () => {
     const list = git(repo, "worktree", "list", "--porcelain");
-    for (const dir of [clean, detached, merged, autoOld, withNm]) {
+    for (const dir of [clean, detached, merged, goneMerged, goneSquashed, goneRebased, autoOld, withNm]) {
       assert.ok(!exists(dir) && !list.includes(dir), `expected pruned: ${dir}`);
       assert.ok(result.items.some((i) => i.path === dir && i.action === "pruned" && i.bytes > 0));
     }
@@ -239,8 +307,8 @@ else echo '[]'; fi
   test("modified, untracked and staged files preserved", () => {
     for (const dir of [dirty, untracked, staged]) skipped(result, dir, "dirty");
   });
-  test("unpushed branch and unreachable detached commit preserved", () => {
-    for (const dir of [ahead, lost, unpublished]) skipped(result, dir, "unpushed");
+  test("unpushed, gone-unmerged, post-squash followup, and orphan-history branches preserved as unpushed", () => {
+    for (const dir of [ahead, lost, unpublished, goneUnpushed, squashedExtra, orphanHist]) skipped(result, dir, "unpushed");
   });
   test("git status failure preserves a registered worktree", () => {
     skipped(result, unreadable, "unreadable");
