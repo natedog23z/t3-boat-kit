@@ -53,13 +53,20 @@ function remainingMs() {
   return ms;
 }
 
+const CMD_TIMEOUT_MS = 10_000;
+
 function command(bin, args, env = process.env) {
   const result = spawnSync(bin, args, {
     env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
-    timeout: Math.min(6_000, remainingMs()), killSignal: "SIGKILL",
+    timeout: Math.min(CMD_TIMEOUT_MS, remainingMs()), killSignal: "SIGKILL",
   });
   if (result.error || result.status !== 0) throw new Error();
   return result.stdout;
+}
+
+function toolEnv(home) {
+  const dirs = [process.env.PATH, path.join(home, ".t3/bin"), path.join(home, ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"];
+  return { ...process.env, HOME: home, PATH: dirs.filter(Boolean).join(path.delimiter) };
 }
 
 function disk({ home, minDiskGb }, findings) {
@@ -186,17 +193,16 @@ function syncDrift({ home, kitDir }, findings) {
     findings.push({ code: "workflow-drift", file, status: row.status });
   }
   for (const { repo, status } of report.drift) {
-    if (status === "needs-update" && ["t3boat", "t3-relay", "t3-board"].includes(repo)) {
-      findings.push({ code: "companion-drift", repo });
-    }
+    if (!["t3boat", "t3-relay", "t3-board"].includes(repo)) continue;
+    if (status === "needs-update") findings.push({ code: "companion-drift", repo });
+    else if (status === "error") findings.push({ code: "companion-check-failed", repo });
   }
   return { workflows: report.workflows.length, companions: report.drift.length };
 }
 
 function activeWorkflow(home) {
   const override = process.env.T3_KIT_HEALTH_WORKFLOW_CMD;
-  const dirs = [process.env.PATH, path.join(home, ".t3/bin"), path.join(home, ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"];
-  const env = { ...process.env, HOME: home, PATH: dirs.filter(Boolean).join(path.delimiter) };
+  const env = toolEnv(home);
   for (const status of ["running", "waiting", "paused"]) {
     const output = override
       ? command("sh", ["-c", `${override} --status ${status} --json`])
@@ -218,7 +224,7 @@ function boatSandboxes({ home, skipBoat }, findings) {
     findings.push({ code: "workflow-check-failed" });
     return {};
   }
-  const output = override ? command("sh", ["-c", override]) : command(launcher, ["list"], { ...process.env, HOME: home });
+  const output = override ? command("sh", ["-c", override]) : command(launcher, ["list"], toolEnv(home));
   const { sandboxes } = JSON.parse(output);
   if (!Array.isArray(sandboxes)) throw new Error();
   const count = sandboxes.length;

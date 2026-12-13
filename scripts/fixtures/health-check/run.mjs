@@ -34,7 +34,7 @@ function fixture(t) {
   }
   function run(args, expected) {
     const result = spawnSync(process.execPath, [script, "--home", home, "--now", now, ...args], {
-      cwd: home, encoding: "utf8", env, timeout: 12_000,
+      cwd: home, encoding: "utf8", env, timeout: 15_000,
     });
     assert.ifError(result.error);
     assert.ok(![result.stdout, result.stderr].some((s) => s.includes(privateMarker)), "private data leaked");
@@ -169,6 +169,8 @@ test("only installed companions needing an update trigger drift, sync failures n
   report();
   env.T3_KIT_HEALTH_SYNC_CMD = emit({ ...healthySync, drift: repos.map((repo) => ({ repo, status: "needs-update" })) });
   assert.deepEqual(report(Array(3).fill("companion-drift")).findings.map((f) => f.repo), repos);
+  env.T3_KIT_HEALTH_SYNC_CMD = emit({ ...healthySync, drift: [{ repo: "t3boat", status: "error", detail: privateMarker }] });
+  assert.deepEqual(report(["companion-check-failed"]).findings, [{ code: "companion-check-failed", repo: "t3boat" }]);
   for (const cmd of [failure, "echo invalid", emit({}), emit({ ...healthySync, result: "error" })]) {
     env.T3_KIT_HEALTH_SYNC_CMD = cmd;
     report(["sync-check-failed"]);
@@ -217,7 +219,7 @@ test("active work suppresses only Boat findings, other problems still wake T3", 
   assert.equal(checks.boatSandboxes.status, "skipped-active-workflow");
 });
 
-test("a hung subprocess becomes a finding within the fixture's 12-second budget", (t) => {
+test("a hung subprocess becomes a finding within the fixture's 15-second budget", (t) => {
   const { env, report } = fixture(t);
   env.T3_KIT_HEALTH_SYNC_CMD = "exec sleep 30";
   report(["sync-check-failed"], ["--gate"]);
