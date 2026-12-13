@@ -120,15 +120,15 @@ chmod 600 ~/.config/t3-workflow/local.json
 `run-epic` reads `modelProfile` (and optional per-role `models` overrides) from this file and falls back to `multi-model` if the file is missing or unreadable; see `modelConfig` in [workflows/manifest.json](./workflows/manifest.json). All runbooks read `boatKeychainService` from here and check the three expiry dates during updates.
 
 **1f. T3 Code (≥ 0.1.15) and providers** *(human for sign-ins)*:
-1. Human installs **T3 Code** from https://t3.codes, opens it once, approves Gatekeeper, and signs in to their T3 account (needed for T3 Connect).
+1. Human installs **T3 Code** from https://t3.codes, opens it once, approves Gatekeeper, and signs in to their T3 account (T3 Code `0.1.16+` offers T3 Connect sign-in during initial setup).
 2. Verify the CLI:
    ```bash
    T3_BIN="$(command -v t3 || echo "$HOME/.t3/bin/t3")"
    "$T3_BIN" --version                         # MUST be >= 0.1.15
    ```
-3. Human enables **Settings → Labs → Workflows** and **Settings → Labs → Linked environments**.
+3. Human enables **Settings → Labs → Workflows**. *(Linked environments graduated out of Labs in T3 Code `0.1.16` and works out of the box; on `0.1.15`, also enable **Settings → Labs → Linked environments**.)*
 4. Human signs in the providers in **Settings → Providers**: **Claude** and **Antigravity** for `multi-model` (Claude + Codex for `claude-codex`; Claude only for `claude-only`).
-5. **T3 Connect:** confirm zero active T3 threads first (enabling Connect may restart T3 and stop running agent turns). Then either run `"$T3_BIN" up --connect` in Terminal (it asks before a restart), or have the human turn on **T3 Connect** in **Settings → Sharing & access**. Either way, keep **per-device approval ON**.
+5. **T3 Connect:** if not already enabled during initial setup, confirm zero active T3 threads first (enabling Connect may restart T3 and stop running agent turns). Then run `"$T3_BIN" connect` in Terminal (equivalent to `t3 up --connect`; on a headless Mac mini, `"$T3_BIN" connect --for you@example.com` lets a signed-in device approve access without storing your main sign-in on the mini), or turn on **T3 Connect** in **Settings → Sharing & access**. Direct pairing through T3 Connect (`0.1.16+`) survives relay outages; either way, keep **per-device approval ON**.
 
 **1g. Sync the kit's workflows and skills:**
 
@@ -543,7 +543,7 @@ In a repo's Claude manager project, say for example *"start the queue in `<featu
 
 ### Final Checklist (Agent Fills In Honestly)
 
-- [ ] **Pillar 1:** Xcode CLT, Homebrew, `/opt/homebrew/bin/node` ≥ 23.6, `gh` (one active account), `git`, `bun` ≥ 1.1.0; `t3-boat-kit` at the recorded 40-char SHA; `local.json` (`0600`) with `modelProfile`; T3 Code ≥ 0.1.15 with Labs → Workflows and Linked environments ON, Claude/Codex/Antigravity signed in as the profile needs, T3 Connect ON with per-device approval; `sync.mjs` installed `run-epic.ts` and `save-queue.ts` into `~/.t3/workflows/` and linked the skills.
+- [ ] **Pillar 1:** Xcode CLT, Homebrew, `/opt/homebrew/bin/node` ≥ 23.6, `gh` (one active account), `git`, `bun` ≥ 1.1.0; `t3-boat-kit` at the recorded 40-char SHA; `local.json` (`0600`) with `modelProfile`; T3 Code ≥ 0.1.15 with Labs → Workflows ON (and Labs → Linked environments ON if still on `0.1.15`; built-in on `0.1.16+`), Claude/Codex/Antigravity signed in as the profile needs, T3 Connect ON with per-device approval; `sync.mjs` installed `run-epic.ts` and `save-queue.ts` into `~/.t3/workflows/` and linked the skills.
 - [ ] **Pillar 2:** Boat account, `boat onboard` (CLI login works: `boat env list`), GitHub App connected, AI login (proxy or spending-capped key); Boat CI key in Keychain (`boatKeychainService`, never shown), `boatKeyIssuedAt` recorded; `t3boat` at pinned SHA with `npm test` passing; `run-mcp.sh doctor` OK; `t3boat` registered centrally; test repo attached with `boat env add-repo`.
 - [ ] **Pillar 3:** topology chosen; one T3 Connect connector per always-on T3 host with the permission set above (`Merge pull request` on Needs approval), `t3ConnectGrantedAt` recorded; `t3-kit-mcp` connector on `stable` (or `main`) with all 5 `kit_*` tools on Always allow.
 - [ ] **Pillar 4:** `t3-relay` at pinned SHA with `bun test` passing, `.env` (`0600`) has `T3_MCP_TOKEN`, `t3TokenIssuedAt` recorded; Chief of Staff project + Sonnet health-check routine; per-repo manager project (Slim MCP Bootstrap or Standalone + skill), connectors on, Project Coordinator ON; API-triggered Sonnet routine wired as `claude-<repo-slug>` with `filter: "workflow"` and its project route; LaunchAgent `com.t3workflow.t3-relay` running; test repo passes the readiness checklist.

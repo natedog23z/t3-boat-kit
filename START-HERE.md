@@ -50,7 +50,7 @@ SETUP pillar 6 climbs a staged ladder so nothing costs money until the last rung
 
 Your agent does the terminal work. You step in for sign-ins, spending, OAuth grants and secrets (**never paste a key, token, fire URL or webhook secret into chat**; those go into hidden prompts in your own Terminal or browser):
 
-- **Pillar 1:** Xcode Command Line Tools / Homebrew password; `gh auth login --web`; install T3 Code, sign in, enable **Settings → Labs → Workflows** and **Linked environments**, sign in Claude and Antigravity (plus Codex if using `claude-codex`); approve `t3 up --connect`.
+- **Pillar 1:** Xcode Command Line Tools / Homebrew password; `gh auth login --web`; install T3 Code, sign in to T3 Connect during initial setup (or run `t3 connect`), enable **Settings → Labs → Workflows** (Linked environments is built-in on T3 Code `0.1.16+`; on `0.1.15`, also enable **Linked environments** in Labs), and sign in Claude and Antigravity (plus Codex if using `claude-codex`).
 - **Pillar 2 (`LOOK-AWAY`):** choose your Boat plan, run `boat onboard`, install Boat's GitHub App, sign in AI (or enter a spending-capped Anthropic key), and paste the Boat CI API key into the hidden Keychain prompt.
 - **Pillar 3 (`LOOK-AWAY`):** add the T3 Connect and `t3-kit-mcp` connectors in Claude.ai, approve the OAuth screen and set tool permissions.
 - **Pillar 4 (`LOOK-AWAY`):** create the Claude Projects and scheduled routine, then paste the routine's fire URL and one-time token into `t3-relay`'s hidden prompt.
