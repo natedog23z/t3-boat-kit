@@ -3,12 +3,12 @@
 // Plan v1 (planner) -> plan review (reviewer) -> Plan v2 (planner) -> build on Boat or a local
 // worktree + Draft PR (builder) -> independent QA, max 3 rounds with a prior-findings checklist and
 // browser QA when the plan touches UI (qa) -> follow-up GitHub issues -> mark ready -> CI wait ->
-// SAFE handoff, or YOLO check-behind / update-branch / pinned squash-merge. onEnd deletes every
-// Boat VM the run recorded. v4: everything after preflight runs inside the per-repo+trunk `within`
+// SAFE handoff, or YOLO check-behind / update-branch / pinned squash-merge. onEnd retains failed
+// Boat VM deletions for retry. v4: everything after preflight runs inside the per-repo+trunk `within`
 // lock (`repo-trunk:<owner/repo>:<base>`, limit 1) shared with run-swarm and sync-upstream.
 //
 // Models come from ~/.config/t3-workflow/local.json (optional; see resolveModels below) and fall
-// back to the "multi-model" profile. Installed by scripts/sync.mjs into ~/.t3/workflows/, where
+// back to the "multi-model" profile. Installed by scripts/sync.mjs in the workflow directory where
 // T3 hot-reloads it. Only node:* imports; T3, Effect, Schema, Option and Schedule are T3 globals.
 
 import { execFile } from "node:child_process";
@@ -294,6 +294,31 @@ function vmStoreEntry(runId: string) {
   return store.entry(`run-epic/vms/${runId}`, Schema.Array(Schema.String));
 }
 
+// As in run-swarm, require a real nonzero exit and a sandbox-specific diagnostic.
+// execFile includes the command in err.message, so match only the CLI's output.
+const BOAT_TRANSPORT_RE =
+  /proxyconnect|no such host|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|network|dial tcp|timeout|timed out|deadline exceeded|TLS handshake|getaddrinfo|connection refused|connection reset|\bdns\b|configuration|profile/i;
+const BOAT_NOT_FOUND_RE =
+  /\bsandbox(?:\s+[A-Za-z0-9._-]+)?\s+(?:not found|does not exist)\b|\bno such sandbox\b|\b404\b[^\n]*\bsandbox\b|\bsandbox\b[^\n]*\b404\b/i;
+
+async function deleteVms(ids: readonly string[]) {
+  const remaining: string[] = [];
+  const failures: string[] = [];
+  for (const id of ids) {
+    try {
+      await runCmd("boat", ["delete", "--yes", "--no-update", id], 60_000);
+    } catch (err) {
+      const e = err as { code?: number; killed?: boolean; signal?: string; stderr?: string; stdout?: string };
+      const output = `${e?.stderr ?? ""}\n${e?.stdout ?? ""}`.trim();
+      const exited = typeof e?.code === "number" && e.code > 0 && !e.killed && !e.signal;
+      if (exited && BOAT_NOT_FOUND_RE.test(output) && !BOAT_TRANSPORT_RE.test(output)) continue;
+      remaining.push(id);
+      failures.push(`${id}: ${output || (err instanceof Error ? err.message : String(err))}`);
+    }
+  }
+  return { remaining, failures };
+}
+
 // ---------- T3 project resolution ----------
 
 interface T3ProjectRow {
@@ -537,6 +562,48 @@ const QaFinding = Schema.Struct({
   files: Schema.Array(Schema.String),
 });
 
+// Keep this helper identical in run-epic and run-swarm. A retry can follow a partial batch.
+async function fileFollowUps(repo: string, tag: string, items: readonly (typeof QaFinding.Type)[], intro: string, timeoutMs: number) {
+  const raw = await runCmd("gh", [
+    "issue", "list", "--repo", repo, "--state", "all", "--search", `"[${tag}]" in:title`,
+    "--json", "title,url", "--limit", "200",
+  ], 30_000);
+  const existing = new Map<string, string>();
+  const issues = JSON.parse(raw);
+  if (!Array.isArray(issues)) throw new Error("Invalid gh issue list response");
+  for (const issue of issues) {
+    if (typeof issue?.title !== "string") throw new Error("Missing title in gh issue list");
+    existing.set(issue.title, issue.url ?? "");
+  }
+
+  const created = new Set<string>();
+  const seen = new Set<string>();
+  for (const item of items) {
+    const key = item.title.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const issueTitle = `[${tag}] follow-up (${item.severity}): ${item.title}`.slice(0, 200);
+    if (existing.has(issueTitle)) {
+      const url = existing.get(issueTitle);
+      if (url) created.add(url);
+      continue;
+    }
+    const body = [
+      intro,
+      "",
+      `- **Severity:** \`${item.severity}\``,
+      `- **Repro:** ${item.repro}`,
+      `- **Actual:** ${item.actual}`,
+      `- **Expected:** ${item.expected}`,
+      `- **Files:** ${item.files.join(", ") || "n/a"}`,
+    ].join("\n");
+    const url = await runCmd("gh", ["issue", "create", "--repo", repo, "--title", issueTitle, "--body", body], timeoutMs);
+    existing.set(issueTitle, url);
+    if (url) created.add(url);
+  }
+  return [...created];
+}
+
 const QaVerdict = Schema.Struct({
   verdict: Schema.Literals(["pass", "fail"]),
   headSha: Schema.String,
@@ -586,19 +653,18 @@ export default workflow(
         const entry = vmStoreEntry(end.id);
         const saved = yield* entry.get;
         const ids = Option.isSome(saved) ? saved.value : [];
-        for (const id of ids) {
-          yield* Effect.tryPromise({
-            try: async () => {
-              try {
-                await runCmd("boat", ["delete", "--yes", "--no-update", id], 60_000);
-              } catch {
-                // Already deleted or unreachable; keep onEnd idempotent.
-              }
-            },
-            catch: (err) => new Error(String(err)),
-          });
+        const { remaining, failures } = yield* Effect.tryPromise({
+          try: () => deleteVms(ids),
+          catch: (err) => new Error(String(err)),
+        });
+        if (remaining.length === 0) {
+          yield* entry.delete;
+          return;
         }
-        yield* entry.delete;
+        yield* entry.set(remaining);
+        return yield* Effect.fail(new Error(
+          `run-epic ${end.id}: VM cleanup incomplete. IDs kept in T3.store run-epic/vms/${end.id}: ${failures.join("; ")}`,
+        ));
       }),
   },
   Effect.fn(function* (input, run) {
@@ -921,34 +987,13 @@ export default workflow(
             ? []
             : yield* step(
                 "file-followups",
-                { returns: Schema.Array(Schema.String) },
+                { returns: Schema.Array(Schema.String), retry: { times: 2, schedule: Schedule.exponential("2 seconds") } },
                 Effect.tryPromise({
-                  try: async () => {
-                    const created: string[] = [];
-                    const seenTitles = new Set<string>();
-                    for (const item of followUpsToFile) {
-                      const key = item.title.trim().toLowerCase();
-                      if (!key || seenTitles.has(key)) continue;
-                      seenTitles.add(key);
-                      const issueTitle = `[${tag}] follow-up (${item.severity}): ${item.title}`.slice(0, 200);
-                      const issueBody = [
-                        `Follow-up filed automatically from PR #${prNumber} (${prUrl}) at \`${currentSha}\` (after ${roundsRun} QA round(s)).`,
-                        "",
-                        `- **Severity:** \`${item.severity}\``,
-                        `- **Repro:** ${item.repro}`,
-                        `- **Actual:** ${item.actual}`,
-                        `- **Expected:** ${item.expected}`,
-                        `- **Files:** ${item.files.join(", ") || "n/a"}`,
-                      ].join("\n");
-                      const url = await runCmd(
-                        "gh",
-                        ["issue", "create", "--repo", input.repo, "--title", issueTitle, "--body", issueBody],
-                        20_000,
-                      );
-                      if (url) created.push(url);
-                    }
-                    return created;
-                  },
+                  try: () => fileFollowUps(
+                    input.repo, tag, followUpsToFile,
+                    `Follow-up filed automatically from PR #${prNumber} (${prUrl}) at \`${currentSha}\` (after ${roundsRun} QA round(s)).`,
+                    20_000,
+                  ),
                   catch: (err) =>
                     new Error(`Failed filing follow-up issues: ${err instanceof Error ? err.message : String(err)}`),
                 }),
