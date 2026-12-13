@@ -84,6 +84,8 @@ This repository is canonical for `workflows/`, `claude/`, `skills/` and `grokbot
 - `scripts/` — Tools the workflow runs:
   - [scripts/sync.mjs](./scripts/sync.mjs) — Installs workflows and skills locally behind an active-work gate, reports companion-repo drift and, with `--all`, updates drifted companion repos with tests and rollback (`--dry-run`, `--if-idle`, `--channel`, `--ref`, `--all`, `--no-restart`, `--check-only`, `--json`; `node scripts/sync.mjs --help`)
   - [scripts/install-sync-agent.sh](./scripts/install-sync-agent.sh) — Optional macOS LaunchAgent: `sync.mjs --channel stable --all --if-idle` daily at 05:00 (`--channel`, `--hour`, `--minute`, `--label`, `--dry-run`, `--uninstall`)
+  - [scripts/health-check.mjs](./scripts/health-check.mjs) — Read-only host, expiry, sync and idle Boat checks. Use `--gate` for T3 Code scheduled tasks and `--json` for triage.
+  - [scripts/fixtures/health-check/run.mjs](./scripts/fixtures/health-check/run.mjs) — Offline health check and gate fixtures with temporary homes and simulated services.
   - [scripts/prune-host.mjs](./scripts/prune-host.mjs) — Standalone host cleanup, also available through `sync.mjs --prune`. Use `--dry-run --json` for a machine-readable preview.
   - [scripts/fixtures/prune/](./scripts/fixtures/prune/run.mjs) — Offline pruning tests with temporary Git worktrees and synthetic T3 state. CI runs `node scripts/fixtures/prune/run.mjs`.
   - [scripts/fixtures/sync/](./scripts/fixtures/sync/run.mjs) — Sync fixtures; CI runs them with `node scripts/fixtures/sync/run.mjs`

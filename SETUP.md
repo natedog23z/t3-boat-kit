@@ -159,6 +159,21 @@ ls -l ~/.t3/workflows/run-epic.ts ~/.t3/workflows/save-queue.ts   # both present
   ~/t3-workflow/repos/t3-boat-kit/scripts/install-sync-agent.sh             # install (--uninstall removes it)
   ```
 
+**Optional zero-token health check (T3 Code `0.1.16+`).** On the always-on Mac, create a recurring scheduled task in the kit project. Choose a cadence such as hourly. Paste this into **Gate script**.
+
+```sh
+/opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/health-check.mjs --gate
+```
+
+Findings return `0` and wake the agent. A healthy check returns `1` and skips the turn with zero tokens. T3 skips any nonzero exit and does not forward gate output, so test the command without `--gate` once and paste this into **Prompt**.
+
+```text
+Run /opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/health-check.mjs --json
+Exit 1 means the report contains findings. Summarize each finding and suggest a next action. If it cleared, say so. Stay read-only. Never change files, restart services, delete sandboxes or print secrets, config contents or dead-letter payloads.
+```
+
+Keep the Claude Chief of Staff routine in Pillar 4. It can detect when the Mac mini itself is offline and the local gate cannot run.
+
 **1i. Optional (recommended): Background browser & native macOS computer use (`browse` + `cua-driver`):**
 
 For logged-in Chrome work (Vercel/GitHub/1Password/Passkeys) and native macOS apps without stealing window focus, follow [skills/mac-browser-computer-use/SKILL.md](./skills/mac-browser-computer-use/SKILL.md) (already symlinked into `~/.agents/skills`, `~/.claude/skills` and `~/.codex/skills` by 1g, and served live by `t3-kit-mcp` via `kit_get_skill("mac-browser-computer-use")`):

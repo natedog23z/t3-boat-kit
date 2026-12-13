@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- Added [a read-only health check](./scripts/health-check.mjs) for disk space, relay failures, credential expiry, sync drift and idle Boat sandboxes. T3 Code `0.1.16+` scheduled tasks can use `--gate` to skip healthy runs with zero tokens. [SETUP.md](./SETUP.md) Pillar 1h includes the gate and triage prompt, and CI runs the [offline fixtures](./scripts/fixtures/health-check/run.mjs).
+
 - **T3 Code 0.1.16 setup docs & quirks update:** updated [START-HERE.md](./START-HERE.md) and [SETUP.md](./SETUP.md) for T3 Code `0.1.16` (Linked environments graduated out of Labs, T3 Connect sign-in during initial setup, `t3 connect` / `t3 connect --for`, and direct pairing surviving relay outages) and refreshed [skills/cloud-epic-quirks/SKILL.md](./skills/cloud-epic-quirks/SKILL.md) against `v0.1.16` (marking `#50237` shipped in `v0.1.15+` while keeping still-open `#26527`, `#29860`, and `#31707` verified as of Dec 12, 2026).
 
 - **Host pruner gone-upstream & squash-merge fix:** [scripts/prune-host.mjs](./scripts/prune-host.mjs) now verifies whether a configured upstream ref still exists before running `rev-list` (avoiding bogus `unreadable` skips on `[gone]` remote branches after `git fetch --prune`) and adds a read-only merge-equivalence check (`git cherry` + `git patch-id` against trunk commits with the same changed file set) so merged, rebased, and multi-commit squash-merged worktrees prune cleanly while genuinely unpushed, post-squash follow-up, and orphan-history branches are preserved as `unpushed`. Covered by new offline fixtures in [scripts/fixtures/prune/run.mjs](./scripts/fixtures/prune/run.mjs).

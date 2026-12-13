@@ -138,6 +138,10 @@ Verify each matches `^[0-9a-f]{40}$`, then:
 
 ## 5. Health and expiry dates
 
+From the kit checkout, run `node scripts/health-check.mjs` for a read-only check of free disk space (25 GB minimum by default), relay dead letters and service state, credential dates, workflow and companion drift, and Boat sandboxes when T3 workflows are idle. Exit `0` means healthy and `1` means findings. Add `--json` for a structured report or `--skip-boat` to omit workflow activity and sandbox queries. For T3 Code `0.1.16+` scheduled tasks, `--gate` reverses those exits so healthy runs cost zero tokens (see [SETUP.md](./SETUP.md), Pillar 1h).
+
+For manual diagnostics, run the following commands.
+
 ```bash
 ~/t3boat-run/run-mcp.sh doctor
 SVC="$(/opt/homebrew/bin/node -e 'console.log(JSON.parse(require("fs").readFileSync(process.env.HOME+"/.config/t3-workflow/local.json","utf8")).boatKeychainService)')"
