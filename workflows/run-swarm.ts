@@ -14,7 +14,7 @@
 // it) while any cleanup is outstanding.
 //
 // Models come from ~/.config/t3-workflow/local.json (optional; see resolveModels) and fall back to the
-// "multi-model" profile. Installed by scripts/sync.mjs into ~/.t3/workflows/. Only node:* imports;
+// "multi-model" profile. Installed by scripts/sync.mjs in the T3 workflow directory. Only node:* imports;
 // T3, Effect, Schema, Option, Duration and Schedule are T3 globals.
 
 import { execFile, spawn } from "node:child_process";
@@ -2053,6 +2053,48 @@ const QaFinding = Schema.Struct({
   files: Schema.Array(Schema.String),
 });
 
+// Keep this helper identical in run-epic and run-swarm. A retry can follow a partial batch.
+async function fileFollowUps(repo: string, tag: string, items: readonly (typeof QaFinding.Type)[], intro: string, timeoutMs: number) {
+  const raw = await runCmd("gh", [
+    "issue", "list", "--repo", repo, "--state", "all", "--search", `"[${tag}]" in:title`,
+    "--json", "title,url", "--limit", "200",
+  ], 30_000);
+  const existing = new Map<string, string>();
+  const issues = JSON.parse(raw);
+  if (!Array.isArray(issues)) throw new Error("Invalid gh issue list response");
+  for (const issue of issues) {
+    if (typeof issue?.title !== "string") throw new Error("Missing title in gh issue list");
+    existing.set(issue.title, issue.url ?? "");
+  }
+
+  const created = new Set<string>();
+  const seen = new Set<string>();
+  for (const item of items) {
+    const key = item.title.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const issueTitle = `[${tag}] follow-up (${item.severity}): ${item.title}`.slice(0, 200);
+    if (existing.has(issueTitle)) {
+      const url = existing.get(issueTitle);
+      if (url) created.add(url);
+      continue;
+    }
+    const body = [
+      intro,
+      "",
+      `- **Severity:** \`${item.severity}\``,
+      `- **Repro:** ${item.repro}`,
+      `- **Actual:** ${item.actual}`,
+      `- **Expected:** ${item.expected}`,
+      `- **Files:** ${item.files.join(", ") || "n/a"}`,
+    ].join("\n");
+    const url = await runCmd("gh", ["issue", "create", "--repo", repo, "--title", issueTitle, "--body", body], timeoutMs);
+    existing.set(issueTitle, url);
+    if (url) created.add(url);
+  }
+  return [...created];
+}
+
 const QaVerdict = Schema.Struct({
   verdict: Schema.Literals(["pass", "fail"]),
   headSha: Schema.String,
@@ -3205,38 +3247,13 @@ export default workflow(
             ? []
             : yield* step(
                 "file-followups",
-                { returns: Schema.Array(Schema.String) },
+                { returns: Schema.Array(Schema.String), retry: { times: 2, schedule: Schedule.exponential("2 seconds") } },
                 Effect.tryPromise({
-                  try: async () => {
-                    const existing = new Set<string>();
-                    try {
-                      const raw = await runCmd("gh", ["issue", "list", "--repo", input.repo, "--state", "all", "--search", `"[${tag}]" in:title`, "--json", "title", "--limit", "200"], 30_000);
-                      for (const i of JSON.parse(raw) as Array<{ title?: string }>) if (i.title) existing.add(i.title);
-                    } catch {
-                      // Listing is only a dedupe aid.
-                    }
-                    const created: string[] = [];
-                    const seen = new Set<string>();
-                    for (const item of followUpsToFile) {
-                      const key = item.title.trim().toLowerCase();
-                      if (!key || seen.has(key)) continue;
-                      seen.add(key);
-                      const issueTitle = `[${tag}] follow-up (${item.severity}): ${item.title}`.slice(0, 200);
-                      if (existing.has(issueTitle)) continue;
-                      const body = [
-                        `Follow-up filed automatically by wave [${tag}] (run ${run.id}) at candidate \`${qaSha ?? candidateSha}\` after ${qaRounds} wave QA round(s).`,
-                        "",
-                        `- **Severity:** \`${item.severity}\``,
-                        `- **Repro:** ${item.repro}`,
-                        `- **Actual:** ${item.actual}`,
-                        `- **Expected:** ${item.expected}`,
-                        `- **Files:** ${item.files.join(", ") || "n/a"}`,
-                      ].join("\n");
-                      const url = await runCmd("gh", ["issue", "create", "--repo", input.repo, "--title", issueTitle, "--body", body], 30_000);
-                      if (url) created.push(url);
-                    }
-                    return created;
-                  },
+                  try: () => fileFollowUps(
+                    input.repo, tag, followUpsToFile,
+                    `Follow-up filed automatically by wave [${tag}] (run ${run.id}) at candidate \`${qaSha ?? candidateSha}\` after ${qaRounds} wave QA round(s).`,
+                    30_000,
+                  ),
                   catch: (err: unknown) => new Error(`file-followups failed: ${errText(err)}`),
                 }),
               );

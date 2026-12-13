@@ -16,7 +16,7 @@
 //   2. Git (only with --channel or --ref): refuses a dirty checkout, fetches origin, and detaches at the
 //      newest v* tag (stable), origin/main (main) or the given tag / SHA. --skip-git (the default) syncs
 //      the checkout as it is.
-//   3. Workflows: copies each workflows/*.ts to <home>/.t3/workflows/<name> (temp file + rename, 0644).
+//   3. Workflows: copies each workflows/*.ts to T3CODE_WORKFLOWS or <home>/.t3/workflows/ (atomic, 0644).
 //      Other files there, such as your own workflows, are never touched. T3 hot-reloads the directory.
 //   4. Skills: for each skills/<name>/SKILL.md, symlinks <home>/{.agents,.claude,.codex}/skills/<name> to
 //      <kit>/skills/<name>. An existing real file or directory there is never replaced: it is reported as
@@ -79,7 +79,9 @@ const USAGE = `Usage: node scripts/sync.mjs [options]
   --kit-dir <path>       kit checkout (default: this script's repo)
   --home <path>          home directory to install into (default: your home)
   --json                 print one JSON summary
-  --help                 show this help`;
+  --help                 show this help
+
+T3CODE_WORKFLOWS overrides <home>/.t3/workflows/ for both sync and --check-only.`;
 
 class UsageError extends Error {}
 
@@ -316,9 +318,14 @@ function gitSync(opts) {
 
 // ---------- Workflows ----------
 
+function workflowsDir(home) {
+  const override = process.env.T3CODE_WORKFLOWS?.trim();
+  return override ? path.resolve(override) : path.join(home, ".t3", "workflows");
+}
+
 function syncWorkflows(opts, warnings) {
   const srcDir = path.join(opts.kitDir, "workflows");
-  const destDir = path.join(opts.home, ".t3", "workflows");
+  const destDir = workflowsDir(opts.home);
   const actions = [];
   if (!fs.existsSync(srcDir)) {
     warnings.push(`no workflows/ directory in ${opts.kitDir}`);
@@ -615,7 +622,7 @@ function checkOnly(opts, warnings) {
   const kit = { sha: head.ok ? head.stdout : null, tag: tag?.ok ? tag.stdout : null, release };
 
   const srcDir = path.join(opts.kitDir, "workflows");
-  const destDir = path.join(opts.home, ".t3", "workflows");
+  const destDir = workflowsDir(opts.home);
   const versionOf = (text) => {
     const m = text.match(/\bworkflow\(\s*"([^"]+)",\s*\{\s*version:\s*(\d+)/);
     return m ? { name: m[1], version: Number(m[2]) } : { name: null, version: null };

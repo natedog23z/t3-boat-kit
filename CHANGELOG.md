@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- **T3 workflow retries.** `run-epic` retains failed VM deletions for retry. Both epic and swarm runs reuse matching follow-up issues and return their URLs. Sync and `--check-only` honor `T3CODE_WORKFLOWS`. Added offline retry tests and [workflow triage](./UPDATE.md#t3-workflow-triage).
+
 - **Background compaction tip (T3 Code `0.1.16+`):** added an optional note in [SETUP.md](./SETUP.md) Pillar 1f to enable **Settings → Labs → Background compaction** *(beta)* for smoother long Claude and Codex builder/worker turns.
 
 - **In-place model/provider switching (T3 Code `0.1.16+`):** updated [boat-project-lead](./skills/boat-project-lead/SKILL.md), [cloud-epic-workflow](./skills/cloud-epic-workflow/SKILL.md), [local-epic-workflow](./skills/local-epic-workflow/SKILL.md), and [cloud-epic-quirks](./skills/cloud-epic-quirks/SKILL.md) to document `t3_thread_configure` and `t3 thread configure --provider <instanceId> --model <model> [--option id=value ...] <threadId>` for preserving thread context on authorized `fallbackModel` / operator switches (keeping QA rounds as fresh `delegate_task` runs).

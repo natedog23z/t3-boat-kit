@@ -11,6 +11,7 @@
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { isBuiltin, stripTypeScriptTypes } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,6 +42,7 @@ function sync(home, args = [], env = {}, kitDir = repo) {
     encoding: "utf8",
     env: {
       ...process.env,
+      T3CODE_WORKFLOWS: "",
       T3_KIT_SYNC_BOAT_CHECK_CMD: `"${process.execPath}" "${mock}" boat`,
       T3_KIT_SYNC_WORKFLOW_CHECK_CMD: `"${process.execPath}" "${mock}" workflows`,
       MOCK_BOAT_JSON: "",
@@ -132,6 +134,27 @@ test("1. fresh sync installs workflows and links every skill", (expect) => {
   expect(r.json?.drift.every((d) => d.status === "not-installed"), "drift should report not-installed");
   const leftovers = fs.readdirSync(path.join(home, ".t3", "workflows")).filter((f) => f.startsWith("."));
   expect(leftovers.length === 0, `temp files left behind: ${leftovers}`);
+});
+
+test("1b. T3CODE_WORKFLOWS redirects installs and read-only checks", (expect) => {
+  const home = newHome();
+  const dir = path.join(home, "custom workflows");
+  const env = { T3CODE_WORKFLOWS: `  ${path.relative(process.cwd(), dir)}  ` };
+  const installed = sync(home, [], env);
+  expect(installed.code === 0, `sync exit ${installed.code}: ${installed.stderr}`);
+  expect(!fs.existsSync(path.join(home, ".t3", "workflows")), "wrote to the default directory");
+  for (const file of kitWorkflows) {
+    expect(fs.readFileSync(path.join(dir, file)).equals(fs.readFileSync(path.join(repo, "workflows", file))), file);
+  }
+  fs.writeFileSync(path.join(dir, "run-epic.ts"), "// stale\n");
+  const before = snapshot(home);
+  const report = sync(home, ["--check-only"], env);
+  expect(report.code === 0, `check-only exit ${report.code}`);
+  for (const file of kitWorkflows) {
+    const status = report.json?.workflows.find((w) => w.file === file)?.status;
+    expect(status === (file === "run-epic.ts" ? "differs" : "current"), `${file}: ${status}`);
+  }
+  expect(JSON.stringify(snapshot(home)) === JSON.stringify(before), "check-only changed the home tree");
 });
 
 test("2. second run is idempotent (no rewrites)", (expect) => {
@@ -354,7 +377,12 @@ test("10. workflows/manifest.json matches workflows/*.ts and has a valid schema"
     expect(reg?.[1] === w.name, `${w.file} registers "${reg?.[1]}", manifest says "${w.name}"`);
     expect(Number(reg?.[2]) === w.version, `${w.file} version ${reg?.[2]}, manifest ${w.version}`);
     expect((src.match(/\bworkflow\(\s*"/g) ?? []).length === 1, `${w.file} must register exactly one version`);
-    expect(!/from\s+["'](?!node:)/.test(src), `${w.file} imports something other than node:*`);
+    stripTypeScriptTypes(src); // T3 loads erasable TypeScript only.
+    expect(!/^\s*(?:export\s+)?(?:declare\s+)?(?:const\s+)?(?:enum|namespace)\s+/m.test(src), `${w.file}: enum or namespace`);
+    for (const m of src.matchAll(/^\s*(?:import|export)\b[^;\n]*\bfrom\s*["']([^"']+)["']|^\s*import\s*["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)/gm)) {
+      const specifier = m[1] ?? m[2] ?? m[3];
+      expect(specifier.startsWith("node:") && isBuiltin(specifier), `${w.file}: invalid import ${specifier}`);
+    }
   }
   const epic = manifest.workflows?.find((w) => w.name === "run-epic");
   expect(JSON.stringify(Object.keys(epic?.modelProfiles ?? {}).sort()) === JSON.stringify(["claude-codex", "claude-only", "multi-model"]), "modelProfiles");

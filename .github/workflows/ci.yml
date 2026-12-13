@@ -196,6 +196,9 @@ jobs:
       - name: Sync script fixtures
         run: node scripts/fixtures/sync/run.mjs
 
+      - name: Workflow retry fixtures
+        run: node scripts/fixtures/sync/workflows.mjs
+
       - name: Scheduled health check fixtures
         run: node scripts/fixtures/health-check/run.mjs
 

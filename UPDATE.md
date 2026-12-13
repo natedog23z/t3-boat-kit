@@ -60,7 +60,7 @@ cd ~/t3-workflow/repos/t3-boat-kit
 What it does, in order:
 1. **Active-work gate (automatic).** It refuses (exit `1`) while any Boat sandbox exists (`~/t3boat-run/run-mcp.sh list`) or any T3 workflow run is `running`, `waiting` or `paused` (`t3 workflow list --status <s> --json`), and a check that errors fails closed. `--force` skips the gate: manual emergencies only.
 2. **Git.** Refuses a dirty checkout, fetches `origin`, and detaches at the given SHA or tag (or the newest `v*` tag / `origin/main` with `--channel`).
-3. **Workflows.** Copies `workflows/*.ts` into `~/.t3/workflows/` (atomic temp file + rename, mode `0644`). T3 Code **hot-reloads** that folder: no restart. Your own workflows there are never touched.
+3. **Workflows.** Copies `workflows/*.ts` into `~/.t3/workflows/` (atomic temp file + rename, mode `0644`). If T3 uses a custom directory, set `T3CODE_WORKFLOWS` to the same path for sync and `--check-only`. T3 Code hot-reloads that folder without a restart. Your own workflows there are never touched.
 4. **Skills.** Symlinks each `skills/<name>` into `~/.agents/skills`, `~/.claude/skills` and `~/.codex/skills`; an existing non-symlink is reported `skipped`, never replaced.
 5. **Drift report.** Compares `~/t3-workflow/repos/{t3boat,t3-relay,t3-board}` `HEAD` with `versions.json`. Report only, unless `--all`, which does step 4 for you.
 
@@ -87,7 +87,7 @@ For daily cleanup, preview the plist with `scripts/install-sync-agent.sh --prune
 ## 3. Verify
 
 ```bash
-ls -l ~/.t3/workflows/run-epic.ts ~/.t3/workflows/save-queue.ts
+ls -l "${T3CODE_WORKFLOWS:-$HOME/.t3/workflows}"/{run-epic,save-queue}.ts
 /opt/homebrew/bin/node -e 'const m=require(process.env.HOME+"/t3-workflow/repos/t3-boat-kit/workflows/manifest.json");console.log(m.workflows.map(w=>w.name+" v"+w.version).join(", "), "| minT3Version", m.minT3Version)'
 T3_BIN="$(command -v t3 || echo "$HOME/.t3/bin/t3")"; "$T3_BIN" --version   # >= manifest minT3Version and versions.json minVersions.t3
 ```
@@ -152,6 +152,12 @@ ls ~/.local/state/t3-relay/dead-letter.*.ndjson 2>/dev/null || echo "no dead let
 Check the three dates in `~/.config/t3-workflow/local.json`:
 - Warn if `boatKeyIssuedAt` or `t3TokenIssuedAt` (365-day keys) has **≤ 30 days** left.
 - Warn if `t3ConnectGrantedAt` (30-day T3 Connect OAuth session used by every Claude Project) has **≤ 7 days** left; re-authorize the connector in Claude.ai and record the new date.
+
+### T3 workflow triage
+
+1. Find paused runs with `t3 workflow list --status paused`. Inspect the failing step with `t3 workflow show <run> --json`. If you see `"retired": true`, restore the run's workflow version before resuming.
+2. After fixing the cause, use `t3 workflow resume <run>`. To abandon the run and trigger cleanup, use `t3 workflow cancel <run>`.
+3. If `onEnd` exhausts its retries, inspect `t3 workflow store list run-epic/vms/` or `t3 workflow store list run-swarm/vms/`. Match the exact run ID, verify which recorded sandboxes still exist and remove only those belonging to the run. Keep the record until you confirm cleanup.
 
 ## 6. Grok Bot sync (only if you still run the legacy Grok Bot orchestrator)
 
