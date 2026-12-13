@@ -12,7 +12,7 @@ Claude is the primary outer-loop orchestrator for the kit, reachable from deskto
 |---|---|
 | [project-instructions.md](./project-instructions.md) | Per-repo manager project instructions: **Slim MCP Bootstrap** (recommended, with `t3-kit-mcp`), **Standalone** full instructions, and the **Chief of Staff** variant |
 | [routine-prompt.md](./routine-prompt.md) | Prompt for each project's API-triggered scheduled routine, plus the Chief of Staff scheduled health check |
-| [skill/SKILL.md](./skill/SKILL.md) | `t3-claude-manager` skill (`skill-rev: 9`): SWARM / YOLO / SAFE, 4-question Launch Card, discriminated `queue.json` with `save-queue` v2 CAS, launch-intent protocol, `run-epic` / `run-swarm` / `sync-upstream` dispatch and chaining |
+| [skill/SKILL.md](./skill/SKILL.md) | `t3-claude-manager` skill (`skill-rev: 10`): SWARM / YOLO / SAFE, 4-question Launch Card, discriminated `queue.json` with `save-queue` v2 CAS, launch-intent protocol, `run-epic` / `run-swarm` / `sync-upstream` dispatch and chaining |
 
 ## Always current: `t3-kit-mcp`
 
@@ -63,8 +63,13 @@ The Launch Card can tighten a SWARM or YOLO repo to SAFE (`run-epic` with `mode:
 ## Connector permissions (T3 Connect)
 
 - **Always allow:** read-only tools, **`Read a T3 thread`**, **`Workflow runs`**, **`T3 pending request`** (optionally **`Respond on pull request`**).
+- Keep **`Interrupt a T3 thread`** and **`Force stop a T3 thread`** (T3 Code `0.1.16+`) on **Needs approval**.
 - **Needs approval (or blocked):** **`Merge pull request`**.
 - One T3 Connect connector per always-on T3 host; with a Mac mini plus a laptop, point the single connector at the Mac mini ([SETUP.md](../SETUP.md) pillar 3).
+
+## Stuck standalone threads
+
+Routines never force-stop. On `relay.stall`, Claude checks `t3_thread_read` and reports the `threadId`, active `runId` and live evidence to you. If Stop (`t3_thread_interrupt`) fails, you can explicitly ask Claude to force-stop that exact run. Only an external MCP client can call `t3_thread_force_stop(threadId, runId)`. T3 refuses if a newer run has started. Never force-stop a delegate or a hidden workflow step. Use `task_cancel` for delegates and `t3 workflow cancel` for workflows.
 
 ## Verification checklist
 

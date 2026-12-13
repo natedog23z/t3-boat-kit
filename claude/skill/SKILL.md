@@ -11,7 +11,7 @@ description: >-
   run-epic, run-swarm and sync-upstream T3 workflows.
 ---
 kit-version: 2026.12.4
-skill-rev: 9
+skill-rev: 10
 
 # T3 Claude manager
 
@@ -110,6 +110,12 @@ Inspect the run's live status **and** its returned `outcome` (**Workflow runs** 
 - `run-swarm` `partial-land`: legacy v1 only. Record `partial-land`, `publishedSha`, `compareUrl` and `bouncedSlices`, then **pause** the queue. Echo the same fields plus each bounced slice and its `verdict`, and offer a **1-reply retry**: on "retry", set the item to `attempt + 1` with its `goal` narrowed to the bounced slices and launch it (the new idempotency key starts a clean run).
 - `sync-upstream` `synced` or `already-up-to-date`: record `synced`, `upstreamSha`, `publishedLabSha`; chain. Echo `remergeDiffSummary`, and flag `mirrorUpdated: false` (only the mirror fast-forward failed; the lab is never rolled back).
 - Stopped: see below.
+
+### Stuck standalone threads (`t3_thread_force_stop`, T3 Code `0.1.16+`)
+
+- **Routines never force-stop.** On `relay.stall`, check **Workflow runs** and `t3_thread_read`. Report the stalled `threadId`, active `runId` and live evidence to the owner once.
+- If ordinary Stop (`t3_thread_interrupt`) fails and **the owner explicitly asks for a force stop**, reread the standalone thread. If the same run is still active, call `t3_thread_force_stop(threadId, runId)` from an external MCP client (include `environmentId` for a linked host). This can kill the agent process and release its session. T3 rejects a superseded run with `thread_not_interruptible`. Never retry with a newer ID.
+- Never force-stop delegates or hidden steps of an active `run-epic`, `run-swarm` or `sync-upstream`. For authorized cancellation, use `task_cancel` for delegates or `t3 workflow cancel` for the whole workflow.
 
 ### Stopped runs (any workflow)
 Record `blocked` with the exact stop reason (for example `baseline-red`, `trunk-moved`, `qa-blocker`, `capacity`, `blocked: quota`, `blocked: sync-conflict`, `policy`, `setup`), pause the queue unless the next authorized item is `independent: true`, and wake the owner. Name what is preserved (`trunk-moved` and `qa-blocker` keep the verified candidate on `t3-swarm/<wave>/<runId>/candidate`; a stopped run never touches trunk). A retry always bumps `attempt`.
