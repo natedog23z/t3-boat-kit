@@ -174,6 +174,66 @@ const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k
 function git(dir, ...args) {
   return command("git", ["--no-optional-locks", "-C", dir, ...args], gitEnv);
 }
+function gitRaw(dir, ...args) {
+  return execFileSync("git", ["--no-optional-locks", "-C", dir, ...args], {
+    encoding: "utf8", timeout: 30_000, maxBuffer: 16 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"], env: gitEnv,
+  });
+}
+
+function patchId(diff) {
+  if (!diff) return "";
+  const out = execFileSync("git", ["patch-id", "--stable"], {
+    input: diff, encoding: "utf8", timeout: 30_000, maxBuffer: 16 * 1024 * 1024,
+    stdio: ["pipe", "pipe", "pipe"], env: gitEnv,
+  }).trim();
+  return out.split(/\s+/)[0] || "";
+}
+
+// Read-only check for rebased, cherry-picked, or squash-merged commits on a trunk ref.
+function isMergedEquivalent(parent, head) {
+  const targets = new Set(
+    git(parent, "for-each-ref", "--format=%(objectname)",
+      "refs/remotes/*/HEAD", "refs/remotes/*/main", "refs/remotes/*/master",
+      "refs/heads/main", "refs/heads/master",
+    ).split(/\r?\n/).filter(Boolean),
+  );
+  for (const target of targets) {
+    try {
+      // Every non-merge commit in target..head is already patch-equivalent on target.
+      if (git(parent, "rev-list", "--merges", "--count", `${target}..${head}`) === "0") {
+        const cherry = git(parent, "cherry", target, head);
+        if (cherry && !/^\+ /m.test(cherry)) return true;
+      }
+      // Multi-commit squash merge: match the net mb..head diff against a single-parent
+      // commit in mb..target whose changed file set matches identically.
+      const mb = git(parent, "merge-base", target, head);
+      if (!mb || mb === head) continue;
+      const branchFiles = gitRaw(parent, "diff", "--name-only", "--no-renames", "-z", mb, head)
+        .split("\0").filter(Boolean).sort().join("\0");
+      if (!branchFiles) continue;
+      const log = gitRaw(parent, "log", "--first-parent", "-n", "200", "--format=format:%x1e%H", "--name-only", "--no-renames", "-z", `${mb}..${target}`);
+      let branchPid;
+      for (const block of log.split("\x1e")) {
+        if (!block) continue;
+        const nl = block.indexOf("\n");
+        if (nl === -1) continue;
+        const sha = block.slice(0, nl).replace(/\0+$/, "");
+        const files = block.slice(nl + 1).split("\0").filter(Boolean).sort().join("\0");
+        if (files !== branchFiles) continue;
+        if (branchPid === undefined) {
+          branchPid = patchId(gitRaw(parent, "diff", "--full-index", "--no-ext-diff", "--no-textconv", "--no-renames", mb, head));
+          if (!branchPid) break;
+        }
+        const commitPid = patchId(gitRaw(parent, "diff-tree", "-p", "--full-index", "--no-ext-diff", "--no-textconv", "--no-renames", `${sha}^1`, sha));
+        if (commitPid && commitPid === branchPid) return true;
+      }
+    } catch {
+      // Unrelated histories (merge-base exit 1) or oversized diffs fall back to "unpushed".
+    }
+  }
+  return false;
+}
 
 function worktree(dir, cutoff) {
   const marker = path.join(dir, ".git");
@@ -209,11 +269,12 @@ function worktree(dir, cutoff) {
   if (git(dir, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")) skip("dirty");
   const branch = git(dir, "branch", "--show-current");
   const upstream = branch && git(dir, "for-each-ref", "--format=%(upstream)", "refs/heads/" + branch);
-  if (upstream) {
-    if (git(dir, "rev-list", "--count", "@{u}..HEAD") !== "0") skip("unpushed");
+  const liveUpstream = upstream && git(parent, "for-each-ref", "--format=%(refname)", upstream).split(/\r?\n/).includes(upstream);
+  if (liveUpstream) {
+    if (git(dir, "rev-list", "--count", `${upstream}..HEAD`) !== "0") skip("unpushed");
   } else {
     const refs = git(parent, "for-each-ref", "--contains", head, "--format=%(refname)", "refs/remotes", "refs/heads/main", "refs/heads/master");
-    if (!/^refs\/(remotes\/|heads\/(main|master)$)/m.test(refs)) skip("unpushed");
+    if (!/^refs\/(remotes\/|heads\/(main|master)$)/m.test(refs) && !isMergedEquivalent(parent, head)) skip("unpushed");
   }
   return {
     parent,
