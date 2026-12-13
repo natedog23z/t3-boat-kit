@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- **In-place model/provider switching (T3 Code `0.1.16+`):** updated [boat-project-lead](./skills/boat-project-lead/SKILL.md), [cloud-epic-workflow](./skills/cloud-epic-workflow/SKILL.md), [local-epic-workflow](./skills/local-epic-workflow/SKILL.md), and [cloud-epic-quirks](./skills/cloud-epic-quirks/SKILL.md) to document `t3_thread_configure` and `t3 thread configure --provider <instanceId> --model <model> [--option id=value ...] <threadId>` for preserving thread context on authorized `fallbackModel` / operator switches (keeping QA rounds as fresh `delegate_task` runs).
+
 - **T3 Code 0.1.16+ (`skill-rev: 10`).** Keep Interrupt and Force stop on **Needs approval** in T3 Connect. Claude and Grok report stalls to the owner. Only an explicit owner request can authorize `t3_thread_force_stop` for the exact standalone run that ignored Stop.
 
 - Added [a read-only health check](./scripts/health-check.mjs) for disk space, relay failures, credential expiry, sync drift and idle Boat sandboxes. T3 Code `0.1.16+` scheduled tasks can use `--gate` to skip healthy runs with zero tokens. [SETUP.md](./SETUP.md) Pillar 1h includes the gate and triage prompt, and CI runs the [offline fixtures](./scripts/fixtures/health-check/run.mjs).
