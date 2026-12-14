@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- Bumped `t3-relay` (`1a63965`) and `t3-board` (`cab0869`) pins in `versions.json` for `run-swarm` v3 verification and Grok/tick/stall/partial-land retirement; updated manager skill revision 14 to match `workflow.needs_input` and remove retired `relay.stall` / `thread.needs_input` rows.
+
 - `run-epic` v6 skips plan revisions after a clean review. `run-swarm` v3 verifies each candidate directly and preserves it on failure. Manager skill revision 13 uses the simplified landing receipt.
 
 - Centralized shared workflow code, protected paths and host activity checks. Hygiene now checks inline copies, and invalid `verify-location` values fail merge-policy validation.

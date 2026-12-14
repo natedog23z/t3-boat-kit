@@ -282,15 +282,15 @@ describe("MCP round trip against this repository's own checkout", () => {
       assert.deepEqual(data.t3Skills.map((s: { name: string }) => s.name), ["mac-browser-computer-use"]);
       assert.deepEqual(data.prompts.map((p: { name: string }) => p.name).sort(), Object.keys(PROMPTS));
       const manager = data.claudeSkills.find((s: { name: string }) => s.name === "t3-claude-manager");
-      assert.equal(manager?.skillRev, "13");
+      assert.equal(manager?.skillRev, "14");
       const skill = textOf(await client.callTool({ name: "kit_get_skill", arguments: { name: manager.name } }), 1);
       assert.match(skill, /Launch Card proposal/);
       assert.match(skill, /verifiedCriteria/);
-      assert.doesNotMatch(skill, /partial-land|bouncedSlices|uncoveredCriteria|deferredWork/);
+      assert.doesNotMatch(skill, /partial-land|bouncedSlices|uncoveredCriteria|deferredWork|relay\.stall/);
       assert.match(skill, /t3_thread_force_stop/);
       const events = [
-        "workflow.run_ended", "workflow.run_paused", "pr.watch_wake", "thread.run_settled",
-        "thread.needs_input", "relay.stall", "relay.gap", "relay.batch",
+        "workflow.run_ended", "workflow.run_paused", "workflow.needs_input", "pr.watch_wake",
+        "thread.run_settled", "relay.gap", "relay.batch",
       ];
       for (const event of events) assert.ok(skill.includes(`| \`${event}\` |`), event);
       for (const name of Object.keys(PROMPTS)) {
