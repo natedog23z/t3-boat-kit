@@ -769,7 +769,7 @@ const CREATE_TIMEOUT_MS = 40 * 60_000;
 const RESUME_TIMEOUT_MS = 20 * 60_000;
 /** The smallest activation the ledger admits; a smaller remainder of maxVmMinutes counts as exhausted. */
 const MIN_VM_GRANT_MINUTES = 10;
-/** A VM handed out with less usable budget than this (after provisioning) is parked and reported as quota. */
+/** A VM handed out with less usable budget than this (after provisioning) is parked and reported as vm-budget. */
 const MIN_VM_USABLE_MINUTES = 5;
 const SETUP_PHASES = new Set(["creating", "installing", "starting", "linking"]);
 
@@ -1063,13 +1063,13 @@ function createArgs(spec: VmContext["spec"], grant: number, remaining: number, k
   ];
 }
 
-/** Hands a running lease to the caller with its remaining budget; too little left parks it as quota. */
+/** Hands a running lease to the caller with its remaining budget; too little left parks it as vm-budget. */
 function handOut(ctx: VmContext, lease: VmLease, message: string) {
   return Effect.gen(function* () {
     const budget = Math.floor(leaseBudget(lease, Date.now()));
     if (budget >= MIN_VM_USABLE_MINUTES) return vmOk(lease, message, budget);
     yield* parkVm(ctx, lease.slotId);
-    return vmFail("quota", `only ${Math.max(0, budget)} of the VM's reserved minutes are left (maxVmMinutes ${ctx.limits.maxVmMinutes})`, lease);
+    return vmFail("vm-budget", `only ${Math.max(0, budget)} of the VM's reserved minutes are left (maxVmMinutes ${ctx.limits.maxVmMinutes})`, lease);
   });
 }
 
@@ -1130,7 +1130,7 @@ function reconcileReceipt(ctx: VmContext, lease: VmLease) {
 function createVm(ctx: VmContext, slotId: string, desiredMinutes: number, keepAlive: boolean) {
   return Effect.gen(function* () {
     const adm: Admission = yield* admitVm(ctx, slotId, desiredMinutes, true);
-    if (!adm.ok) return vmFail("quota", adm.message);
+    if (!adm.ok) return vmFail("vm-budget", adm.message);
     const intent = adm.lease;
     const r = yield* safePromise(
       "t3boat create",
@@ -1214,7 +1214,7 @@ function resumeVm(ctx: VmContext, slotId: string, desiredMinutes: number) {
     if (!lease || lease.ownerRunId !== ctx.runId || !lease.sandboxId) return vmFail("error", `no VM lease for slot ${slotId}`);
     if (lease.state !== "ready" && lease.state !== "parked") return vmFail("error", `VM for slot ${slotId} is ${lease.state}`, lease);
     const adm: Admission = yield* admitVm(ctx, slotId, desiredMinutes, false);
-    if (!adm.ok) return vmFail("quota", adm.message, lease);
+    if (!adm.ok) return vmFail("vm-budget", adm.message, lease);
     if (lease.state === "ready") return yield* handOut(ctx, adm.lease, "renewed");
     const r = yield* promise("t3boat resume", () => boatCli(["resume", lease.sandboxId as string], Math.min(RESUME_TIMEOUT_MS, adm.remaining * 60_000)));
     const text = `${r.stderr}\n${r.stdout}`;

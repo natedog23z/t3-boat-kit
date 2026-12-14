@@ -99,6 +99,10 @@ try {
     assert.equal(ledger.leases[0].state, "creating");
     fs.unlinkSync(path.join(dir, "untracked"));
     assert.equal((await finish(destroyAllVms(ctx))).ok, true);
+    ledger = { creates: 6, leases: [] };
+    const exhausted = await finish(createVm(ctx, "worker-9", 20, false));
+    assert.equal(exhausted.kind, "vm-budget", "VM reservation exhaustion is vm-budget, not provider quota");
+    assert.match(exhausted.message, /maxVmCreates 6 reached/);
     if (workflow === "run-swarm") {
       fs.writeFileSync(path.join(dir, "transient"), "");
       ledger = undefined;

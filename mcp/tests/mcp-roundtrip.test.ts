@@ -59,7 +59,7 @@ describe("MCP round trip (local kit)", () => {
     assert.equal(data.channel, "stable");
     assert.deepEqual(data.claudeSkills.map((s: { name: string }) => s.name), ["t3-claude-manager", "claude-helper"]);
     assert.equal(data.claudeSkills[0].kitVersion, "2026.12.4");
-    assert.equal(data.claudeSkills[0].skillRev, "10");
+    assert.equal(data.claudeSkills[0].skillRev, "11");
     assert.equal(data.claudeSkills[0].description, "Use when you are a Claude manager project for a repo in the T3 Boat workflow.");
     assert.deepEqual(data.t3Skills.map((s: { name: string }) => s.name).sort(), ["cloud-epic-workflow", "local-epic-workflow"]);
     assert.deepEqual(
@@ -80,7 +80,7 @@ describe("MCP round trip (local kit)", () => {
     assert.equal(meta.surface, "claude");
     assert.equal(meta.path, "claude/skill/SKILL.md");
     assert.equal(meta.kitVersion, "2026.12.4");
-    assert.equal(meta.skillRev, "10");
+    assert.equal(meta.skillRev, "11");
     assert.equal(meta.ref, "local");
     assert.equal(textOf(result, 1), CLAUDE_SKILL);
 
@@ -257,14 +257,14 @@ describe("MCP round trip against this repository's own checkout", () => {
       assert.match(data.release, /^(unreleased|\d{4}\.\d{2}\.\d+)$/);
       assert.ok(data.t3Skills.length >= 1, "at least one T3 skill");
       const manager = data.claudeSkills.find((s: { name: string }) => s.name === "t3-claude-manager");
-      assert.equal(manager?.skillRev, "10");
+      assert.equal(manager?.skillRev, "11");
       for (const name of ["project-instructions", "routine-prompt", "claude-readme"]) {
         const prompt = await client.callTool({ name: "kit_get_prompt", arguments: { name } });
         assert.ok(textOf(prompt, 1).includes(`skill-rev: ${manager.skillRev}`), name);
         assert.match(textOf(prompt, 1), /t3_thread_force_stop/, name);
       }
       const versions = new Map(data.workflows.map((w: { name: string; version: number }) => [w.name, w.version]));
-      assert.equal(versions.get("run-epic"), 4, "run-epic v4 present in real manifest");
+      assert.equal(versions.get("run-epic"), 5, "run-epic v5 present in real manifest");
       assert.equal(versions.get("run-swarm"), 2, "run-swarm v2 present in real manifest");
       assert.equal(versions.get("save-queue"), 2, "save-queue v2 present in real manifest");
       assert.equal(versions.get("sync-upstream"), 1, "sync-upstream v1 present in real manifest");

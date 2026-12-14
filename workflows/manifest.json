@@ -5,7 +5,7 @@
   "workflows": [
     {
       "name": "run-epic",
-      "version": 4,
+      "version": 5,
       "file": "workflows/run-epic.ts",
       "description": "Runs one epic end to end: Plan v1 (planner) -> plan review (reviewer) -> Plan v2 (planner) -> build on a Boat VM or local worktree with a Draft PR (builder) -> independent QA (max 3 rounds, prior-findings checklist, browser QA when touchesUi) -> automatic follow-up GitHub issues -> mark ready -> CI wait -> SAFE owner handoff or YOLO check-behind, update-branch and pinned squash-merge. Everything after preflight holds the per-repo+trunk lock shared with run-swarm and sync-upstream. onEnd retries incomplete Boat VM cleanup.",
       "concurrency": 4,
@@ -75,8 +75,9 @@
         "mergeMode": "Preflight reads the base branch's AGENTS.md \"## Merge rules\" who: value. who: parent -> YOLO (unless input.mode is \"safe\"); any other value or a missing section -> SAFE.",
         "yoloRound3MajorFollowUpMerge": "In YOLO mode, if the last QA round ends with 0 blockers and only majors open, those majors are filed as follow-up GitHub issues and the PR merges once CI is green (outcome \"merged\", qaPassed false). This is expected behavior, not a failure.",
         "blockersStop": "Any blocker open after the last QA round stops the run; it never merges or hands off over a blocker.",
+        "qaGate": "v5: a QA round passes only with zero blockers and majors and no protocol gap: headSha must equal the exact 40-char PR head (case-insensitive), browserQaRan must be true when touchesUi, and a fail verdict must list findings. A gap with no findings re-runs QA on the same head without a fix round; a gap left after the last round stops the run (never a YOLO majors-only merge).",
         "followUps": "QA minors, nits and pre-existing baseline issues use the title \"[epic-<slug>] follow-up (<severity>): <title>\". Each attempt checks up to 200 tagged issues across all states, reuses exact title matches and returns existing and new URLs. A failed lookup prevents creation.",
-        "pinnedMerge": "YOLO merges with gh pr merge --squash --delete-branch --match-head-commit <exact head SHA>, after a check-behind step that updates a clean BEHIND branch and waits for CI again; DIRTY stops the run.",
+        "pinnedMerge": "YOLO merges with gh pr merge --squash --delete-branch --match-head-commit <exact head SHA>, after a check-behind step that updates a clean BEHIND branch and waits for CI again; DIRTY stops the run. v5 stops if the PR head moved after QA. A clean BEHIND update re-runs CI on the updated head without re-running QA.",
         "vmCleanup": "onEnd runs boat delete --yes --no-update <id> for each recorded sandbox. It retains only unresolved IDs in T3.store run-epic/vms/<runId> and fails so T3 retries cleanup. It removes the key once every sandbox is deleted or confirmed absent.",
         "repoTrunkLock": "v4: after preflight the whole run (plan, build, QA, CI wait, merge) holds the T3 within pool \"repo-trunk:<owner/repo lowercased>:<base branch>\" (limit 1), shared with run-swarm and sync-upstream, so epics, waves and upstream syncs on the same repo and trunk run one at a time; a queued run waits in T3 instead of racing. T3 releases within capacity while a run is paused, so the run re-checks trunk and policy inside the lock (pinBase, recheckMergePolicy).",
         "pinBase": "First step inside the lock (pin-base): re-reads origin/<base> and its AGENTS.md ## Merge rules; plan, build and QA use that SHA, and the merge mode only tightens (YOLO -> SAFE when who: is no longer parent), never loosens.",
