@@ -127,6 +127,7 @@ test("1. fresh sync installs workflows and links every skill", (expect) => {
   expect(r.code === 0, `exit ${r.code}: ${r.stderr}${r.stdout}`);
   expect(kitWorkflows.includes("run-epic.ts") && kitWorkflows.includes("save-queue.ts"), "kit workflows missing");
   expectInstalled(expect, home);
+  expect(fs.readdirSync(path.join(home, ".t3", "workflows")).sort().join() === kitWorkflows.join(), "installed non-workflow files");
   expect(r.json?.workflows.every((a) => a.action === "installed"), "workflow actions not all installed");
   expect(r.json?.skills.length === kitSkills.length * SKILL_ROOTS.length, "wrong number of skill actions");
   expect(r.json?.skills.every((a) => a.action === "linked"), "skill actions not all linked");
@@ -149,6 +150,7 @@ test("1b. T3CODE_WORKFLOWS redirects installs and read-only checks", (expect) =>
   const before = snapshot(home);
   const report = sync(home, ["--check-only"], env);
   expect(report.code === 0, `check-only exit ${report.code}`);
+  expect(report.json?.workflows.map((w) => w.file).sort().join() === kitWorkflows.join(), "check-only must list only top-level workflows");
   for (const file of kitWorkflows) {
     const status = report.json?.workflows.find((w) => w.file === file)?.status;
     expect(status === (file === "run-epic.ts" ? "differs" : "current"), `${file}: ${status}`);
@@ -171,6 +173,7 @@ test("3. --dry-run makes zero filesystem changes", (expect) => {
   const home = newHome();
   const r = sync(home, ["--dry-run"]);
   expect(r.code === 0, `exit ${r.code}`);
+  expect(r.json?.workflows.map((w) => w.name).sort().join() === kitWorkflows.join(), "dry-run must list only top-level workflows");
   expect(Object.keys(snapshot(home)).length === 0, "dry run wrote into an empty home");
   expect(r.json?.workflows.every((a) => a.action === "installed"), "dry run should plan installs");
   expect(r.json?.skills.every((a) => a.action === "linked"), "dry run should plan links");
@@ -279,6 +282,13 @@ test("7. a failing check command fails closed; --force bypasses the gate", (expe
   const forced = sync(home, ["--force"], { MOCK_FAIL: "1", MOCK_WF_RUNNING: "[1]" });
   expect(forced.code === 0, `--force exit ${forced.code}`);
   expectInstalled(expect, home);
+});
+
+test("7b. malformed workflow rows keep the unreadable-output diagnostic and clear prior results", (expect) => {
+  const r = sync(newHome(), [], { MOCK_WF_RUNNING: '[{"runId":"active"}]', MOCK_WF_PAUSED: '[{"workflow":{"toString":1}}]' });
+  const gate = r.json?.gate.workflows;
+  expect(r.code === 1 && gate.status === "error" && !gate.active.length, "malformed output did not fail closed");
+  expect(gate.detail.startsWith("t3 workflow list output unreadable: "), gate.detail);
 });
 
 test("8. usage errors exit 2", (expect) => {
@@ -399,6 +409,26 @@ test("10. workflows/manifest.json matches workflows/*.ts and has a valid schema"
 test("11. repository passes CI hygiene checks", (expect) => {
   const r = spawnSync(process.execPath, [path.join(repo, "scripts", "check-hygiene.mjs")], { encoding: "utf8" });
   expect(r.status === 0, `hygiene exit ${r.status}\n${r.stdout}${r.stderr}`);
+});
+
+test("11b. workflow block drift fails by default and --write restores exact bytes", (expect) => {
+  const root = newHome();
+  const tool = path.join(root, "scripts/sync-workflow-blocks.mjs");
+  fs.mkdirSync(path.dirname(tool));
+  fs.copyFileSync(path.join(repo, "scripts/sync-workflow-blocks.mjs"), tool);
+  fs.mkdirSync(path.join(root, "workflows/shared"), { recursive: true });
+  const file = path.join(root, "workflows/demo.ts");
+  const original = "before\n// <shared:test>\nstale\n// </shared:test>\nafter\n";
+  fs.writeFileSync(file, original);
+  fs.writeFileSync(path.join(root, "workflows/shared/test.ts"), "const test = '$&';\n\n");
+  const run = (...args) => spawnSync(process.execPath, [tool, ...args], { encoding: "utf8" });
+  const drift = run();
+  expect(drift.status === 1 && drift.stderr.includes("node scripts/sync-workflow-blocks.mjs --write"), "missing drift hint");
+  expect(fs.readFileSync(file, "utf8") === original, "check changed the file");
+  expect(run("--write").status === 0 && run("--check").status === 0, "failed to refresh block");
+  expect(fs.readFileSync(file, "utf8") === original.replace("stale", () => "const test = '$&';\n"), "wrong inline bytes");
+  fs.writeFileSync(file, original.replace("</shared:test>", "</shared:wrong>"));
+  expect(run("--write").status === 1, "mismatched markers accepted");
 });
 
 test("12. sync script is executable with a Node shebang", (expect) => {

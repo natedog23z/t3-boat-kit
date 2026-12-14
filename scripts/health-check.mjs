@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { listActiveWorkflowRuns, toolEnv } from "./lib/t3-activity.mjs";
 
 const usage = `Usage: node scripts/health-check.mjs [options]
   --gate             wake T3 on findings (exit 0), skip when healthy (exit 1)
@@ -62,11 +63,6 @@ function command(bin, args, env = process.env) {
   });
   if (result.error || result.status !== 0) throw new Error();
   return result.stdout;
-}
-
-function toolEnv(home) {
-  const dirs = [process.env.PATH, path.join(home, ".t3/bin"), path.join(home, ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"];
-  return { ...process.env, HOME: home, PATH: dirs.filter(Boolean).join(path.delimiter) };
 }
 
 function disk({ home, minDiskGb }, findings) {
@@ -202,13 +198,7 @@ function syncDrift({ home, kitDir }, findings) {
 
 function activeWorkflow(home) {
   const override = process.env.T3_KIT_HEALTH_WORKFLOW_CMD;
-  const env = toolEnv(home);
-  for (const status of ["running", "waiting", "paused"]) {
-    const output = override
-      ? command("sh", ["-c", `${override} --status ${status} --json`])
-      : command("t3", ["workflow", "list", "--status", status, "--json"], env);
-    const runs = JSON.parse(output);
-    if (!Array.isArray(runs)) throw new Error();
+  for (const { runs } of listActiveWorkflowRuns({ command, override, env: toolEnv(home) })) {
     if (runs.length) return true;
   }
   return false;

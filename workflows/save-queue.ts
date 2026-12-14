@@ -111,6 +111,11 @@ const CommitQueueOutcome = Schema.Struct({
 
 type SaveQueueInputT = typeof SaveQueueInput.Type;
 type SaveQueueResultT = typeof SaveQueueResult.Type;
+type Queue = { items: unknown[]; manager?: unknown };
+
+function hasQueueItems(value: unknown): value is Queue {
+  return !!value && typeof value === "object" && !Array.isArray(value) && "items" in value && Array.isArray(value.items);
+}
 
 const BLOB_SHA_RE = /^[0-9a-f]{40}$/;
 const OP_ID_RE = /^[A-Za-z0-9._:/-]{1,200}$/;
@@ -164,7 +169,12 @@ function waveQueueProblem(items: readonly unknown[]): string | null {
  * else (bad input, network, gh). `cas`: undefined = legacy v1, null = must not exist, string = exact blob SHA.
  * `opId` identifies this write operation (stable across step retries) and is tagged into the commit message.
  */
-async function commitQueue(input: SaveQueueInputT, branch: string, opId: string): Promise<SaveQueueResultT> {
+async function commitQueue(
+  input: SaveQueueInputT,
+  branch: string,
+  opId: string,
+  queue: Queue,
+): Promise<SaveQueueResultT> {
   const cas = input.expectedQueueBlobSha;
   const casMode = cas !== undefined;
   const expected = cas ?? null;
@@ -176,23 +186,9 @@ async function commitQueue(input: SaveQueueInputT, branch: string, opId: string)
     throw new Error(`Refusing unsafe state branch "${branch}"`);
   }
 
-  let parsed: Record<string, unknown>;
-  try {
-    const val = JSON.parse(input.queueJson) as unknown;
-    if (!val || typeof val !== "object" || Array.isArray(val)) {
-      throw new Error("queueJson must be a JSON object");
-    }
-    parsed = val as Record<string, unknown>;
-  } catch (err) {
-    throw new Error(`Invalid queueJson: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  if (!Array.isArray(parsed.items)) {
-    throw new Error("queueJson must contain an items array");
-  }
-  if (
-    "manager" in parsed &&
-    (typeof parsed.manager !== "string" || parsed.manager.trim() === "")
-  ) {
+  // Keep manager errors inside the retryable step, after the repo and branch checks.
+  const { manager } = queue;
+  if (manager !== undefined && (typeof manager !== "string" || !manager.trim())) {
     throw new Error("queueJson manager must be a non-empty string when present");
   }
 
@@ -202,19 +198,17 @@ async function commitQueue(input: SaveQueueInputT, branch: string, opId: string)
     throw new Error(`Refusing to write queue.json directly to default branch "${defaultBranch}"`);
   }
 
-  const pretty = `${JSON.stringify(parsed, null, 2)}\n`;
+  const pretty = `${JSON.stringify(queue, null, 2)}\n`;
   const ownBlobSha = gitBlobSha(pretty);
   const message = `${(input.message ?? `chore: update queue.json on ${branch}`).trimEnd()}\n\n${opTag(opId)}\n`;
-  const manager = typeof parsed.manager === "string" ? parsed.manager : null;
-  const itemCount = parsed.items.length;
   const result = (commitSha: string, queueBlobSha: string, createdBranch: boolean): SaveQueueResultT => ({
     repo: input.repo,
     branch,
     commitSha,
     queueBlobSha,
     createdBranch,
-    itemCount,
-    manager,
+    itemCount: queue.items.length,
+    manager: manager ?? null,
   });
 
   // Branch head SHA, or null when the branch does not exist. In CAS mode only a 404 means
@@ -359,14 +353,15 @@ export default workflow(
     yield* title(`Save queue.json (${input.repo}@${branch})`);
     yield* tags(["queue", input.repo]);
 
-    let items: unknown;
+    let parsed: unknown;
     try {
-      items = JSON.parse(input.queueJson)?.items;
+      parsed = JSON.parse(input.queueJson);
     } catch {
       return yield* stop("Invalid queue JSON");
     }
-    if (!Array.isArray(items)) return yield* stop("queueJson must contain an items array");
-    const problem = waveQueueProblem(items);
+    if (!hasQueueItems(parsed)) return yield* stop("queueJson must contain an items array");
+    const queue = parsed;
+    const problem = waveQueueProblem(queue.items);
     if (problem) return yield* stop(problem);
 
     const cas = input.expectedQueueBlobSha;
@@ -389,7 +384,7 @@ export default workflow(
       Effect.tryPromise({
         try: async () => {
           try {
-            return { conflict: null, saved: await commitQueue(input, branch, opId) };
+            return { conflict: null, saved: await commitQueue(input, branch, opId, queue) };
           } catch (err) {
             if (err instanceof StaleQueueBlob) return { conflict: err.message, saved: null };
             throw err;

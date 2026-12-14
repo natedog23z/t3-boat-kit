@@ -170,31 +170,16 @@ const WHO_STRICTNESS: ReadonlyArray<AgentsWho> = ["owner-only", "manager-bot", "
 const stricterWho = (a: AgentsWho, b: AgentsWho): AgentsWho =>
   WHO_STRICTNESS.indexOf(a) <= WHO_STRICTNESS.indexOf(b) ? a : b;
 
-// Match the fence handling in scripts/lib/allowlist.mjs and accept older subscriber keys.
+// Shared blocks are synced from workflows/shared/ by scripts/sync-workflow-blocks.mjs.
+// <shared:merge-rules>
 const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
 const MERGE_HEADING_RE = /^\s{0,3}##\s+Merge rules\s*#*\s*$/i;
 const SECTION_END_RE = /^\s{0,3}#{1,2}\s/;
 const KEY_LINE_RE = /^\s*[-*]\s+([A-Za-z][A-Za-z0-9-]*)\s*:\s*(.*)$/;
-const MERGE_RULE_KEYS = [
-  "who",
-  "conditions",
-  "deploy-on-merge",
-  "docs-only-qa-exemption",
-  "status-only-qa-exemption",
-  "verify",
-  "affected-verify",
-  "verify-location",
-  "prepare",
-  "upstream-repo",
-  "upstream-branch",
-  "mirror-branch",
-  "lab-dirs",
-  "qa-isolation",
-];
-const MERGE_RULE_REQUIRED = ["who", "conditions", "deploy-on-merge"];
 
 interface MergeRules {
   found: boolean;
+  block: string | null;
   keys: Record<string, string>;
   duplicateKeys: string[];
   headingLines: number[];
@@ -204,7 +189,7 @@ interface MergeRules {
 
 /** Same contract as scripts/lib/allowlist.mjs: a repeated key keeps its FIRST value and is listed in duplicateKeys. */
 function extractMergeRulesBlock(agentsMdText: string | null): MergeRules {
-  const empty: MergeRules = { found: false, keys: {}, duplicateKeys: [], headingLines: [], fencedHeadingLines: [], malformedLines: [] };
+  const empty: MergeRules = { found: false, block: null, keys: {}, duplicateKeys: [], headingLines: [], fencedHeadingLines: [], malformedLines: [] };
   if (typeof agentsMdText !== "string") return empty;
   const lines = agentsMdText.replace(/\r\n?/g, "\n").split("\n");
   let fence: string | null = null;
@@ -234,6 +219,11 @@ function extractMergeRulesBlock(agentsMdText: string | null): MergeRules {
     if (current) current.lines.push(line);
   });
   if (sections.length === 0) return { ...empty, fencedHeadingLines };
+  const normalize = (ls: string[]) => {
+    const out = ls.map((l) => l.replace(/[ \t]+$/, ""));
+    while (out.length > 0 && out[out.length - 1] === "") out.pop();
+    return out.join("\n");
+  };
   const keys: Record<string, string> = {};
   const duplicateKeys: string[] = [];
   const malformedLines: number[] = [];
@@ -252,8 +242,55 @@ function extractMergeRulesBlock(agentsMdText: string | null): MergeRules {
     }
     keys[key] = m[2].trim();
   });
-  return { found: true, keys, duplicateKeys, headingLines: sections.map((s) => s.start + 1), fencedHeadingLines, malformedLines };
+  return {
+    found: true,
+    block: sections.map((s) => normalize(s.lines)).join("\n\n"),
+    keys,
+    duplicateKeys,
+    headingLines: sections.map((s) => s.start + 1),
+    fencedHeadingLines,
+    malformedLines,
+  };
 }
+
+// Accept older subscriber keys. SWARM also requires a pinned verify command.
+const MERGE_RULE_KEYS = [
+  "who",
+  "conditions",
+  "deploy-on-merge",
+  "docs-only-qa-exemption",
+  "status-only-qa-exemption",
+  "verify",
+  "affected-verify",
+  "verify-location",
+  "prepare",
+  "upstream-repo",
+  "upstream-branch",
+  "mirror-branch",
+  "lab-dirs",
+  "qa-isolation",
+];
+const MERGE_RULE_REQUIRED = ["who", "conditions", "deploy-on-merge"];
+
+/** Structural problems fail closed. Each workflow applies its own who and deploy policy. */
+function mergeRulesProblems(rules: MergeRules, mode: "epic" | "swarm" = "swarm"): string[] {
+  const p: string[] = [];
+  if (rules.headingLines.length > 1) p.push(`${rules.headingLines.length} "## Merge rules" headings (lines ${rules.headingLines.join(", ")})`);
+  if (rules.fencedHeadingLines.length > 0) p.push(`a "## Merge rules" heading inside a code fence (line ${rules.fencedHeadingLines.join(", ")})`);
+  if (rules.malformedLines.length > 0) p.push(`lines that are not "- key: value" (line ${rules.malformedLines.join(", ")})`);
+  if (rules.duplicateKeys.length > 0) p.push(`duplicate keys: ${rules.duplicateKeys.join(", ")}`);
+  const unknown = Object.keys(rules.keys).filter((k) => !MERGE_RULE_KEYS.includes(k));
+  if (unknown.length > 0) p.push(`unknown keys: ${unknown.join(", ")}`);
+  const required = mode === "swarm" ? [...MERGE_RULE_REQUIRED, "verify"] : MERGE_RULE_REQUIRED;
+  const missing = required.filter((k) => !(rules.keys[k] ?? "").trim());
+  if (missing.length > 0) p.push(`missing required keys: ${missing.join(", ")}`);
+  const location = rules.keys["verify-location"];
+  if (location !== undefined && location !== "boat" && location !== "local") {
+    p.push("verify-location must be boat or local");
+  }
+  return p;
+}
+// </shared:merge-rules>
 
 /**
  * The AGENTS.md "## Merge rules" who: value, or "owner-only" unless the section is valid in every way:
@@ -262,11 +299,7 @@ function extractMergeRulesBlock(agentsMdText: string | null): MergeRules {
  */
 function parseMergeRulesWho(agentsMd: string | null): AgentsWho {
   const rules = extractMergeRulesBlock(agentsMd);
-  if (!rules.found) return "owner-only";
-  if (rules.headingLines.length !== 1 || rules.fencedHeadingLines.length > 0) return "owner-only";
-  if (rules.malformedLines.length > 0 || rules.duplicateKeys.length > 0) return "owner-only";
-  if (Object.keys(rules.keys).some((k) => !MERGE_RULE_KEYS.includes(k))) return "owner-only";
-  if (MERGE_RULE_REQUIRED.some((k) => !(rules.keys[k] ?? "").trim())) return "owner-only";
+  if (mergeRulesProblems(rules, "epic").length) return "owner-only";
   if (!["yes", "no"].includes(rules.keys["deploy-on-merge"])) return "owner-only";
   const raw = rules.keys.who;
   if (raw === "parent" || raw === "manager-bot" || raw === "owner-only") return raw;
@@ -321,6 +354,7 @@ async function deleteVms(ids: readonly string[]) {
   return { remaining, failures };
 }
 
+// <shared:t3-project>
 // ---------- T3 project resolution ----------
 
 interface T3ProjectRow {
@@ -348,14 +382,7 @@ async function listT3Projects(): Promise<ReadonlyArray<T3ProjectRow>> {
   const dbPath = path.join(os.homedir(), ".t3", "userdata", "statev2.sqlite");
   const raw = await runCmd(
     "sqlite3",
-    [
-      "-readonly",
-      "-json",
-      "-cmd",
-      ".timeout 3000",
-      dbPath,
-      "SELECT project_id, title, workspace_root FROM projection_projects WHERE deleted_at IS NULL;",
-    ],
+    ["-readonly", "-json", "-cmd", ".timeout 3000", dbPath, "SELECT project_id, title, workspace_root FROM projection_projects WHERE deleted_at IS NULL;"],
     10_000,
   );
   if (!raw) return [];
@@ -373,46 +400,29 @@ async function listT3Projects(): Promise<ReadonlyArray<T3ProjectRow>> {
 
 async function readOriginRepo(workspaceRoot: string): Promise<string | null> {
   try {
-    const url = await runCmd("git", ["-C", workspaceRoot, "remote", "get-url", "origin"], 5_000);
-    return normalizeGitHubRepo(url);
+    return normalizeGitHubRepo(await runCmd("git", ["-C", workspaceRoot, "remote", "get-url", "origin"], 5_000));
   } catch {
     return null;
   }
 }
 
-/**
- * Resolves a caller-supplied `project` (UUID, `mcp:...` ID, absolute path, project title,
- * repo slug, or owner/repo) against registered T3 projects and `input.repo`'s git remote.
- * Returns `{ project, error }` so permanent misconfigurations can fail fast via `stop()`.
- */
-async function resolveT3Project(
-  rawProject: string,
-  repo: string,
-): Promise<{ project: string | null; error: string | null }> {
+async function resolveT3Project(rawProject: string, repo: string): Promise<{ project: string | null; error: string | null }> {
   const trimmed = rawProject.trim();
   const projects = await listT3Projects();
   if (projects.length === 0) {
-    return trimmed
-      ? { project: trimmed, error: null }
-      : { project: null, error: "No T3 projects found and input.project was empty." };
+    return trimmed ? { project: trimmed, error: null } : { project: null, error: "No T3 projects found and input.project was empty." };
   }
-
-  // 1. Exact T3 project_id match
   const byId = projects.find((p) => p.project_id === trimmed);
   if (byId) return { project: byId.project_id, error: null };
-
-  // 2. Exact workspace_root path match (normalizing trailing slashes)
-  const normPath = trimmed.replace(/\/+$/, "");
-  if (normPath.startsWith("/")) {
-    const byPath = projects.find((p) => p.workspace_root.replace(/\/+$/, "") === normPath);
+  const normPathInput = trimmed.replace(/\/+$/, "");
+  if (normPathInput.startsWith("/")) {
+    const byPath = projects.find((p) => p.workspace_root.replace(/\/+$/, "") === normPathInput);
     if (byPath) return { project: byPath.project_id, error: null };
   }
-
   const targetRepo = repo.trim().toLowerCase();
   const repoName = targetRepo.includes("/") ? targetRepo.split("/")[1] : targetRepo;
   const inputLower = trimmed.toLowerCase();
   const inputSlug = slugifyProjectName(trimmed);
-
   const matchesHint = (p: T3ProjectRow): boolean => {
     if (!inputLower) return false;
     const base = path.basename(p.workspace_root.replace(/\/+$/, "")).toLowerCase();
@@ -423,44 +433,22 @@ async function resolveT3Project(
       (inputSlug.length > 0 && slugifyProjectName(base) === inputSlug)
     );
   };
-
-  // 3. Authoritative match by GitHub origin remote against input.repo
   if (targetRepo.includes("/")) {
-    const withRemotes = await Promise.all(
-      projects.map(async (p) => ({ project: p, originRepo: await readOriginRepo(p.workspace_root) })),
-    );
-    const remoteMatches = withRemotes
-      .filter((entry) => entry.originRepo === targetRepo)
-      .map((entry) => entry.project);
-    if (remoteMatches.length === 1) {
-      return { project: remoteMatches[0].project_id, error: null };
-    }
-    if (remoteMatches.length > 1) {
-      const hinted = remoteMatches.find(matchesHint);
-      return { project: (hinted ?? remoteMatches[0]).project_id, error: null };
-    }
+    const withRemotes = await Promise.all(projects.map(async (p) => ({ project: p, originRepo: await readOriginRepo(p.workspace_root) })));
+    const remoteMatches = withRemotes.filter((e) => e.originRepo === targetRepo).map((e) => e.project);
+    if (remoteMatches.length === 1) return { project: remoteMatches[0].project_id, error: null };
+    if (remoteMatches.length > 1) return { project: (remoteMatches.find(matchesHint) ?? remoteMatches[0]).project_id, error: null };
   }
-
-  // 4. Fallback match by project title, slugified title, or workspace folder basename
   const hintMatches = projects.filter(matchesHint);
-  if (hintMatches.length === 1) {
-    return { project: hintMatches[0].project_id, error: null };
-  }
+  if (hintMatches.length === 1) return { project: hintMatches[0].project_id, error: null };
   if (hintMatches.length > 1 && repoName) {
-    const byRepoBase = hintMatches.find(
-      (p) => path.basename(p.workspace_root.replace(/\/+$/, "")).toLowerCase() === repoName,
-    );
+    const byRepoBase = hintMatches.find((p) => path.basename(p.workspace_root.replace(/\/+$/, "")).toLowerCase() === repoName);
     if (byRepoBase) return { project: byRepoBase.project_id, error: null };
   }
-
-  const available = projects
-    .map((p) => `${p.title} (${p.project_id} -> ${p.workspace_root})`)
-    .join("; ");
-  return {
-    project: null,
-    error: `Project "${rawProject}" (repo "${repo}") did not match any registered T3 project. Registered: ${available}`,
-  };
+  const available = projects.map((p) => `${p.title} (${p.project_id} -> ${p.workspace_root})`).join("; ");
+  return { project: null, error: `Project "${rawProject}" (repo "${repo}") did not match any registered T3 project. Registered: ${available}` };
 }
+// </shared:t3-project>
 
 // ---------- Schemas ----------
 
@@ -555,6 +543,7 @@ const BuildResult = Schema.Struct({
   summary: Schema.String,
 });
 
+// <shared:qa-finding>
 const QaFinding = Schema.Struct({
   severity: Schema.Literals(["blocker", "major", "minor", "nit"]),
   title: Schema.String,
@@ -563,8 +552,10 @@ const QaFinding = Schema.Struct({
   expected: Schema.String,
   files: Schema.Array(Schema.String),
 });
+// </shared:qa-finding>
 
-// Keep this helper identical in run-epic and run-swarm. A retry can follow a partial batch.
+// <shared:follow-ups>
+// A retry can follow a partial batch.
 async function fileFollowUps(repo: string, tag: string, items: readonly (typeof QaFinding.Type)[], intro: string, timeoutMs: number) {
   const raw = await runCmd("gh", [
     "issue", "list", "--repo", repo, "--state", "all", "--search", `"[${tag}]" in:title`,
@@ -605,6 +596,7 @@ async function fileFollowUps(repo: string, tag: string, items: readonly (typeof 
   }
   return [...created];
 }
+// </shared:follow-ups>
 
 const QaVerdict = Schema.Struct({
   verdict: Schema.Literals(["pass", "fail"]),
