@@ -54,7 +54,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { coveredBy, coveredByExact, extractMergeRulesBlock, hasGlobChars, normPath } from "./lib/allowlist.mjs";
+import { PROTECTED_PATHS, coveredBy, coveredByExact, extractMergeRulesBlock, hasGlobChars, normPath } from "./lib/allowlist.mjs";
 
 class UsageError extends Error {}
 class InfraError extends Error {}
@@ -65,14 +65,6 @@ const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const TAIL_CHARS = 4000;
 const DEFAULT_VERIFY_TIMEOUT_MS = 300_000;
 
-const PROTECTED_PATHS = [
-  { re: /^agents\.md$/i, label: "AGENTS.md" },
-  { re: /^\.github\//i, label: ".github/**" },
-  { re: /^tsconfig[^/]*\.json$/i, label: "root tsconfig*.json" },
-  { re: /^vitest\.config\.[^/]+$/i, label: "root vitest.config.*" },
-  { re: /^\.?eslint[^/]*$/i, label: "root eslint*" },
-  { re: /^biome\.jsonc?$/i, label: "root biome.json" },
-];
 const LOCKFILES = new Set(["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "cargo.lock"]);
 const DEP_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides", "resolutions"];
 const TEST_PATTERNS = [/(^|\/)(?:test_[^/]+\.py|[^/]+_test\.(?:go|py|rb)|[^/]+_spec\.rb)$/i, /(^|\/)tests?\//i, /(^|\/)[^/]+\.(test|spec)\.[^/]+$/i, /(^|\/)__tests__\//, /^scripts\/fixtures\//];

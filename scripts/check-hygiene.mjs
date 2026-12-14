@@ -98,6 +98,7 @@ function checkHygiene() {
 
 checkVersions();
 checkManifest();
+execFileSync(process.execPath, ["scripts/sync-workflow-blocks.mjs", "--check"], { stdio: "inherit" });
 for (const file of files) {
   if (/^skills\/.*\/SKILL\.md$/.test(file)) checkSkill(file);
 }

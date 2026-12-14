@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- Centralized shared workflow code, protected paths and host activity checks. Hygiene now checks inline copies, and invalid `verify-location` values fail merge-policy validation.
+
 - Consolidated Claude launch and event rules in [skill revision 12](./claude/skill/SKILL.md), simplified setup and updates, and corrected the workflow summaries. MCP skips T3 skill reads on Claude hits. Sync selects numeric releases and returns ready-to-use `kitCheckUpdates` arguments with `--check-only --json`.
 
 - Switched the kit queue to Claude and reserved merges for the owner. Retired Grok Bot, its MCP prompts, the prose orchestration skills and the standalone preflight script. Run the CI hygiene checks locally with `node scripts/check-hygiene.mjs`.

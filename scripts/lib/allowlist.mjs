@@ -7,6 +7,16 @@
 // itself and everything under it. A trailing "/" only makes the directory intent explicit, and
 // "dir/**" means the same as "dir/". Any other glob character (* ? [ ]) is rejected.
 
+// Rules for touched files. A plan may also name a directory.
+export const PROTECTED_PATHS = [
+  { re: /^agents\.md$/i, label: "AGENTS.md" },
+  { re: /^\.github\//i, label: ".github/**" },
+  { re: /^tsconfig[^/]*\.json$/i, label: "root tsconfig*.json" },
+  { re: /^vitest\.config\.[^/]+$/i, label: "root vitest.config.*" },
+  { re: /^\.?eslint[^/]*$/i, label: "root eslint*" },
+  { re: /^biome\.jsonc?$/i, label: "root biome.json" },
+];
+
 const GLOB_RE = /[*?[\]]/;
 
 /** Normalizes one allowlist entry or touched path: trims, drops a leading "./", turns a trailing "/**" into "/". */

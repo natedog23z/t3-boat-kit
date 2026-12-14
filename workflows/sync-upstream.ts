@@ -30,9 +30,8 @@ const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SIZES = ["small", "medium", "large"];
 const INFRA_MARKER = "T3-SWARM-INFRA";
 
-const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-const tailText = (s: string, n = 3000): string => (s.length > n ? s.slice(-n) : s);
-
+// Shared blocks are synced from workflows/shared/ by scripts/sync-workflow-blocks.mjs.
+// <shared:swarm-models>
 // ---------- Models ----------
 
 interface ModelSelection {
@@ -167,6 +166,11 @@ async function resolveModels(qaModelOverride: string | undefined) {
     upstreamSync: asModelSelection(overrides.upstreamSync) ?? base.upstreamSync,
   };
 }
+// </shared:swarm-models>
+
+// <shared:swarm-commands>
+const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+const tailText = (s: string, n = 3000): string => (s.length > n ? s.slice(-n) : s);
 
 // ---------- Commands ----------
 
@@ -251,9 +255,9 @@ function safePromise<A>(label: string, f: () => Promise<A>, fallback: (e: unknow
     }
   });
 }
+// </shared:swarm-commands>
 
-// ---------- Merge rules + allowlists (inlined from scripts/lib/allowlist.mjs; keep identical) ----------
-
+// <shared:allowlist>
 function normPath(p: unknown): string {
   let s = String(p ?? "").trim();
   while (s.startsWith("./")) s = s.slice(2);
@@ -276,6 +280,14 @@ function coveredBy(p: string, entries: ReadonlyArray<string>): boolean {
   });
 }
 
+const splitList = (v: string | undefined): string[] =>
+  (v ?? "")
+    .split(",")
+    .map((s) => normPath(s))
+    .filter(Boolean);
+// </shared:allowlist>
+
+// <shared:merge-rules>
 const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
 const MERGE_HEADING_RE = /^\s{0,3}##\s+Merge rules\s*#*\s*$/i;
 const SECTION_END_RE = /^\s{0,3}#{1,2}\s/;
@@ -374,10 +386,10 @@ const MERGE_RULE_KEYS = [
   "lab-dirs",
   "qa-isolation",
 ];
-const MERGE_RULE_REQUIRED = ["who", "conditions", "deploy-on-merge", "verify"];
+const MERGE_RULE_REQUIRED = ["who", "conditions", "deploy-on-merge"];
 
-/** Every reason the "## Merge rules" section cannot authorize SWARM; any one means owner-only. */
-function mergeRulesProblems(rules: MergeRules): string[] {
+/** Structural problems fail closed. Each workflow applies its own who and deploy policy. */
+function mergeRulesProblems(rules: MergeRules, mode: "epic" | "swarm" = "swarm"): string[] {
   const p: string[] = [];
   if (rules.headingLines.length > 1) p.push(`${rules.headingLines.length} "## Merge rules" headings (lines ${rules.headingLines.join(", ")})`);
   if (rules.fencedHeadingLines.length > 0) p.push(`a "## Merge rules" heading inside a code fence (line ${rules.fencedHeadingLines.join(", ")})`);
@@ -385,18 +397,19 @@ function mergeRulesProblems(rules: MergeRules): string[] {
   if (rules.duplicateKeys.length > 0) p.push(`duplicate keys: ${rules.duplicateKeys.join(", ")}`);
   const unknown = Object.keys(rules.keys).filter((k) => !MERGE_RULE_KEYS.includes(k));
   if (unknown.length > 0) p.push(`unknown keys: ${unknown.join(", ")}`);
-  const missing = MERGE_RULE_REQUIRED.filter((k) => !(rules.keys[k] ?? "").trim());
+  const required = mode === "swarm" ? [...MERGE_RULE_REQUIRED, "verify"] : MERGE_RULE_REQUIRED;
+  const missing = required.filter((k) => !(rules.keys[k] ?? "").trim());
   if (missing.length > 0) p.push(`missing required keys: ${missing.join(", ")}`);
+  const location = rules.keys["verify-location"];
+  if (location !== undefined && location !== "boat" && location !== "local") {
+    p.push("verify-location must be boat or local");
+  }
   return p;
 }
+// </shared:merge-rules>
 
-const splitList = (v: string | undefined): string[] =>
-  (v ?? "")
-    .split(",")
-    .map((s) => normPath(s))
-    .filter(Boolean);
-
-// ---------- T3 project resolution (same resolver as run-epic) ----------
+// <shared:t3-project>
+// ---------- T3 project resolution ----------
 
 interface T3ProjectRow {
   project_id: string;
@@ -489,7 +502,9 @@ async function resolveT3Project(rawProject: string, repo: string): Promise<{ pro
   const available = projects.map((p) => `${p.title} (${p.project_id} -> ${p.workspace_root})`).join("; ");
   return { project: null, error: `Project "${rawProject}" (repo "${repo}") did not match any registered T3 project. Registered: ${available}` };
 }
+// </shared:t3-project>
 
+// <shared:swarm-preflight>
 // ---------- Host checks ----------
 
 async function freeDiskGb(dir: string): Promise<number> {
@@ -691,11 +706,6 @@ function diskStopMessage(freeGb: number, minGb: number, what: string): string {
 }
 // </swarm-guards>
 
-/** The sync run's working-ref namespace on origin: t3-swarm/sync/<run> (candidate, probe). */
-function syncRefBase(runId: string): string {
-  return `t3-swarm/sync/${runId}`;
-}
-
 /**
  * The Boat environment every VM clones from must hold the repo on its trunk. Read-only: a shared env is
  * never mutated here (no `boat env add-repo`); a missing repo or another baseBranch stops the run with
@@ -757,6 +767,34 @@ async function boatCli(args: ReadonlyArray<string>, timeoutMs: number): Promise<
   return { ...r, json };
 }
 
+async function boatDoctor(vmSize: string) {
+  const block = (problem: string) => ({ problem, boatMaxSize: null });
+  const runner = boatRunner();
+  if (!existsSync(runner)) return block(`setup: t3boat launcher ${runner} not found (set T3BOAT_RUN_SCRIPT)`);
+  const doctor = await boatCli(["doctor"], 120_000);
+  const report = doctor.json as { ok?: boolean; checks?: Array<{ name?: string; status?: string; detail?: string; fix?: string }>; settings?: { maxSize?: string } } | null;
+  if (!report || typeof report !== "object") return block(`setup: t3boat doctor gave no report: ${tailText(doctor.stderr || doctor.stdout, 800)}`);
+  if (report.ok !== true) {
+    const failing = (report.checks ?? []).filter((c) => c.status === "fail").map((c) => `${c.name}: ${c.detail}${c.fix ? ` (fix: ${c.fix})` : ""}`);
+    return block(`setup: t3boat doctor failed: ${failing.join("; ") || "see `run-mcp.sh doctor`"}`);
+  }
+  const boatMaxSize = report.settings?.maxSize ?? "small";
+  if (SIZES.indexOf(vmSize) > SIZES.indexOf(boatMaxSize)) {
+    return block(
+      `setup: vmSize ${vmSize} exceeds the t3boat cap T3BOAT_MAX_SIZE=${boatMaxSize}. Fix: add \`export T3BOAT_MAX_SIZE=${vmSize}\` to ~/t3boat-run/run-mcp.sh, or launch with vmSize "${boatMaxSize}".`,
+    );
+  }
+  return { problem: null, boatMaxSize };
+}
+// </shared:swarm-preflight>
+
+/** The sync run's working-ref namespace on origin: t3-swarm/sync/<run> (candidate, probe). */
+function syncRefBase(runId: string): string {
+  return `t3-swarm/sync/${runId}`;
+}
+
+const IS_SWARM_WAVE = false;
+// <shared:vm-ledger>
 // ---------- Crash-safe VM leases (T3.store) ----------
 //
 // Every VM is a lease in T3.store. Spend admission (maxVmCreates, maxVmMinutes) is ONE atomic
@@ -785,8 +823,11 @@ const VmLeaseSchema = Schema.Struct({
   repo: Schema.String,
   expectedSha: Schema.String,
   requestedAt: Schema.String,
+  /** Start of the current activation (acquisition or resume request); null while parked or gone. */
   activeSince: Schema.NullOr(Schema.String),
+  /** Minutes banked by settled activations. */
   activeMinutes: Schema.Number,
+  /** Minutes reserved for the current activation (0 when settled). */
   reservedMinutes: Schema.Number,
   error: Schema.NullOr(Schema.String),
 });
@@ -802,45 +843,16 @@ const VmStepResult = Schema.Struct({
   budgetMinutes: Schema.Number,
 });
 
-interface VmLease {
-  slotId: string;
-  sandboxId: string | null;
-  environmentId: string | null;
-  projectId: string | null;
-  workspacePath: string | null;
-  ownerRunId: string;
-  leaseGeneration: number;
-  state: "creating" | "ready" | "parked" | "destroyed" | "delete-failed";
-  repo: string;
-  expectedSha: string;
-  requestedAt: string;
-  /** Start of the current activation (acquisition or resume request); null while parked or gone. */
-  activeSince: string | null;
-  /** Minutes banked by settled activations. */
-  activeMinutes: number;
-  /** Minutes reserved for the current activation (0 when settled). */
-  reservedMinutes: number;
-  error: string | null;
-}
-
-interface VmLedger {
-  creates: number;
-  leases: ReadonlyArray<VmLease>;
-}
-
-interface VmStepOut {
-  ok: boolean;
-  kind: string;
-  message: string;
-  lease: VmLease | null;
-  budgetMinutes: number;
-}
+type VmLease = typeof VmLeaseSchema.Type;
+type VmLedger = typeof VmLedgerSchema.Type;
+type VmStepOut = typeof VmStepResult.Type;
 
 interface VmContext {
   runId: string;
   ledgerKey: string;
   spec: { repo: string; ref: string; expectedSha: string; size: string };
   limits: { maxVmCreates: number; maxVmMinutes: number };
+  reserveVerifier?: boolean;
   onChange: (ledger: VmLedger) => any;
 }
 
@@ -932,8 +944,11 @@ function admitVm(ctx: VmContext, slotId: string, desiredMinutes: number, create:
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
       const current = latestLease(l, slotId);
-      if (create && l.creates >= ctx.limits.maxVmCreates) {
-        decision = { ok: false, message: `maxVmCreates ${ctx.limits.maxVmCreates} reached (${l.creates} VM creates this run)` };
+      const reserveCreate = ctx.reserveVerifier === true && slotId !== "verifier" &&
+        !l.leases.some((lease) => lease.slotId === "verifier" && (lease.state === "ready" || lease.state === "parked"));
+      if (create && l.creates + Number(reserveCreate) >= ctx.limits.maxVmCreates) {
+        const usage = IS_SWARM_WAVE ? `${l.creates} used, ${Number(reserveCreate)} reserved` : `${l.creates} VM creates this run`;
+        decision = { ok: false, message: `maxVmCreates ${ctx.limits.maxVmCreates} reached (${usage})` };
         return l;
       }
       if (!create && !current) {
@@ -942,7 +957,9 @@ function admitVm(ctx: VmContext, slotId: string, desiredMinutes: number, create:
       }
       const base = !create && current ? replaceLease(l, settleMinutes(current, nowMs)) : l;
       const remaining = ctx.limits.maxVmMinutes - vmMinutesCommitted(base, nowMs);
-      const grant = Math.floor(Math.min(desiredMinutes, remaining));
+      // Hold back a verifier activation atomically, even during parallel worker admission.
+      const reserve = ctx.reserveVerifier && slotId !== "verifier" ? MIN_VM_GRANT_MINUTES : 0;
+      const grant = Math.floor(Math.min(desiredMinutes, remaining - reserve));
       if (grant < MIN_VM_GRANT_MINUTES) {
         decision = {
           ok: false,
@@ -1158,8 +1175,12 @@ function createVm(ctx: VmContext, slotId: string, desiredMinutes: number, keepAl
       if (sb) return yield* discardVm(ctx, lease, kind === "ambiguous" ? "error" : kind, message);
       if (kind === "capacity" || kind === "setup") {
         // t3boat refused before creating anything (start limit, size cap, credentials), or confirmed on
-      // stderr that it deleted the sandbox of a failed setup; a retained or undeleted sandbox is "ambiguous".
+        // stderr that it deleted the sandbox of a failed setup; a retained or undeleted sandbox is "ambiguous".
         yield* updateLedger(ctx, (l) => replaceLease(l, { ...settleMinutes(intent, Date.now()), state: "destroyed", error: message }));
+        // Retry only an explicit transient transport failure after confirmed deletion.
+        if (IS_SWARM_WAVE && kind === "setup" && /^\[t3boat\] setup failed, sandbox deleted:.*\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN)\b/m.test(r.stderr)) {
+          return vmFail("transient-setup", message);
+        }
         return vmFail(kind, message);
       }
       // Unknown whether a VM exists: the intent stays "creating" (no sandbox id) so cleanup reconciles it,
@@ -1363,9 +1384,9 @@ function destroyAllVms(ctx: VmContext) {
     return { ok: failures.length === 0, failures };
   });
 }
+// </shared:vm-ledger>
 
-// ---------- Boat verifier bridge (identical to run-swarm) ----------
-
+// <shared:boat-verify-bridge>
 // The Boat verifier bridge. refinery-land.mjs runs it as its --verify-cmd / --base-test-cmd inside a
 // clean detached worktree; it pushes that exact commit (or a probe commit holding the worktree's
 // local changes, e.g. replayed base tests) to the run's probe ref and runs the pinned command on the
@@ -1534,6 +1555,7 @@ const log = vmExec("tail -c 6000 " + job + ".log 2>/dev/null; rm -f " + job + ".
 process.stderr.write(log);
 process.exit(code === 0 ? 0 : 1);
 `;
+// </shared:boat-verify-bridge>
 
 // ---------- Sync helpers ----------
 
@@ -1700,6 +1722,7 @@ const ValidationOutcome = Schema.Struct({
   remergeDiffSummary: Schema.String,
 });
 
+// <shared:qa-finding>
 const QaFinding = Schema.Struct({
   severity: Schema.Literals(["blocker", "major", "minor", "nit"]),
   title: Schema.String,
@@ -1708,6 +1731,7 @@ const QaFinding = Schema.Struct({
   expected: Schema.String,
   files: Schema.Array(Schema.String),
 });
+// </shared:qa-finding>
 
 const QaVerdict = Schema.Struct({
   verdict: Schema.Literals(["pass", "fail"]),
@@ -1806,26 +1830,12 @@ async function syncPreflight(input: typeof SyncUpstreamInput.Type, runId: string
   const freeGb = await freeDiskGb(os.homedir());
   if (freeGb < MIN_FREE_DISK_GB) return block(diskStopMessage(freeGb, MIN_FREE_DISK_GB, "sync-upstream"));
   const nodeBin = await runCmd("sh", ["-c", "command -v node"], 5_000);
-  const runner = boatRunner();
-  if (!existsSync(runner)) return block(`setup: t3boat launcher ${runner} not found (set T3BOAT_RUN_SCRIPT)`);
-  const doctor = await boatCli(["doctor"], 120_000);
-  const report = doctor.json as { ok?: boolean; checks?: Array<{ name?: string; status?: string; detail?: string; fix?: string }>; settings?: { maxSize?: string } } | null;
-  if (!report || typeof report !== "object") return block(`setup: t3boat doctor gave no report: ${tailText(doctor.stderr || doctor.stdout, 800)}`);
-  if (report.ok !== true) {
-    const failing = (report.checks ?? []).filter((c) => c.status === "fail").map((c) => `${c.name}: ${c.detail}${c.fix ? ` (fix: ${c.fix})` : ""}`);
-    return block(`setup: t3boat doctor failed: ${failing.join("; ") || "see `run-mcp.sh doctor`"}`);
-  }
   const vmSize: "small" | "medium" = input.vmSize ?? "medium";
-  const boatMaxSize = report.settings?.maxSize ?? "small";
-  if (SIZES.indexOf(vmSize) > SIZES.indexOf(boatMaxSize)) {
-    return block(
-      `setup: vmSize ${vmSize} exceeds the t3boat cap T3BOAT_MAX_SIZE=${boatMaxSize}. Fix: add \`export T3BOAT_MAX_SIZE=${vmSize}\` to ~/t3boat-run/run-mcp.sh, or launch with vmSize "${boatMaxSize}".`,
-    );
-  }
-  // The resolver and verifier VMs clone from the Boat environment: it must hold the lab on trunk
-  // (read-only check, never add-repo).
+  const { problem } = await boatDoctor(vmSize);
+  if (problem) return block(problem);
   const envProblem = await boatEnvPreflight(input.repo, trunk);
   if (envProblem) return block(envProblem);
+
   // Every ref this sync pushes is a valid name, and nothing on origin shares its namespace, before any VM.
   const refProblem = await refPreflight(input.repo, plannedRefs, [`refs/heads/${refBase}`]);
   if (refProblem) return block(refProblem);

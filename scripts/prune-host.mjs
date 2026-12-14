@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { ACTIVE_WORKFLOW_STATUSES, listActiveWorkflowRuns } from "./lib/t3-activity.mjs";
 
 const usage = `Usage: node scripts/prune-host.mjs [options]
   --dry-run             report candidates without deleting anything
@@ -61,10 +62,9 @@ async function activity(cutoff) {
       FROM orchestration_v2_projection_threads t
       LEFT JOIN projection_projects p ON p.project_id = t.project_id
       WHERE t.deleted_at IS NULL`);
-    const runs = db.prepare("SELECT run_id FROM workflow_runs WHERE status IN ('running','waiting','paused')");
-    for (const status of ["running", "waiting", "paused"]) {
-      const rows = JSON.parse(command("t3", ["workflow", "list", "--status", status, "--json"]));
-      if (!Array.isArray(rows)) throw new Error();
+    const placeholders = ACTIVE_WORKFLOW_STATUSES.map(() => "?").join(",");
+    const runs = db.prepare(`SELECT run_id FROM workflow_runs WHERE status IN (${placeholders})`);
+    for (const { status, runs: rows } of listActiveWorkflowRuns({ command })) {
       for (const row of rows) {
         if (row.status !== status || typeof row.runId !== "string" || !row.runId.trim()) throw new Error();
         workflows.add(row.runId.toLowerCase());
@@ -76,7 +76,7 @@ async function activity(cutoff) {
       const { data_version } = version.get();
       if (previous === data_version) return check;
       previous = data_version;
-      for (const { run_id } of runs.all()) {
+      for (const { run_id } of runs.all(...ACTIVE_WORKFLOW_STATUSES)) {
         if (!run_id?.trim()) throw new Error();
         workflows.add(run_id.toLowerCase());
       }

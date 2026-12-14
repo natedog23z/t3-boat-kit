@@ -102,13 +102,12 @@ try {
     ledger = { creates: 6, leases: [] };
     const exhausted = await finish(createVm(ctx, "worker-9", 20, false));
     assert.equal(exhausted.kind, "vm-budget", "VM reservation exhaustion is vm-budget, not provider quota");
-    assert.match(exhausted.message, /maxVmCreates 6 reached/);
-    if (workflow === "run-swarm") {
-      fs.writeFileSync(path.join(dir, "transient"), "");
-      ledger = undefined;
-      assert.equal((await finish(createVm(ctx, "retry", 20, false))).kind, "transient-setup");
-      assert.equal(ledger.leases[0].state, "destroyed");
-    }
+    const wave = workflow === "run-swarm";
+    assert.equal(exhausted.message, wave ? "maxVmCreates 6 reached (6 used, 0 reserved)" : "maxVmCreates 6 reached (6 VM creates this run)");
+    fs.writeFileSync(path.join(dir, "transient"), "");
+    ledger = undefined;
+    assert.equal((await finish(createVm(ctx, "retry", 20, false))).kind, wave ? "transient-setup" : "setup");
+    assert.equal(ledger.leases[0].state, "destroyed");
   }
   console.log("Interrupted VM creation fixtures passed");
 } finally {

@@ -47,6 +47,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { findT3Binary, listActiveWorkflowRuns, toolPath, WorkflowCommandError } from "./lib/t3-activity.mjs";
 
 const SKILL_ROOTS = [".agents/skills", ".claude/skills", ".codex/skills"];
 const COMPANION_REPOS = ["t3boat", "t3-relay", "t3-board"];
@@ -183,25 +184,6 @@ function parseJsonLoose(text) {
   }
 }
 
-function findT3(home) {
-  const dirs = [
-    ...(process.env.PATH ?? "").split(path.delimiter),
-    path.join(home, ".t3", "bin"),
-    path.join(home, ".local", "bin"),
-    "/opt/homebrew/bin",
-    "/usr/local/bin",
-  ];
-  for (const dir of dirs) {
-    if (!dir) continue;
-    const candidate = path.join(dir, "t3");
-    try {
-      fs.accessSync(candidate, fs.constants.X_OK);
-      if (fs.statSync(candidate).isFile()) return candidate;
-    } catch {}
-  }
-  return null;
-}
-
 function checkBoat(home) {
   const override = process.env.T3_KIT_SYNC_BOAT_CHECK_CMD;
   const script = path.join(home, "t3boat-run", "run-mcp.sh");
@@ -222,25 +204,24 @@ function checkBoat(home) {
 
 function checkWorkflows(home) {
   const override = process.env.T3_KIT_SYNC_WORKFLOW_CHECK_CMD;
-  const t3 = override ? null : findT3(home);
+  const t3 = override ? null : findT3Binary(home);
   if (!override && !t3) return { status: "skipped", detail: "no t3 binary found", active: [] };
   const active = [];
-  // A paused run resumes later on the workflow version it started with, so it blocks a reload too.
-  for (const status of ["running", "waiting", "paused"]) {
-    const r = override
-      ? run("sh", ["-c", `${override} --status ${status} --json`])
-      : run(t3, ["workflow", "list", "--status", status, "--json"]);
-    if (!r.ok) return { status: "error", detail: `t3 workflow list --status ${status} failed: ${failText(r)}`, active: [] };
-    try {
-      const list = parseJsonLoose(r.stdout);
-      if (!Array.isArray(list)) throw new Error("expected a JSON array");
-      for (const item of list) {
+  function command(bin, args) {
+    const result = run(bin, args);
+    if (!result.ok) throw new Error(failText(result));
+    return result.stdout;
+  }
+  try {
+    for (const { status, runs } of listActiveWorkflowRuns({ command, binary: t3, override, parse: parseJsonLoose })) {
+      for (const item of runs) {
         const id = item && typeof item === "object" ? `${item.workflow ?? "workflow"}:${item.runId ?? "?"}` : String(item);
         active.push(`${id} (${status})`);
       }
-    } catch (err) {
-      return { status: "error", detail: `t3 workflow list output unreadable: ${err.message}`, active: [] };
     }
+  } catch (err) {
+    const detail = err instanceof WorkflowCommandError ? err.message : `t3 workflow list output unreadable: ${err.message}`;
+    return { status: "error", detail, active: [] };
   }
   return { status: active.length ? "active" : "idle", detail: `${active.length} run(s)`, active };
 }
@@ -249,7 +230,7 @@ function pruneHost(opts) {
   const script = fileURLToPath(new URL("./prune-host.mjs", import.meta.url));
   const env = { ...process.env, HOME: opts.home };
   if (opts.home !== os.homedir()) env.T3CODE_HOME = path.join(opts.home, ".t3");
-  const t3 = findT3(opts.home);
+  const t3 = findT3Binary(opts.home);
   if (t3) env.PATH = path.dirname(t3) + path.delimiter + env.PATH;
   const r = run(process.execPath, [script, "--json", ...(opts.dryRun ? ["--dry-run"] : [])], {
     env, timeout: INSTALL_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024,
@@ -492,10 +473,6 @@ function driftReport(opts, warnings) {
 }
 
 // ---------- Companion repos (--all) ----------
-
-function toolPath(home) {
-  return ["/opt/homebrew/bin", path.join(home, ".bun", "bin"), process.env.PATH ?? ""].filter(Boolean).join(path.delimiter);
-}
 
 function findRelayPlist(home) {
   const dir = path.join(home, "Library", "LaunchAgents");
