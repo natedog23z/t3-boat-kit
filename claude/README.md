@@ -12,7 +12,7 @@ The [manager skill](./skill/SKILL.md) governs launch, queue ownership, event dis
 
 ## Connectors and permissions
 
-Enable GitHub, T3 Connect and [t3-kit-mcp](../mcp/README.md) on each project. The read-only kit connector serves releases at `https://<kit-mcp-host>/mcp` and live main at `?channel=main`. Without it, follow the Standalone note in the bootstrap. See [UPDATE.md](../UPDATE.md) for local sync.
+Enable GitHub, T3 Connect and [t3-kit-mcp](../mcp/README.md) on each project. The public read-only kit connector serves releases at `https://t3-kit-mcp.vercel.app/mcp` and live main at `?channel=main` (or self-host your own). Without it, follow the Standalone note in the bootstrap. See [UPDATE.md](../UPDATE.md) for local sync.
 
 - **Always allow:** read-only tools, **`Read a T3 thread`**, **`Workflow runs`**, **`T3 pending request`** (optionally **`Respond on pull request`**).
 - Keep **`Interrupt a T3 thread`** and **`Force stop a T3 thread`** (T3 Code `0.1.16+`) on **Needs approval**.

@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- Documented the hosted `t3-kit-mcp` URL (`https://t3-kit-mcp.vercel.app/mcp`) in [SETUP.md](./SETUP.md), [START-HERE.md](./START-HERE.md) and [claude/README.md](./claude/README.md), and cleaned up two stale onboarding notes.
+
 - Updated the workflow diagram and README for manager skill revision 14, relay events, local epic builds, SWARM stage verification and QA evidence.
 
 ## 2026.12.9 (2026-12-14)
