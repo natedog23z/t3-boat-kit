@@ -11,7 +11,7 @@ description: >-
   run-epic, run-swarm and sync-upstream T3 workflows.
 ---
 kit-version: 2026.12.4
-skill-rev: 10
+skill-rev: 11
 
 # T3 Claude manager
 
@@ -96,6 +96,7 @@ For a wave tightened to SAFE, record `workflow: "run-epic"` and follow the epic 
 
 - **Ground truth, not memory:** each fire is a fresh thread. Always inspect `queue.json` on `t3-state`, active **Workflow runs** and, for epics, live GitHub PR state.
 - **Chain to the next item** = the launch-intent protocol above for the next authorized `queued` item (mark the current item's result and the next item `launching` in one CAS write). When the queue is drained, clear `run` and post a short summary.
+- **`run.pauseAfterCurrent`:** to pause after the current run, set `run.pauseAfterCurrent: true` with a `save-queue` CAS write (if the CAS conflicts because an item is already `launching`, reread and report which item was committed). While it is `true`, still record the finished item's result with a CAS write, but chain nothing (not even `independent: true` items), keep the frozen `run` block intact and wait for an explicit owner "resume".
 - **Orphaned `launching` items** (a crash or gap between steps 1 and 3): rebuild the start call from the frozen `run` block and the item and reissue **Workflow runs** `start` with the identical workflow name, payload and idempotency key. T3 deduplicates by key: if the run already exists it returns that `runId` instead of starting a second run. Then `read` that `runId` and record it with its live state. This applies with or without a PR.
 
 ### `workflow.run_ended` for `run-epic`
@@ -106,7 +107,7 @@ For a wave tightened to SAFE, record `workflow: "run-epic"` and follow the epic 
 ### `workflow.run_ended` for `run-swarm` and `sync-upstream`
 Inspect the run's live status **and** its returned `outcome` (**Workflow runs** `read`). A stopped, cancelled or failed run has no landing outcome: never treat it as landed or synced.
 - **Exit silently** if the item already records this `runId` with `status: "landed"` and the run's `publishedSha`, or `status: "synced"` and the run's `publishedLabSha` (`null` for `already-up-to-date`), and the next item is already `launching` / `running` or the queue is done. This is the PR-free equivalent of the `merged` guard.
-- `run-swarm` `landed`: For v2 require completed status, `qaPassed: true`, matching nonempty 40-character `qaSha`, `candidateSha` and `publishedSha`, empty `uncoveredCriteria`, `deferredWork` and `bouncedSlices`, and exactly one passing `criteriaResults` row per frozen ID with matching proof and nonempty action, observed result and evidence. On any mismatch or missing field record `blocked`, pause and report the gap. Never mark a wave `merged`. Otherwise record `landed`, `runId`, `qaSha`, `publishedSha`, `compareUrl` and `verifiedCriteria` (only the `{id, proof}` pairs from passing rows, never raw evidence); chain. Echo `compareUrl`, the landed slices, every `testContractChanges` entry and `followUpIssues`.
+- `run-swarm` `landed`: For v2 require completed status, `qaPassed: true`, matching nonempty 40-character `qaSha`, `candidateSha` and `publishedSha`, empty `uncoveredCriteria`, `deferredWork` and `bouncedSlices`, and exactly one passing `criteriaResults` row per frozen ID with matching proof and nonempty action, observed result and evidence. On any mismatch or missing field record `blocked`, pause and report the gap. Never mark a wave `merged`. Otherwise record `landed`, `runId`, `qaSha`, `publishedSha`, `compareUrl` and `verifiedCriteria` (only the `{id, proof}` pairs from passing rows, never raw evidence); chain. Echo `compareUrl`, the landed slices, a brief summary of the delivered behavior from `criteriaResults`, every `testContractChanges` entry and `followUpIssues`.
 - `run-swarm` `partial-land`: legacy v1 only. Record `partial-land`, `publishedSha`, `compareUrl` and `bouncedSlices`, then **pause** the queue. Echo the same fields plus each bounced slice and its `verdict`, and offer a **1-reply retry**: on "retry", set the item to `attempt + 1` with its `goal` narrowed to the bounced slices and launch it (the new idempotency key starts a clean run).
 - `sync-upstream` `synced` or `already-up-to-date`: record `synced`, `upstreamSha`, `publishedLabSha`; chain. Echo `remergeDiffSummary`, and flag `mirrorUpdated: false` (only the mirror fast-forward failed; the lab is never rolled back).
 - Stopped: see below.
@@ -118,7 +119,7 @@ Inspect the run's live status **and** its returned `outcome` (**Workflow runs** 
 - Never force-stop delegates or hidden steps of an active `run-epic`, `run-swarm` or `sync-upstream`. For authorized cancellation, use `task_cancel` for delegates or `t3 workflow cancel` for the whole workflow.
 
 ### Stopped runs (any workflow)
-Record `blocked` with the exact stop reason (for example `baseline-red`, `trunk-moved`, `qa-blocker`, `capacity`, `blocked: quota`, `blocked: sync-conflict`, `policy`, `setup`), pause the queue unless the next authorized item is `independent: true`, and wake the owner. Name what is preserved (`trunk-moved` and `qa-blocker` keep the verified candidate on `t3-swarm/<wave>/<runId>/candidate`; a stopped run never touches trunk). A retry always bumps `attempt`.
+Record `blocked` with the exact stop reason (for example `baseline-red`, `trunk-moved`, `qa-blocker`, `capacity`, `blocked: quota` (AI provider limit), `blocked: vm-budget` (VM creates or minutes), `blocked: sync-conflict`, `policy`, `setup`), pause the queue unless the next authorized item is `independent: true`, and wake the owner. Name what is preserved (`trunk-moved` and `qa-blocker` keep the verified candidate on `t3-swarm/<wave>/<runId>/candidate`; a stopped run never touches trunk). A wave or sync retry bumps `attempt`. Retrying a stopped epic requeues it under a new slug (for example `<slug>-r2`) so it gets a fresh idempotency key, branch and PR (the key stays `<repo>:<bare-slug>`; epics have no `attempt`).
 
 SWARM preflight stops before any VM exists, and its `setup:` / `policy:` / `capacity:` reason names the fix: relay it to the owner verbatim and never run the fix yourself.
 - **Boat env branch:** the repo is missing from the Boat env, or the env clones another `baseBranch` than trunk. The fix is `boat env add-repo <env> <owner>/<repo> --branch <trunk>`. It changes the env for every repo and branch that uses it, so on a shared env suggest a dedicated one.

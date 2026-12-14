@@ -37,10 +37,27 @@ try {
   for (const name of ["run-epic", "run-swarm"]) {
     const file = path.join(dir, name + ".mts");
     const src = fs.readFileSync(new URL(`../../../workflows/${name}.ts`, import.meta.url), "utf8");
-    fs.writeFileSync(file, src + "\nexport { fileFollowUps }; export function mockCommand(fn) { runCmd = fn; }\n");
-    const { default: workflow, mockCommand, fileFollowUps } = await import(pathToFileURL(file).href);
+    const extra = name === "run-epic" ? ", gradeQa" : "";
+    fs.writeFileSync(file, src + `\nexport { fileFollowUps${extra} }; export function mockCommand(fn) { runCmd = fn; }\n`);
+    const { default: workflow, mockCommand, fileFollowUps, gradeQa } = await import(pathToFileURL(file).href);
 
     if (name === "run-epic") {
+      const head = "AbC".padEnd(40, "0");
+      const finding = { title: "broken", severity: "major", files: [] };
+      const qa = (over) => ({ verdict: "pass", headSha: head.toLowerCase(), browserQaRan: true, blockers: [], majors: [], ...over });
+      assert.deepEqual(gradeQa(qa({}), head, true), { passed: true, gap: null });
+      assert.deepEqual(gradeQa(qa({ headSha: ` ${head.toUpperCase()} `, browserQaRan: false }), head, false), { passed: true, gap: null });
+      assert.deepEqual(gradeQa(qa({ blockers: [finding] }), head, false), { passed: false, gap: null });
+      assert.deepEqual(gradeQa(qa({ majors: [finding] }), head, false), { passed: false, gap: null });
+      for (const headSha of ["b".repeat(40), head.slice(0, 12), ""]) {
+        assert.match(gradeQa(qa({ headSha }), head, false).gap, /expected exact/);
+        assert.equal(gradeQa(qa({ headSha }), head, false).passed, false);
+      }
+      assert.deepEqual(gradeQa(qa({ browserQaRan: false }), head, true), { passed: false, gap: "required browser QA did not run (touchesUi)" });
+      assert.match(gradeQa(qa({ verdict: "fail" }), head, false).gap, /zero blockers/);
+      assert.equal(gradeQa(qa({ verdict: "fail", majors: [finding] }), head, false).gap, null);
+      console.log("ok  run-epic QA gate rejects findings and protocol gaps despite a pass verdict");
+
       const errors = {
         missing: "sandbox sb-1 not found", gone: "sandbox does not exist", absent: "no such sandbox",
         http: "404 sandbox", timeout: "timeout: sandbox not found", network: "network: 404 sandbox",

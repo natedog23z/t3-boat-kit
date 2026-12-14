@@ -1,11 +1,13 @@
-// run-epic (v4): one epic, end to end, as a T3 workflow.
+// run-epic (v5): one epic, end to end, as a T3 workflow.
 //
 // Plan v1 (planner) -> plan review (reviewer) -> Plan v2 (planner) -> build on Boat or a local
 // worktree + Draft PR (builder) -> independent QA, max 3 rounds with a prior-findings checklist and
 // browser QA when the plan touches UI (qa) -> follow-up GitHub issues -> mark ready -> CI wait ->
 // SAFE handoff, or YOLO check-behind / update-branch / pinned squash-merge. onEnd retains failed
 // Boat VM deletions for retry. v4: everything after preflight runs inside the per-repo+trunk `within`
-// lock (`repo-trunk:<owner/repo>:<base>`, limit 1) shared with run-swarm and sync-upstream.
+// lock (`repo-trunk:<owner/repo>:<base>`, limit 1) shared with run-swarm and sync-upstream. v5: QA
+// passes only with zero blockers/majors and no protocol gap (exact head SHA, required browser QA),
+// and YOLO stops if the PR head moved after QA.
 //
 // Models come from ~/.config/t3-workflow/local.json (optional; see resolveModels below) and fall
 // back to the "multi-model" profile. Installed by scripts/sync.mjs in the workflow directory where
@@ -614,6 +616,21 @@ const QaVerdict = Schema.Struct({
   summary: Schema.String,
 });
 
+// QA passes only with zero blockers/majors AND no protocol gap: an exact 40-char head SHA match,
+// browser QA when the epic touches UI, and no "fail" verdict that lists zero findings.
+function gradeQa(qa: typeof QaVerdict.Type, currentSha: string, touchesUi: boolean): { passed: boolean; gap: string | null } {
+  const clean = qa.blockers.length === 0 && qa.majors.length === 0;
+  const sha = qa.headSha.trim().toLowerCase();
+  const gap = !/^[0-9a-f]{40}$/.test(sha) || sha !== currentSha.toLowerCase()
+    ? `QA reported head ${JSON.stringify(qa.headSha)}, expected exact ${currentSha}`
+    : touchesUi && !qa.browserQaRan
+      ? "required browser QA did not run (touchesUi)"
+      : clean && qa.verdict !== "pass"
+        ? `verdict "${qa.verdict}" with zero blockers/majors`
+        : null;
+  return { passed: clean && !gap, gap };
+}
+
 const FixResult = Schema.Struct({
   headSha: Schema.String,
   sandboxIds: Schema.Array(Schema.String),
@@ -644,7 +661,7 @@ const RunEpicResult = Schema.Struct({
 export default workflow(
   "run-epic",
   {
-    version: 4,
+    version: 5,
     payload: RunEpicInput,
     returns: RunEpicResult,
     concurrency: 4,
@@ -871,6 +888,7 @@ export default workflow(
         const followUpsToFile: Array<typeof QaFinding.Type> = [];
         let lastBlockers: Array<typeof QaFinding.Type> = [];
         let lastMajors: Array<typeof QaFinding.Type> = [];
+        let qaGap: string | null = null;
 
         for (let round = 1; round <= MAX_QA_ROUNDS; round++) {
           roundsRun = round;
@@ -880,6 +898,7 @@ export default workflow(
               : [
                   `Round ${round} Prior Findings Checklist — verify each item below FIRST, plus probe immediate neighbors, without inventing new nitpicks:`,
                   ...priorOpenFindings.map((f, idx) => `${idx + 1}. [${f.severity}] ${f.title} (repro: ${f.repro})`),
+                  ...(qaGap ? [`QA protocol gap in round ${round - 1} (correct it this round): ${qaGap}`] : []),
                 ].join("\n");
 
           const browserRule = touchesUi
@@ -933,14 +952,17 @@ export default workflow(
           lastBlockers = [...qa.value.blockers];
           lastMajors = [...qa.value.majors];
 
-          if (qa.value.verdict === "pass" || (lastBlockers.length === 0 && lastMajors.length === 0)) {
+          const graded = gradeQa(qa.value, currentSha, touchesUi);
+          qaGap = graded.gap;
+          if (graded.passed) {
             qaPassed = true;
             break;
           }
 
           priorOpenFindings = [...lastBlockers, ...lastMajors];
 
-          if (round < MAX_QA_ROUNDS) {
+          // A protocol gap with no findings re-runs QA on the same head; there is nothing to fix.
+          if (round < MAX_QA_ROUNDS && priorOpenFindings.length > 0) {
             const fix = yield* agent(`fix-r${round}`, {
               thread: build.thread,
               timeout: "1 hour",
@@ -969,11 +991,14 @@ export default workflow(
           }
         }
 
-        // Any blocker left after the last round stops the run: never merge or hand off over a blocker.
-        if (!qaPassed && lastBlockers.length > 0) {
-          return yield* stop(
-            `QA failed after ${MAX_QA_ROUNDS} rounds with ${lastBlockers.length} blocker(s) on PR #${prNumber} @ ${currentSha}: ${lastBlockers.map((b) => b.title).join("; ")}`,
-          );
+        // Any blocker or QA protocol gap left after the last round stops the run: never merge or hand
+        // off over a blocker or an unverified QA verdict.
+        if (!qaPassed && (lastBlockers.length > 0 || qaGap)) {
+          const reasons = [
+            ...(lastBlockers.length > 0 ? [`${lastBlockers.length} blocker(s): ${lastBlockers.map((b) => b.title).join("; ")}`] : []),
+            ...(qaGap ? [`QA protocol gap: ${qaGap}`] : []),
+          ];
+          return yield* stop(`QA failed after ${roundsRun} rounds on PR #${prNumber} @ ${currentSha}: ${reasons.join(" | ")}`);
         }
 
         // YOLO round-3 rule: 0 blockers and only majors left -> file the majors as follow-up issues and
@@ -1068,6 +1093,13 @@ export default workflow(
             catch: (err) => new Error(`check-behind failed: ${err instanceof Error ? err.message : String(err)}`),
           }),
         );
+
+        // Merge only the head QA verified: an unexpected push after QA stops the run.
+        if (behindCheck.headSha.toLowerCase() !== currentSha.toLowerCase()) {
+          return yield* stop(
+            `PR #${prNumber} head moved to ${behindCheck.headSha} after QA verified ${currentSha}; not merging an unverified head`,
+          );
+        }
 
         if (behindCheck.mergeStateStatus === "DIRTY") {
           return yield* stop(`PR #${prNumber} has merge conflicts with ${pre.baseBranch}`);

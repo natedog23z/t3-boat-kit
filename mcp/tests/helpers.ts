@@ -14,7 +14,7 @@ description: >-
   for a repo in the T3 Boat workflow.
 ---
 kit-version: 2026.12.4
-skill-rev: 10
+skill-rev: 11
 
 # T3 Claude manager
 

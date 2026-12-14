@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- **YOLO QA gate and queue controls (`run-epic` v5, `skill-rev: 11`).** [run-epic](./workflows/run-epic.ts) now passes QA only when there are no blockers or majors and the verdict has the exact 40-char head SHA and any required browser QA. A protocol gap with no findings re-runs QA without a fix round. A gap left after the last round stops the run, and YOLO stops before merging if the PR head moved after QA. In [run-swarm](./workflows/run-swarm.ts) and [sync-upstream](./workflows/sync-upstream.ts), exhausted VM reservations now stop as `blocked: vm-budget`; AI provider limits stay `blocked: quota`. The [manager skill](./claude/skill/SKILL.md) adds `run.pauseAfterCurrent`, retries stopped epics under a new slug (`<slug>-r2`), and summarizes `criteriaResults` in the debrief after a landed wave. Offline fixtures cover the QA gate and `vm-budget`.
+
 - **T3 workflow retries.** `run-epic` retains failed VM deletions for retry. Both epic and swarm runs reuse matching follow-up issues and return their URLs. Sync and `--check-only` honor `T3CODE_WORKFLOWS`. Added offline retry tests and [workflow triage](./UPDATE.md#t3-workflow-triage).
 
 - **Background compaction tip (T3 Code `0.1.16+`):** added an optional note in [SETUP.md](./SETUP.md) Pillar 1f to enable **Settings → Labs → Background compaction** *(beta)* for smoother long Claude and Codex builder/worker turns.
