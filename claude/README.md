@@ -1,6 +1,6 @@
 # Claude orchestrator
 
-Claude is the primary outer-loop orchestrator for the kit, reachable from desktop, laptop or iPhone. Each repo gets a **Claude manager project** that sequences that repo's queue and launches epics; **T3 Code** on the always-on Mac plus **Boat.dev** do the work through durable T3 workflows; **`t3-relay`** wakes Claude when a workflow needs attention; **`t3-board`** shows everything live. Full setup: [SETUP.md](../SETUP.md) pillars 3–6. The Grok Bot orchestrator in [`grokbot/`](../grokbot/relay-routine.md) remains a legacy, optional alternative.
+Claude is the queue manager for the kit, reachable from desktop, laptop or iPhone. Each repo gets a **Claude manager project** that sequences that repo's queue and launches epics; **T3 Code** on the always-on Mac plus **Boat.dev** do the work through durable T3 workflows; **`t3-relay`** wakes Claude when a workflow needs attention; **`t3-board`** shows everything live. Full setup: [SETUP.md](../SETUP.md) pillars 3–6.
 
 **Core rules:**
 - **Claude never merges PRs and never pushes to a trunk.** `run-epic` merges on the Mac (**YOLO**, `who: parent`), the owner merges on GitHub (**SAFE**, `who: owner-only`), or `run-swarm` / `sync-upstream` publish with one compare-and-swap push (**SWARM**, `who: swarm`). Keep the T3 Connect **`Merge pull request`** tool on **Needs approval** (or blocked).
@@ -38,7 +38,7 @@ One field in each repo's `AGENTS.md` (`## Merge rules` → `who:`, read from `or
 |---|---|---|---|---|
 | `swarm` (+ `deploy-on-merge: no`, `verify:`) | Optional trunk ruleset (Refinery-only push) | **SWARM** (solo greenfield repos and solo OSS forks) | `run-swarm` (one CAS push per wave) and `sync-upstream`; no PRs | Wakes on `workflow.run_ended` (`landed`, `synced`), records the result via `save-queue`, launches the next item (~1 fire per wave) |
 | `parent` | Required CI only | **YOLO** (new repos, no customers) | `run-epic` on the Mac (`gh pr merge --squash --match-head-commit <sha>`) | Wakes on `workflow.run_ended`, updates `queue.json` via `save-queue`, launches the next epic via `run-epic` (~1 fire per epic) |
-| `owner-only` *(or missing / `manager-bot`)* | Required CI + owner approval | **SAFE** (guarded / customer repos) | Owner on GitHub | Wakes on `workflow.run_ended` (`ready-for-owner`) and posts the PR card; wakes on the merge, updates `queue.json` via `save-queue`, launches the next epic (~2 fires per epic) |
+| `owner-only` *(or missing)* | Required CI + owner approval | **SAFE** (guarded / customer repos) | Owner on GitHub | Wakes on `workflow.run_ended` (`ready-for-owner`) and posts the PR card; wakes on the merge, updates `queue.json` via `save-queue`, launches the next epic (~2 fires per epic) |
 
 The Launch Card can tighten a SWARM or YOLO repo to SAFE (`run-epic` with `mode: "safe"`), never loosen; `SWARM → YOLO` is not offered in v1. `type: "epic"` items on a SWARM repo always start `run-epic` with `mode: "safe"` (`run-epic` has no `"swarm"` mode). On SWARM repos its third question is **Workers & Budget** (`maxWorkers`, `vmSize` `small` | `medium`, `maxVmCreates`, `maxVmMinutes`) instead of Builder, and one queue can mix types: a SAFE foundation epic, SWARM waves, an upstream sync, then a SAFE risky epic. In YOLO mode, a last QA round with 0 blockers and only `major`s open files those as follow-up issues and still merges (`outcome: "merged"`, `qaPassed: false`): expected, not a failure.
 
@@ -49,7 +49,7 @@ The Launch Card can tighten a SWARM or YOLO repo to SAFE (`run-epic` with `mode:
   - `manager` is the **single write lock**: only the named manager may call `save-queue`, start a workflow or post PR marker comments. Every other manager is **watch-only** (it reports `SHADOW: would ...` and writes nothing).
   - Items are typed (`"epic"` by default, `"wave"`, `"upstream-sync"`); waves and syncs carry `attempt` and `runId`, and every launch goes `launching` → start with its idempotency key → `running`, so a routine fire after a gap can reconcile an orphaned launch by reissuing the identical start (T3 returns the existing `runId`) and reading that run. Every `save-queue` write also has a deterministic key (`<repo>:save-queue:<expectedQueueBlobSha or init>:<hash of the new queue>`).
   - The optional `run` block (`authorizedAt`, `scope`, `mode`, `builderMode`, `qaModel`, frozen `authorizedItemIds`, plus the SWARM budget) records the owner's Launch authorization in git, so a fresh API-fired thread at 3:00 AM knows whether to chain the next queued epic without project memory.
-- A repo has exactly one writer. To move a repo from Grok to Claude, set `manager` to your Claude manager id (for example `claude`); leaving `manager` out keeps Claude watch-only. `scripts/preflight.mjs` asks for a fix (`queue-manager-invalid`) when `manager` is present but not a non-empty string. This kit's own [queue.json](../queue.json) still names `grok`.
+  - Set `manager` to your Claude manager ID, as in this kit's [queue.json](../queue.json) (`"manager": "claude"`). Omitting `manager` keeps Claude watch-only.
 
 ## Projects
 

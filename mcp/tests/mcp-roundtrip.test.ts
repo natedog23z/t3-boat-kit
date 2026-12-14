@@ -10,6 +10,12 @@ import { CLAUDE_SKILL, MANIFEST, REPO_PINS, connectClient, fullKit, textOf, writ
 
 const resourceText = (r: { contents: object[] }) => String((r.contents[0] as { text?: unknown } | undefined)?.text ?? "");
 
+const PROMPTS = {
+  "claude-readme": "# Claude kit\n",
+  "project-instructions": "# Project instructions\n",
+  "routine-prompt": "# Routine prompt\n",
+};
+
 const TOOL_NAMES = ["kit_catalog", "kit_check_updates", "kit_get_prompt", "kit_get_skill", "kit_get_workflow_contract"];
 
 describe("MCP round trip (local kit)", () => {
@@ -61,10 +67,10 @@ describe("MCP round trip (local kit)", () => {
     assert.equal(data.claudeSkills[0].kitVersion, "2026.12.4");
     assert.equal(data.claudeSkills[0].skillRev, "11");
     assert.equal(data.claudeSkills[0].description, "Use when you are a Claude manager project for a repo in the T3 Boat workflow.");
-    assert.deepEqual(data.t3Skills.map((s: { name: string }) => s.name).sort(), ["cloud-epic-workflow", "local-epic-workflow"]);
+    assert.deepEqual(data.t3Skills.map((s: { name: string }) => s.name).sort(), ["mac-browser-computer-use"]);
     assert.deepEqual(
       data.prompts.map((p: { name: string }) => p.name).sort(),
-      ["claude-readme", "launch-presets", "project-instructions", "routine-prompt", "run-brief-template"],
+      Object.keys(PROMPTS),
     );
     assert.deepEqual(data.workflows.map((w: { name: string; version: number }) => [w.name, w.version]), [
       ["run-epic", 3],
@@ -84,12 +90,12 @@ describe("MCP round trip (local kit)", () => {
     assert.equal(meta.ref, "local");
     assert.equal(textOf(result, 1), CLAUDE_SKILL);
 
-    const t3 = await client.callTool({ name: "kit_get_skill", arguments: { name: "local-epic-workflow", surface: "t3" } });
+    const t3 = await client.callTool({ name: "kit_get_skill", arguments: { name: "mac-browser-computer-use", surface: "t3" } });
     assert.equal(JSON.parse(textOf(t3, 0)).surface, "t3");
-    assert.match(textOf(t3, 1), /Steps for local-epic-workflow/);
+    assert.match(textOf(t3, 1), /Steps for mac-browser-computer-use/);
 
     // surface "claude" does not search T3 skills.
-    const wrongSurface = await client.callTool({ name: "kit_get_skill", arguments: { name: "local-epic-workflow", surface: "claude" } });
+    const wrongSurface = await client.callTool({ name: "kit_get_skill", arguments: { name: "mac-browser-computer-use", surface: "claude" } });
     assert.equal(wrongSurface.isError, true);
   });
 
@@ -98,23 +104,21 @@ describe("MCP round trip (local kit)", () => {
     assert.equal(result.isError, true);
     const text = textOf(result);
     assert.match(text, /not found/);
-    for (const name of ["t3-claude-manager", "claude-helper", "local-epic-workflow", "cloud-epic-workflow"]) {
+    for (const name of ["t3-claude-manager", "claude-helper", "mac-browser-computer-use"]) {
       assert.ok(text.includes(name), `error lists ${name}`);
     }
   });
 
-  test("kit_get_prompt returns markdown and JSON templates", async () => {
-    const md = await client.callTool({ name: "kit_get_prompt", arguments: { name: "routine-prompt" } });
-    assert.equal(JSON.parse(textOf(md, 0)).mimeType, "text/markdown");
-    assert.equal(textOf(md, 1), "# Routine prompt\n");
-
-    const json = await client.callTool({ name: "kit_get_prompt", arguments: { name: "launch-presets" } });
-    assert.equal(JSON.parse(textOf(json, 0)).mimeType, "application/json");
-    assert.equal(JSON.parse(textOf(json, 1)).schemaVersion, 1);
+  test("kit_get_prompt returns all three Claude prompts as Markdown", async () => {
+    for (const [name, text] of Object.entries(PROMPTS)) {
+      const result = await client.callTool({ name: "kit_get_prompt", arguments: { name } });
+      assert.equal(JSON.parse(textOf(result, 0)).mimeType, "text/markdown");
+      assert.equal(textOf(result, 1), text);
+    }
 
     const missing = await client.callTool({ name: "kit_get_prompt", arguments: { name: "nope" } });
     assert.equal(missing.isError, true);
-    assert.match(textOf(missing), /run-brief-template/);
+    for (const name of Object.keys(PROMPTS)) assert.ok(textOf(missing).includes(name), name);
   });
 
   test("kit_get_workflow_contract returns the manifest or one workflow", async () => {
@@ -215,14 +219,11 @@ describe("MCP round trip (local kit)", () => {
     assert.deepEqual(uris, [
       "kit://catalog",
       "kit://prompts/claude-readme",
-      "kit://prompts/launch-presets",
       "kit://prompts/project-instructions",
       "kit://prompts/routine-prompt",
-      "kit://prompts/run-brief-template",
       "kit://skills/claude/claude-helper",
       "kit://skills/claude/t3-claude-manager",
-      "kit://skills/t3/cloud-epic-workflow",
-      "kit://skills/t3/local-epic-workflow",
+      "kit://skills/t3/mac-browser-computer-use",
       "kit://workflows/manifest",
     ]);
 
@@ -234,11 +235,14 @@ describe("MCP round trip (local kit)", () => {
     assert.equal(skill.contents[0]?.mimeType, "text/markdown");
     assert.equal(resourceText(skill), CLAUDE_SKILL);
 
-    const t3 = await client.readResource({ uri: "kit://skills/t3/cloud-epic-workflow" });
-    assert.match(resourceText(t3), /Steps for cloud-epic-workflow/);
+    const t3 = await client.readResource({ uri: "kit://skills/t3/mac-browser-computer-use" });
+    assert.match(resourceText(t3), /Steps for mac-browser-computer-use/);
 
-    const presets = await client.readResource({ uri: "kit://prompts/launch-presets" });
-    assert.equal(presets.contents[0]?.mimeType, "application/json");
+    for (const [name, text] of Object.entries(PROMPTS)) {
+      const prompt = await client.readResource({ uri: `kit://prompts/${name}` });
+      assert.equal(prompt.contents[0]?.mimeType, "text/markdown");
+      assert.equal(resourceText(prompt), text);
+    }
 
     const manifest = await client.readResource({ uri: "kit://workflows/manifest" });
     assert.deepEqual(JSON.parse(resourceText(manifest)), MANIFEST);
@@ -255,10 +259,11 @@ describe("MCP round trip against this repository's own checkout", () => {
     try {
       const data = JSON.parse(textOf(await client.callTool({ name: "kit_catalog", arguments: {} }), 1));
       assert.match(data.release, /^(unreleased|\d{4}\.\d{2}\.\d+)$/);
-      assert.ok(data.t3Skills.length >= 1, "at least one T3 skill");
+      assert.deepEqual(data.t3Skills.map((s: { name: string }) => s.name), ["mac-browser-computer-use"]);
+      assert.deepEqual(data.prompts.map((p: { name: string }) => p.name).sort(), Object.keys(PROMPTS));
       const manager = data.claudeSkills.find((s: { name: string }) => s.name === "t3-claude-manager");
       assert.equal(manager?.skillRev, "11");
-      for (const name of ["project-instructions", "routine-prompt", "claude-readme"]) {
+      for (const name of Object.keys(PROMPTS)) {
         const prompt = await client.callTool({ name: "kit_get_prompt", arguments: { name } });
         assert.ok(textOf(prompt, 1).includes(`skill-rev: ${manager.skillRev}`), name);
         assert.match(textOf(prompt, 1), /t3_thread_force_stop/, name);

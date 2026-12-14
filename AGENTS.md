@@ -1,8 +1,8 @@
 # Agent guide
 
-This repo is the T3 Boat workflow kit: skills, Grok Bot templates and the preflight script. Start with [README.md](./README.md) and [START-HERE.md](./START-HERE.md). Changes land through pull requests; record each one in [CHANGELOG.md](./CHANGELOG.md) under Unreleased.
+The T3 Boat kit contains T3 Code workflows, the Claude manager, the `t3-kit-mcp` server, shared skills and operational scripts. Start with [README.md](./README.md) and [START-HERE.md](./START-HERE.md). Changes land through pull requests. Record each one in [CHANGELOG.md](./CHANGELOG.md) under Unreleased.
 
-Release tags and repository visibility are the owner's: no bot or thread cuts a tag, publishes a release or changes repository settings. The Merge rules section below must stay the last section in this file, with nothing but its four `- key: value` lines, so `scripts/preflight.mjs` can parse it.
+Only the owner may cut tags, publish releases or change repository settings, including visibility. Keep Merge rules last with only the three `- key: value` lines below so the workflows can parse them.
 
 ## Workflow authoring
 
@@ -14,7 +14,6 @@ Consult the [upstream T3 Workflows guide](https://github.com/pingdotgg/t3code/bl
 - Make step mutations idempotent across retries and resumes. Retain unresolved resources in `T3.store` and fail `onEnd` so T3 retries cleanup.
 
 ## Merge rules
-- who: manager-bot
+- who: owner-only
 - conditions: green required CI + QA PASS on exact 40-char head SHA, pinned squash merge
 - deploy-on-merge: no
-- docs-only-qa-exemption: none

@@ -5,8 +5,7 @@
 //
 // Every case runs sync.mjs against a fresh temp --home, with the gate's check commands replaced by
 // mock-check.mjs (T3_KIT_SYNC_*_CHECK_CMD), so your real home, T3 server and Boat account are never
-// touched. The runner also runs the preflight fixtures and the CI hygiene rules (read from
-// .github/workflows/ci.yml) over the workflow and sync files. Exits 1 on any failure.
+// touched. The runner also calls the same hygiene script as CI. Exits 1 on any failure.
 
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
@@ -392,27 +391,12 @@ test("10. workflows/manifest.json matches workflows/*.ts and has a valid schema"
   expect(Array.isArray(save?.safety) && save.safety.length > 0, "save-queue safety notes");
 });
 
-test("11. preflight fixtures still pass", (expect) => {
-  const r = spawnSync(process.execPath, [path.join(repo, "scripts", "fixtures", "preflight", "run.mjs")], { encoding: "utf8" });
-  expect(r.status === 0, `preflight fixtures exit ${r.status}\n${r.stdout}${r.stderr}`);
+test("11. repository passes CI hygiene checks", (expect) => {
+  const r = spawnSync(process.execPath, [path.join(repo, "scripts", "check-hygiene.mjs")], { encoding: "utf8" });
+  expect(r.status === 0, `hygiene exit ${r.status}\n${r.stdout}${r.stderr}`);
 });
 
-test("12. CI hygiene rules pass on workflows/ and the sync files", (expect) => {
-  // Rules are read from ci.yml so this test never drifts from CI (and never spells them out itself).
-  const ci = fs.readFileSync(path.join(repo, ".github", "workflows", "ci.yml"), "utf8");
-  const rules = [...ci.matchAll(/\{ label: "([^"]+)", re: \/(.+)\/([a-z]*) \}/g)].map((m) => ({ label: m[1], re: new RegExp(m[2], m[3]) }));
-  expect(rules.length === 4, `expected 4 hygiene rules in ci.yml, found ${rules.length}`);
-  const files = [
-    ...fs.readdirSync(path.join(repo, "workflows")).map((f) => path.join("workflows", f)),
-    path.join("scripts", "sync.mjs"),
-    path.join("scripts", "install-sync-agent.sh"),
-    ...fs.readdirSync(here).map((f) => path.join("scripts", "fixtures", "sync", f)),
-  ];
-  for (const rel of files) {
-    fs.readFileSync(path.join(repo, rel), "utf8").split(/\r?\n/).forEach((line, i) => {
-      for (const rule of rules) expect(!rule.re.test(line), `${rel}:${i + 1}: forbidden ${rule.label}`);
-    });
-  }
+test("12. sync script is executable with a Node shebang", (expect) => {
   expect((fs.statSync(script).mode & 0o111) !== 0, "scripts/sync.mjs is not executable");
   expect(fs.readFileSync(script, "utf8").startsWith("#!/usr/bin/env node\n"), "sync.mjs shebang");
 });

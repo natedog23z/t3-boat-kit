@@ -28,13 +28,13 @@ The T3 **Workflow runs** MCP tool has three actions: `list` (find runs, for exam
 
 ## Modes (`AGENTS.md` `## Merge rules` on `origin/<default>`)
 
-Strictness: `owner-only` > `manager-bot` > `parent` > `swarm`; a missing or malformed section means `owner-only`.
+Strictness: `owner-only` > `parent` > `swarm`; a missing or malformed section means `owner-only`.
 
 | `who:` | Mode | Workflow | Trunk writer |
 |---|---|---|---|
 | `swarm` (with `deploy-on-merge: no` and a `verify:` line) | **SWARM** | `run-swarm` (waves), `sync-upstream` (oss-fork upstream syncs); `type: "epic"` items run `run-epic` with `mode: "safe"` (never `mode: "swarm"`) | One compare-and-swap push per wave or sync; zero PRs |
 | `parent` | **YOLO** | `run-epic` | `run-epic` pinned squash-merge after green CI + QA |
-| `owner-only`, `manager-bot` or missing | **SAFE** | `run-epic` | Owner on GitHub |
+| `owner-only` or missing | **SAFE** | `run-epic` | Owner on GitHub |
 
 `## Merge rules` must hold exactly one heading outside code fences and each key at most once; a repeated key (for example `who: owner-only` and later `who: swarm`), an unknown key or a missing required key makes the section malformed, so `owner-only` applies. `who: swarm` without `deploy-on-merge: no` or `verify:` is malformed for SWARM: `run-swarm` stops in preflight, so report it instead of launching. The Launch Card may tighten, never loosen: on a SWARM repo the owner can tighten a risky item (auth, payments, foundation scaffold) or the whole run to **SAFE** (`run-epic` with `mode: "safe"`, the item's `slug`, `title` and `goal`). `SWARM → YOLO` is intentionally not offered in v1. A YOLO repo can tighten to SAFE. Waves and syncs never run on a non-SWARM repo.
 

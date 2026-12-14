@@ -63,8 +63,6 @@ export const PROMPT_PATHS: Readonly<Record<string, string>> = {
   "project-instructions": "claude/project-instructions.md",
   "routine-prompt": "claude/routine-prompt.md",
   "claude-readme": "claude/README.md",
-  "launch-presets": "grokbot/launch-presets.json",
-  "run-brief-template": "grokbot/run-brief-template.md",
 };
 
 export const WORKFLOW_MANIFEST_PATH = "workflows/manifest.json";

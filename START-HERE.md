@@ -68,5 +68,3 @@ After you finish (or when you hit a snag), send quick notes on these 5 points. *
 - [ ] **Errors seen:** exact non-secret error text or a redacted screenshot.
 - [ ] **Time per section:** roughly how many minutes for (a) Mac + T3 + Boat, (b) Claude Projects + `t3-kit-mcp` + Board, and (c) the 4-rung dry run?
 - [ ] **`LOOK-AWAY` / OAuth comfort:** did any secret handoff, connector permission or OAuth screen feel unclear or surprising?
-
-*Already running the Grok Bot orchestrator? It still works: see [GROKBOT_SYNC.md](./GROKBOT_SYNC.md) and `grokbot/`. It is now the legacy, optional path.*

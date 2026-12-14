@@ -1,9 +1,0 @@
-{
-  "row": "who: swarm with deploy-on-merge: no and a pinned verify command; no GitHub CI and protection data unavailable (neither CI warning applies to SWARM)",
-  "result": "ok",
-  "exitCode": 0,
-  "codes": [],
-  "messageIncludes": [],
-  "effectiveWho": "swarm",
-  "swarmAuthorized": true
-}

@@ -357,7 +357,7 @@ function extractMergeRulesBlock(agentsMdText: string | null): MergeRules {
   };
 }
 
-// Same key list as scripts/preflight.mjs; SWARM additionally requires a pinned verify command.
+// Accept older subscriber keys. SWARM also requires a pinned verify command.
 const MERGE_RULE_KEYS = [
   "who",
   "conditions",

@@ -170,7 +170,7 @@ const WHO_STRICTNESS: ReadonlyArray<AgentsWho> = ["owner-only", "manager-bot", "
 const stricterWho = (a: AgentsWho, b: AgentsWho): AgentsWho =>
   WHO_STRICTNESS.indexOf(a) <= WHO_STRICTNESS.indexOf(b) ? a : b;
 
-// Same fence-aware parser and key rules as scripts/lib/allowlist.mjs and scripts/preflight.mjs.
+// Match the fence handling in scripts/lib/allowlist.mjs and accept older subscriber keys.
 const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
 const MERGE_HEADING_RE = /^\s{0,3}##\s+Merge rules\s*#*\s*$/i;
 const SECTION_END_RE = /^\s{0,3}#{1,2}\s/;
