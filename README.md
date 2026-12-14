@@ -44,9 +44,13 @@ Replace `<RELEASE_TAG>` with the latest dated release tag in [CHANGELOG.md](./CH
 
 ### Target repo `AGENTS.md` merge rules
 
-Each target repository declares its standing merge ceiling in `AGENTS.md` (read from `origin/<default>` by `run-epic` and by the Claude manager) with one `## Merge rules` section. `who: swarm` makes the repo **SWARM** (`run-swarm` and `sync-upstream` publish to trunk with no PRs; needs `deploy-on-merge: no` and a `verify` command); `who: parent` makes it **YOLO** (`run-epic` merges after green CI and QA); `who: owner-only` (or a missing section) makes it **SAFE** (you merge on GitHub). The template is the **Appendix** at the end of this README, shown without a code fence: paste it into `AGENTS.md` **without a code fence** (no ```` ``` ```` lines around it), once, with one value per key. A heading inside a code fence, a second heading, an unknown key or a key written twice makes the preflight script warn, and the strictest reading applies: a repeated key never lets a later, looser line win (`who: owner-only` followed by `who: swarm` stays `owner-only`).
+Each target repository declares its merge policy in one `## Merge rules` section in `AGENTS.md` on the default branch. Copy the [appendix](#appendix-agentsmd-merge-rules-template) without a code fence and choose one value per key.
 
-If `## Merge rules` is missing or disagrees with a manager's ceiling, the stricter rule wins (missing section = `owner-only`), and nothing looser is ever pre-filled from a previous run. If `docs-only-qa-exemption` is omitted or `none`, `QA PASS` on the exact head SHA remains mandatory for all PRs, except a PR whose only changed file is the repo-root `queue.json` when `status-only-qa-exemption` is explicitly enabled. Both exemptions apply only to a PR that never had a QA verdict, and an unresolved `QA FAIL` on the current head always blocks.
+- `who: owner-only` selects **SAFE**. You merge on GitHub.
+- `who: parent` allows **YOLO**. `run-epic` can merge after CI and QA.
+- `who: swarm` allows **SWARM**. `run-swarm` and `sync-upstream` publish directly to trunk and require `deploy-on-merge: no` and a pinned `verify` command.
+
+A missing or malformed section defaults to `owner-only`. This includes fenced or duplicate headings, unknown keys and repeated keys. The manager may tighten the repo's policy for a run and can never loosen it.
 
 ## Recommended topology
 
@@ -56,7 +60,7 @@ If `## Merge rules` is missing or disagrees with a manager's ceiling, the strict
 
 ## Single source of truth
 
-This repository is canonical for `workflows/`, `claude/`, `skills/` and `grokbot/`. Do not edit the Claude skill, workflows or shared skills in place first: open a PR here, have the maintainer merge and tag a release, then let `t3-kit-mcp` (Claude) and `scripts/sync.mjs` (local T3) pick it up.
+This repository is canonical for `workflows/`, `claude/`, `skills/` and `mcp/`. Do not edit the Claude skill, workflows or shared skills in place first: open a PR here, have the maintainer merge and tag a release, then let `t3-kit-mcp` (Claude) and `scripts/sync.mjs` (local T3) pick it up.
 
 ## Layout
 
@@ -76,10 +80,6 @@ This repository is canonical for `workflows/`, `claude/`, `skills/` and `grokbot
   - [claude/skill/SKILL.md](./claude/skill/SKILL.md) — `t3-claude-manager` skill (served live by `t3-kit-mcp`)
 - `mcp/` — [`t3-kit-mcp`](./mcp/README.md): hosted, read-only Streamable HTTP MCP server (5 `kit_*` tools, `kit://` resources, `stable`/`main` channels), deployable to Vercel
 - `skills/` — Shared T3 agent skills (`SKILL.md`), symlinked into `~/.agents/skills`, `~/.claude/skills` and `~/.codex/skills` by `scripts/sync.mjs`:
-  - [skills/boat-project-lead/SKILL.md](./skills/boat-project-lead/SKILL.md) — Mac-side T3 parent/project-lead playbook
-  - [skills/cloud-epic-workflow/SKILL.md](./skills/cloud-epic-workflow/SKILL.md) — Cloud Boat epic orchestration
-  - [skills/cloud-epic-quirks/SKILL.md](./skills/cloud-epic-quirks/SKILL.md) — Dated provider commands and known quirks
-  - [skills/local-epic-workflow/SKILL.md](./skills/local-epic-workflow/SKILL.md) — Local worktree epic orchestration
   - [skills/mac-browser-computer-use/SKILL.md](./skills/mac-browser-computer-use/SKILL.md) — Background browser (`OpenCode browse`) and native macOS computer use (`cua-driver`) setup, routing rules and zero-focus-steal verification
 - `scripts/` — Tools the workflow runs:
   - [scripts/sync.mjs](./scripts/sync.mjs) — Installs workflows and skills locally behind an active-work gate, reports companion-repo drift and, with `--all`, updates drifted companion repos with tests and rollback (`--dry-run`, `--if-idle`, `--channel`, `--ref`, `--all`, `--no-restart`, `--check-only`, `--json`; `node scripts/sync.mjs --help`)
@@ -89,21 +89,14 @@ This repository is canonical for `workflows/`, `claude/`, `skills/` and `grokbot
   - [scripts/prune-host.mjs](./scripts/prune-host.mjs) — Standalone host cleanup, also available through `sync.mjs --prune`. Use `--dry-run --json` for a machine-readable preview.
   - [scripts/fixtures/prune/](./scripts/fixtures/prune/run.mjs) — Offline pruning tests with temporary Git worktrees and synthetic T3 state. CI runs `node scripts/fixtures/prune/run.mjs`.
   - [scripts/fixtures/sync/](./scripts/fixtures/sync/run.mjs) — Sync fixtures; CI runs them with `node scripts/fixtures/sync/run.mjs`
-  - [scripts/preflight.mjs](./scripts/preflight.mjs) — Epic preflight (Node ≥ 23.6, no dependencies): blocks on an allowlist overlap with a running epic, a second migration in flight or an unavailable model; asks for a brief fix on a missing allowlist path or a branch that breaks `branchPattern`; warns on malformed `## Merge rules`, CI not required, or unavailable branch-protection data. Inputs and usage: [run brief section 1](./grokbot/run-brief-template.md) and `node scripts/preflight.mjs --help`.
-  - [scripts/fixtures/preflight/](./scripts/fixtures/preflight/README.md) — One fixture per finding with its expected result; CI runs them with `node scripts/fixtures/preflight/run.mjs`
+  - [scripts/check-hygiene.mjs](./scripts/check-hygiene.mjs) — Run `node scripts/check-hygiene.mjs` locally to check version pins, workflow manifest coverage, skill frontmatter and personal information in tracked files.
   - [scripts/refinery-land.mjs](./scripts/refinery-land.mjs) — SWARM's deterministic Refinery (`integrate`, `publish`, `bisect`, `verify-baseline`): policy and Base-Test Replay guards, candidate squash commits, exact-commit verify, compare-and-swap publish; one JSON verdict on stdout
-  - [scripts/lib/allowlist.mjs](./scripts/lib/allowlist.mjs) — Shared pure path helpers (case-folded allowlist overlap, glob rejection, `## Merge rules` block extraction) used by the preflight script and the Refinery
+  - [scripts/lib/allowlist.mjs](./scripts/lib/allowlist.mjs) — Shared pure path helpers (case-folded allowlist overlap, glob rejection, `## Merge rules` block extraction) used by the Refinery
   - [scripts/fixtures/refinery/run.mjs](./scripts/fixtures/refinery/run.mjs) — Offline Refinery fixtures; CI runs them with `node scripts/fixtures/refinery/run.mjs`
   - [scripts/fixtures/swarm/run.mjs](./scripts/fixtures/swarm/run.mjs) — Offline SWARM preflight-guard fixtures (t3boat error classification, Boat env branch check, `t3-swarm/` ref namespace and `git check-ref-format` guards on real bare repos, disk-stop message); CI runs them with `node scripts/fixtures/swarm/run.mjs`
 - `docs/` — Plans and diagrams:
   - [docs/workflow-flowchart.svg](./docs/workflow-flowchart.svg) — Self-contained workflow flowchart (no scripts, external fonts or URLs) shown under How it works: both paths (`run-epic` for YOLO / SAFE, `run-swarm` and `sync-upstream` for SWARM), `save-queue` v2, Boat.dev, GitHub policy and state, `t3-relay`, `t3-board` and local sync
   - [docs/plans/swarm-mode-spec.md](./docs/plans/swarm-mode-spec.md) — SWARM mode specification: mode ladder, owner enrollment, Refinery, `run-swarm` / `sync-upstream` contracts, Claude outer layer
-- `grokbot/` — **Legacy / optional** Grok Bot orchestrator (still maintained for existing users; sync with [GROKBOT_SYNC.md](./GROKBOT_SYNC.md)):
-  - [grokbot/launch-presets.json](./grokbot/launch-presets.json) — Launch card presets, QA severity scale, browser safe-list, Boat VM ceilings
-  - [grokbot/run-brief-template.md](./grokbot/run-brief-template.md) — Combined run brief and multi-epic queue template
-  - [grokbot/relay-routine.md](./grokbot/relay-routine.md) — Webhook routine prompt (per-project manager bot or chief-of-staff fallback)
-  - [grokbot/manager-bot.md](./grokbot/manager-bot.md) — Per-project manager bot template
-  - [grokbot/update-check-routine.md](./grokbot/update-check-routine.md) — Weekly read-only update check routine
 
 ## Appendix: `AGENTS.md` merge rules template
 
@@ -112,8 +105,6 @@ Copy everything from the `## Merge rules` line below to the end of this file int
 `who: swarm` (direct-to-trunk SWARM mode, see [docs/plans/swarm-mode-spec.md](./docs/plans/swarm-mode-spec.md)) also requires `deploy-on-merge: no` and a `- verify: <command>` line (the pinned full verify command), or preflight blocks. SWARM repos may add these optional keys, one `- key: value` line each, after the lines below: `affected-verify` (a faster affected-only check), `verify-location` (`boat` or `local`; under `local`, `verify`, `affected-verify` and any custom base-test command run on the Mac in a fresh detached worktree with no `node_modules/` and no `prepare:` step, so make them self-contained, for example `npm ci --prefer-offline --no-audit --silent && npm test`, and never symlink `node_modules/`), `prepare` (an owner-pinned prep command, such as a frozen-lockfile install, that the Boat verifier runs in the clean checkout before `verify`), and for open-source forks `upstream-repo`, `upstream-branch`, `mirror-branch`, `lab-dirs` and `qa-isolation`. Other repos leave all of them out.
 
 ## Merge rules
-- who: owner-only | manager-bot | parent | swarm
+- who: owner-only | parent | swarm
 - conditions: green required CI + QA PASS on exact 40-char head SHA, pinned squash merge
 - deploy-on-merge: yes | no
-- docs-only-qa-exemption: none | green CI only (at least one check) when every changed file is *.md or under docs/, excluding AGENTS.md, CLAUDE.md, and agent config/skills dirs (which always require QA PASS)
-- status-only-qa-exemption: none | green CI only (at least one check) when the only changed file is the repo-root `queue.json`

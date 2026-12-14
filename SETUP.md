@@ -333,7 +333,7 @@ TOK="$("$T3_BIN" auth session issue --subject mcp-client --scope orchestration:r
 grep -q '^T3_MCP_TOKEN=.' .env && echo "T3 token set"
 ```
 
-Record today's `YYYY-MM-DD` as `"t3TokenIssuedAt"` in `local.json`. Leave `GROKBOT_WEBHOOK_URL` and `GROKBOT_WEBHOOK_SECRET` unset (`routes.json` + Keychain replace them).
+Record today's `YYYY-MM-DD` as `"t3TokenIssuedAt"` in `local.json`.
 
 **4c. Find the test repo's T3 project ID.** Register the repo in T3 Code if it is not there yet (**Add project** in the sidebar, or `"$T3_BIN" project add <path-to-local-clone>`), then read its id with the `t3_project_list` tool (in any T3 thread, or from Claude through the T3 Connect connector). You need it for the project instructions (`<T3_PROJECT_ID>`), `routes.json` and `T3_BOARD_PROJECT_MAP`.
 
@@ -542,12 +542,6 @@ Claude shows the Launch Card; the human replies **Launch**. Verify, in order:
 5. The Board card walks through every stage of the run (plan, review, build, PR, QA, CI/handoff).
 
 Then the human merges (or closes) the test PR on GitHub.
-
----
-
-### Legacy Grok Bot orchestrator (optional)
-
-The original Grok Bot → T3 Code → Boat orchestrator in [`grokbot/`](./grokbot/relay-routine.md) still works and stays maintained as a secondary path. Existing Grok Bot users keep their webhook targets in `routes.json` alongside the Claude and board targets, and sync with [GROKBOT_SYNC.md](./GROKBOT_SYNC.md). A repo must have exactly one writer: `queue.json` `manager` names either `grok` or your Claude manager id, never both.
 
 ---
 

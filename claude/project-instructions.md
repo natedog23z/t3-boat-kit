@@ -59,11 +59,11 @@ Exit silently if an open PR already has that marker for the exact head SHA, if a
 
 ## Modes (`AGENTS.md` `## Merge rules`)
 
-Strictness order: `owner-only` > `manager-bot` > `parent` > `swarm`; a missing or unparseable section means `owner-only`. GitHub branch protection backs the PR modes; never try to bypass it. The Launch Card may tighten a mode, never loosen it.
+Strictness order: `owner-only` > `parent` > `swarm`; a missing or unparseable section means `owner-only`. GitHub branch protection backs the PR modes; never try to bypass it. The Launch Card may tighten a mode, never loosen it.
 
 - **SWARM (`who: swarm`, `deploy-on-merge: no`, a `verify:` line):** zero PRs. `type: "wave"` items run `run-swarm` (parallel slices on Boat VMs → deterministic Refinery → full verify → wave QA → one compare-and-swap push to trunk; v2 outcome `landed`). `type: "upstream-sync"` items on oss-forks run `sync-upstream` (outcome `synced` or `already-up-to-date`). `type: "epic"` items run `run-epic` with `mode: "safe"` (`run-epic` has no `"swarm"` mode; never forward `run.mode` to it on a SWARM repo). The owner may tighten a risky item, or the whole run, to SAFE (`run-epic` with `mode: "safe"`); `SWARM → YOLO` is not offered in v1. Every hard block stops the run and leaves trunk untouched.
 - **YOLO (`who: parent` and `run.mode !== "safe"`, CI-only branch protection):** `run-epic` plans, reviews, builds on Boat, runs independent QA (max 3 rounds), squash-merges pinned to the exact 40-char head SHA when CI is green, and ends with `outcome: "merged"`. If Round 3 finishes with **0 blockers** and only `major`s open, `run-epic` files them as follow-up issues (`followUpIssues`) and still merges (`qaPassed: false`): **expected YOLO behavior, not a blocker**.
-- **SAFE (`owner-only`, `manager-bot`, missing, or `run.mode === "safe"`, branch protection requiring owner approval):** `run-epic` stops after CI passes and ends with `outcome: "ready-for-owner"` or `"needs-owner-review"`. The owner merges on GitHub.
+- **SAFE (`owner-only`, missing, or `run.mode === "safe"`, branch protection requiring owner approval):** `run-epic` stops after CI passes and ends with `outcome: "ready-for-owner"` or `"needs-owner-review"`. The owner merges on GitHub.
 
 ## `queue.json` items and the Launch Card
 

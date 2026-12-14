@@ -1,8 +1,7 @@
 // Shared, pure path-allowlist and merge-rules helpers for t3-boat-kit scripts.
 // Zero dependencies; Node >= 23.6. No I/O: every function takes strings and returns values.
 //
-// Used by scripts/refinery-land.mjs and scripts/preflight.mjs, so
-// both read allowlists and the "## Merge rules" section the same way.
+// scripts/refinery-land.mjs uses these helpers to read allowlists and the "## Merge rules" section.
 //
 // Allowlist entries are repo-relative paths. An entry names a file or a directory: it covers
 // itself and everything under it. A trailing "/" only makes the directory intent explicit, and

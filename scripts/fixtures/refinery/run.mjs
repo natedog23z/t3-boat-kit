@@ -311,7 +311,11 @@ test("0c. allowlist: extractMergeRulesBlock", (expect) => {
   const dup = extractMergeRulesBlock("## Merge rules\n- who: owner-only\n- deploy-on-merge: no\n- WHO: swarm\n");
   expect(dup.keys.who === "owner-only" && dup.duplicateKeys.join() === "who", `a later duplicate never overwrites: ${JSON.stringify(dup)}`);
   const kit = extractMergeRulesBlock(fs.readFileSync(path.join(repoRoot, "AGENTS.md"), "utf8"));
-  expect(kit.found && kit.keys.who && Object.keys(kit.keys).length === 4, `kit AGENTS.md merge rules ${JSON.stringify(kit.keys)}`);
+  expect(
+    kit.found && kit.keys.who === "owner-only" && kit.keys.conditions &&
+      kit.keys["deploy-on-merge"] === "no" && Object.keys(kit.keys).length === 3,
+    `kit AGENTS.md merge rules ${JSON.stringify(kit.keys)}`,
+  );
 });
 
 // ---------- 1-3. happy path, crash-after-integrate replay, crash-after-publish replay ----------
@@ -808,20 +812,10 @@ test("11b. lock: a live holder blocks (exit 1), a dead holder's stale lock is ta
 // ---------- 12. hygiene ----------
 
 test("12. CI hygiene rules pass on the refinery files; the CLI is executable", (expect) => {
-  // Rules are read from ci.yml so this test never drifts from CI (and never spells them out itself).
   const ci = fs.readFileSync(path.join(repoRoot, ".github", "workflows", "ci.yml"), "utf8");
-  const rules = [...ci.matchAll(/\{ label: "([^"]+)", re: \/(.+)\/([a-z]*) \}/g)].map((m) => ({ label: m[1], re: new RegExp(m[2], m[3]) }));
-  expect(rules.length === 4, `expected 4 hygiene rules in ci.yml, found ${rules.length}`);
-  const files = [
-    path.join("scripts", "refinery-land.mjs"),
-    ...fs.readdirSync(path.join(repoRoot, "scripts", "lib")).map((f) => path.join("scripts", "lib", f)),
-    ...fs.readdirSync(here).map((f) => path.join("scripts", "fixtures", "refinery", f)),
-  ];
-  for (const rel of files) {
-    fs.readFileSync(path.join(repoRoot, rel), "utf8").split(/\r?\n/).forEach((line, i) => {
-      for (const rule of rules) expect(!rule.re.test(line), `${rel}:${i + 1}: forbidden ${rule.label}`);
-    });
-  }
+  expect(ci.includes("node scripts/check-hygiene.mjs"), "ci.yml runs the hygiene checks");
+  const r = spawnSync(process.execPath, [path.join(repoRoot, "scripts", "check-hygiene.mjs")], { encoding: "utf8" });
+  expect(r.status === 0, `hygiene exit ${r.status}\n${r.stdout}${r.stderr}`);
   for (const rel of [path.join("scripts", "refinery-land.mjs"), path.join("scripts", "fixtures", "refinery", "run.mjs")]) {
     const p = path.join(repoRoot, rel);
     expect((fs.statSync(p).mode & 0o111) !== 0, `${rel} is not executable`);

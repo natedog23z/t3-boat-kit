@@ -158,9 +158,3 @@ Check the three dates in `~/.config/t3-workflow/local.json`:
 1. Find paused runs with `t3 workflow list --status paused`. Inspect the failing step with `t3 workflow show <run> --json`. If you see `"retired": true`, restore the run's workflow version before resuming.
 2. After fixing the cause, use `t3 workflow resume <run>`. To abandon the run and trigger cleanup, use `t3 workflow cancel <run>`.
 3. If `onEnd` exhausts its retries, inspect `t3 workflow store list run-epic/vms/` or `t3 workflow store list run-swarm/vms/`. Match the exact run ID, verify which recorded sandboxes still exist and remove only those belonging to the run. Keep the record until you confirm cleanup.
-
-## 6. Grok Bot sync (only if you still run the legacy Grok Bot orchestrator)
-
-If `git diff --name-only "$OLD_SHA..<40-char-sha>" -- skills/ grokbot/` lists any file, print this one-line prompt for the human to send to their chief-of-staff Grok Bot (and to each per-project manager bot when `grokbot/relay-routine.md` or shared skills changed):
-
-> `Follow GROKBOT_SYNC.md from natedog23z/t3-boat-kit commit <40-char-sha>.`

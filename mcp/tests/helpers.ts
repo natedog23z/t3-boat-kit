@@ -80,10 +80,7 @@ export function fullKit(overrides: KitFiles = {}): KitFiles {
     "claude/project-instructions.md": "# Project instructions\n",
     "claude/routine-prompt.md": "# Routine prompt\n",
     "claude/README.md": "# Claude kit\n",
-    "grokbot/launch-presets.json": JSON.stringify({ schemaVersion: 1, presets: {} }),
-    "grokbot/run-brief-template.md": "# Run brief\n",
-    "skills/local-epic-workflow/SKILL.md": t3Skill("local-epic-workflow"),
-    "skills/cloud-epic-workflow/SKILL.md": t3Skill("cloud-epic-workflow"),
+    "skills/mac-browser-computer-use/SKILL.md": t3Skill("mac-browser-computer-use"),
     "workflows/manifest.json": JSON.stringify(MANIFEST),
     ...overrides,
   };

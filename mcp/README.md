@@ -37,7 +37,7 @@ Each request resolves one ref and commit SHA up front, and every file in the res
 | `kit_get_workflow_contract` | `name?`, `channel?`, `ref?` | `workflows/manifest.json`, whole or one workflow: versions, input schemas, outcomes, model profiles. Refs that predate the manifest return `{ workflows: [] }`. |
 | `kit_check_updates` | `installedRelease?`, `workflowVersions?` (`{ name: version }`), `channel?`, `ref?` | `upToDate`, `latestRelease`, `latestRef`, `latestSha`, `outdatedWorkflows`, `newWorkflows`, `syncCommand`. `upToDate` is `null` when there was nothing to compare. |
 
-Claude skills come from `claude/skill/SKILL.md` and `claude/skills/*/SKILL.md`. Their frontmatter supplies `name` and `description`, and the `kit-version:` and `skill-rev:` lines in the body supply `kitVersion` and `skillRev`. T3 skills come from `skills/*/SKILL.md`.
+Claude skills come from `claude/skill/SKILL.md` and `claude/skills/*/SKILL.md`. Their frontmatter supplies `name` and `description`, and the `kit-version:` and `skill-rev:` lines in the body supply `kitVersion` and `skillRev`. T3 skills come from `skills/*/SKILL.md`. The kit ships `t3-claude-manager` for Claude and `mac-browser-computer-use` for T3.
 
 Prompts:
 
@@ -46,8 +46,6 @@ Prompts:
 | `project-instructions` | `claude/project-instructions.md` |
 | `routine-prompt` | `claude/routine-prompt.md` |
 | `claude-readme` | `claude/README.md` |
-| `launch-presets` | `grokbot/launch-presets.json` |
-| `run-brief-template` | `grokbot/run-brief-template.md` |
 
 ## Resources
 
@@ -56,7 +54,7 @@ Prompts:
 | `kit://catalog` | `application/json` |
 | `kit://skills/claude/<name>` | `text/markdown` |
 | `kit://skills/t3/<name>` | `text/markdown` |
-| `kit://prompts/<name>` | `text/markdown` or `application/json` |
+| `kit://prompts/<name>` | `text/markdown` |
 | `kit://workflows/manifest` | `application/json` |
 
 Resources always read at the connection URL's channel or ref.
