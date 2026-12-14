@@ -11,7 +11,7 @@ description: >-
   run-epic, run-swarm and sync-upstream T3 workflows.
 ---
 kit-version: 2026.12.4
-skill-rev: 12
+skill-rev: 13
 
 # T3 Claude manager
 
@@ -49,7 +49,7 @@ Before any write, read `queue.json` from branch `t3-state` together with its **b
 - The run's output carries `queueBlobSha`: pass it as the next write's `expectedQueueBlobSha` in the same turn. Never reuse an older SHA.
 - If `save-queue` stops with `stale-queue-blob: expected <x>, live <y>`, someone else wrote first: reread live `queue.json` (and its blob SHA), recompute your change from that state (the item may already be handled), and write again only if still needed. Never resend the stale JSON.
 
-For a wave tightened to SAFE, record `workflow: "run-epic"` and follow the epic PR rules. For each SWARM wave, keep the original scoped request in `goal`. Before Launch show and freeze a nonempty `acceptanceCriteria` list on the queue item. Each entry has a unique `id` (1–64 letters, digits, underscores or dashes), observable `text` and `proof`. Use `browser` for web flows, `runtime` for other executable behavior through the real interface, `check` for automated assertions and `inspection` for directly reviewable artifacts. Split mixed outcomes. Account for every requested behavior, including integration and regressions. Preserve this list across retries. Freeze `maxStages` in the run budget (default 4, integer 1–16 including repairs). Use run-swarm v2 only. If the installed workflow lacks this input, pause for an update. T3 runs the dependent stages within the same launch.
+For a wave tightened to SAFE, record `workflow: "run-epic"` and follow the epic PR rules. For each SWARM wave, keep the original scoped request in `goal`. Before Launch show and freeze a nonempty `acceptanceCriteria` list on the queue item. Each entry has a unique `id` (1–64 letters, digits, underscores or dashes), observable `text` and `proof`. Use `browser` for web flows, `runtime` for other executable behavior through the real interface, `check` for automated assertions and `inspection` for directly reviewable artifacts. Split mixed outcomes. Account for every requested behavior, including integration and regressions. Preserve this list across retries. Freeze `maxStages` in the run budget (default 4, integer 1–16 including repairs). Use `run-swarm` v3. If the installed workflow lacks this input, pause for an update. T3 runs the dependent stages within the same launch.
 
 ## `queue.json` (discriminated items)
 
@@ -67,7 +67,7 @@ For a wave tightened to SAFE, record `workflow: "run-epic"` and follow the epic 
 ```
 
 - `type`: `"epic"` (the default when missing, so older queues keep working), `"wave"` or `"upstream-sync"`. Keep `migration`, `needs_human` and `independent` on every item.
-- `attempt` (waves and syncs, starting at 1) and `runId` (set once launched). `status`: `queued` → `launching` → `running` → `merged` | `ready-for-owner` | `landed` | `partial-land` | `synced` | `blocked`.
+- `attempt` (waves and syncs, starting at 1) and `runId` (set once launched). `status`: `queued` → `launching` → `running` → `merged` | `ready-for-owner` | `landed` | `synced` | `blocked`.
 - `run` records the owner's Launch: `mode` (`swarm`, `auto` or `safe`), `scope`, frozen `authorizedItemIds`, `qaModel`, `builderMode`, and on SWARM runs `maxStages`, `maxWorkers`, `vmSize`, `maxVmCreates`, `maxVmMinutes`. Never pre-fill anything looser from a previous run.
 
 ## Launch flow ("start epic N", "run the next wave", "start the queue")
@@ -125,8 +125,7 @@ For an unknown type, name it in one line and end. Keep replies short and never p
 
 ### Wave and sync outcomes (`run-swarm`, `sync-upstream`)
 - **Exit silently** if the item already records this `runId` with `status: "landed"` and the run's `publishedSha`, or `status: "synced"` and the run's `publishedLabSha` (`null` for `already-up-to-date`), and the next item is already `launching` / `running` or the queue is done. This is the PR-free equivalent of the `merged` guard.
-- `run-swarm` `landed`: For v2 require completed status, `qaPassed: true`, matching nonempty 40-character `qaSha`, `candidateSha` and `publishedSha`, empty `uncoveredCriteria`, `deferredWork` and `bouncedSlices`, and exactly one passing `criteriaResults` row per frozen ID with matching proof and nonempty action, observed result and evidence. On any mismatch or missing field record `blocked`, pause and report the gap. Never mark a wave `merged`. Otherwise record `landed`, `runId`, `qaSha`, `publishedSha`, `compareUrl` and `verifiedCriteria` (only the `{id, proof}` pairs from passing rows, never raw evidence); chain. Echo `compareUrl`, the landed slices, a brief summary of the delivered behavior from `criteriaResults`, every `testContractChanges` entry and `followUpIssues`.
-- `run-swarm` `partial-land`: legacy v1 only. Record `partial-land`, `publishedSha`, `compareUrl` and `bouncedSlices`, then **pause** the queue. Echo the same fields plus each bounced slice and its `verdict`, and offer a **1-reply retry**: on "retry", set the item to `attempt + 1` with its `goal` narrowed to the bounced slices and launch it (the new idempotency key starts a clean run).
+- For `run-swarm` v3, require a completed run with `outcome: "landed"`, `qaPassed: true` and identical 40-character commit SHAs (`qaSha === candidateSha === publishedSha`). Require exactly one passing `criteriaResults` row per frozen criterion with matching ID and proof, nonempty action, observed result and evidence. If anything is missing or mismatched, record `blocked`, pause and report the gap. Otherwise record `landed`, `runId`, `qaSha`, `publishedSha`, `compareUrl` and `verifiedCriteria` (only the passing `{id, proof}` pairs), then chain. Never mark a wave `merged`. Echo `compareUrl`, the landed slices, a brief summary of delivered behavior from `criteriaResults`, every `testContractChanges` entry and `followUpIssues`.
 - `sync-upstream` `synced` or `already-up-to-date`: record `synced`, `runId`, `upstreamSha`, `publishedLabSha`; chain. Echo `remergeDiffSummary`, and flag `mirrorUpdated: false` (only the mirror fast-forward failed; the lab is never rolled back).
 - Stopped: see below.
 
