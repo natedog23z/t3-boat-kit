@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- Updated the workflow diagram and README for manager skill revision 14, relay events, local epic builds, SWARM stage verification and QA evidence.
+
 ## 2026.12.9 (2026-12-14)
 
 - Bumped `t3-relay` (`1a63965`) and `t3-board` (`cab0869`) pins in `versions.json` for `run-swarm` v3 verification and Grok/tick/stall/partial-land retirement; updated manager skill revision 14 to match `workflow.needs_input` and remove retired `relay.stall` / `thread.needs_input` rows.
