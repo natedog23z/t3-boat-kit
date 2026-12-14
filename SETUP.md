@@ -282,10 +282,10 @@ boat env info <boatEnv>
 4. Record today's `YYYY-MM-DD` as `"t3ConnectGrantedAt"` in `local.json`.
 
 **3c. Add the `t3-kit-mcp` connector** (hosted, read-only; served from this repo's [`mcp/`](./mcp/README.md)):
-1. Use the kit maintainer's hosted URL if one was shared with you. Otherwise deploy your own in about 2 minutes: import this repo into Vercel with **Root Directory** `mcp`, framework **Other**, set `GITHUB_TOKEN` (a fine-grained, read-only **Contents** token for the kit repo, to lift GitHub's 60-calls-an-hour limit), deploy, and check `curl https://<kit-mcp-host>/health`. Full steps: [mcp/README.md](./mcp/README.md).
+1. Use the public hosted server at **`https://t3-kit-mcp.vercel.app/mcp`** (read-only, no auth required). *(Prefer self-hosting? Deploy your own in about 2 minutes: import this repo into Vercel with **Root Directory** `mcp`, framework **Other**, set `GITHUB_TOKEN` — a fine-grained, read-only **Contents** token for the kit repo to lift GitHub's 60-calls-an-hour limit — deploy, and check `curl https://<your-host>/health`. Full steps: [mcp/README.md](./mcp/README.md).)*
 2. In Claude.ai, **Settings → Connectors → Add custom connector**:
-   - `https://<kit-mcp-host>/mcp` serves the **`stable`** channel (latest `v*` release tag): **recommended for subscribers**.
-   - `https://<kit-mcp-host>/mcp?channel=main` serves live `main` (kit maintainers testing unreleased changes).
+   - `https://t3-kit-mcp.vercel.app/mcp` serves the **`stable`** channel (latest `v*` release tag): **recommended for subscribers**.
+   - `https://t3-kit-mcp.vercel.app/mcp?channel=main` serves live `main` (kit maintainers testing unreleased changes).
 3. Set all 5 read-only tools to **Always allow**: `kit_catalog`, `kit_get_skill`, `kit_get_prompt`, `kit_get_workflow_contract`, `kit_check_updates`.
 4. *(Optional)* Register it centrally in T3 Code too, so local agents can read skills and contracts on demand: **Settings → Tools** → add a remote (Streamable HTTP) MCP server named `t3-kit` with the same URL.
 
@@ -304,7 +304,7 @@ bun install --frozen-lockfile
 bun test                                       # mock server only; no real secrets
 ```
 
-**4b. Mint the read-only T3 MCP token into a `0600` `.env` (never printed).** The relay uses it to read threads and workflow runs (phase filter, stall checks, board enrichment):
+**4b. Mint the read-only T3 MCP token into a `0600` `.env` (never printed).** The relay uses it to read threads and workflow runs for board enrichment:
 
 ```bash
 cd ~/t3-workflow/repos/t3-relay
