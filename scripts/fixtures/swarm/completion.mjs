@@ -1,5 +1,5 @@
 // Exercise the actual workflow generator offline. Named steps are journal boundaries.
-// No step body, network operation, agent, VM, or publication is executed.
+// Run the full verification step against a fake Refinery. No network, agents, VMs or publication.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -29,16 +29,20 @@ const verdict = { verdict: "pass", headSha: sha(2), criteriaResults: criteria.ma
 function* value(x) { return x; }
 const empty = () => {};
 const model = { model: "offline" };
-const info = { trunk: "main", startSha: sha(0), maxWorkers: 2, verifyLocation: "local", topology: "greenfield",
+const info = { trunk: "main", startSha: sha(0), maxWorkers: 2, verifyLocation: "local", verify: "npm test", topology: "greenfield",
   labDirs: [], models: { planner: model, worker: model, workerEscalation: model, qaSystems: model, qaUi: model } };
 let calls, current, scenario;
 function record(name) {
   assert(!calls.includes(name), "duplicate journal key " + name);
   calls.push(name);
 }
-function* step(name) {
+function* step(name, _opts, task) {
   record(name);
-  if (name === "preflight") return { blocked: null, info };
+  if (name === "preflight") {
+    const boat = { ...info, verifyLocation: "boat", nodeBin: "node", maxVmCreates: 3 };
+    return { blocked: null, info: scenario === "batch-red" ? boat : info };
+  }
+  if (name.startsWith("vm-ensure/verifier/")) return { ok: true, budgetMinutes: 20 };
   if (name === "pin-start") return { startSha: sha(0), blocked: null };
   if (name === "baseline-cache") return true;
   if (name.startsWith("plan-validate")) return []; // Real validator covered separately below.
@@ -60,7 +64,7 @@ function* step(name) {
     const candidateSha = sha(++current);
     return { candidateSha, ok: true, commitSha: candidateSha };
   }
-  if (name.startsWith("wave-full-verify")) return { verdict: "candidate-green" };
+  if (name.startsWith("wave-full-verify")) return yield* task;
   if (name === "publish") return { verdict: "published", publishedSha: sha(current) };
   if (name === "cleanup") return { ok: true };
   assert.fail("unexpected step " + name);
@@ -71,7 +75,7 @@ function* agent(name, options) {
   if (name.startsWith("plan-repair")) return { value: slice(3, "repair", "read") };
   if (name.startsWith("work/")) {
     assert(options.brief.includes(sha(current)), "worker receives verified base");
-    if (scenario === "bounce" && current === 1) return { outcome: "failed", reason: "blocked" };
+    if ((scenario === "bounce" && current === 1) || (scenario === "batch-bounce" && name === "work/web/a1")) return { outcome: "failed", reason: "blocked" };
     return { outcome: "done", value: { status: "pushed", headSha: sha(9), summary: "fixture" } };
   }
   assert(name.startsWith("wave-qa"));
@@ -87,7 +91,8 @@ function* agent(name, options) {
 agent.try = agent;
 globalThis.Schema = new Proxy({}, { get: () => empty });
 globalThis.Schedule = { exponential: empty };
-globalThis.Effect = { gen: (fn) => fn(), fn: (fn) => fn, tryPromise: empty, suspend: empty, map: empty,
+globalThis.Effect = { gen: (fn) => fn(), fn: (fn) => fn, suspend: empty, map: empty,
+  *tryPromise(opts) { return yield opts.try(); },
   *all(tasks) {
     // Start all siblings before completing a suspended create.
     const first = tasks.map((task) => task.next());
@@ -112,12 +117,34 @@ try {
   const receipt = { type: "wave", status: "landed", runId: "fixture", acceptanceCriteria: criteria,
     verifiedCriteria: criteria.map(({ id, proof }) => ({ id, proof })), qaSha: sha(2), publishedSha: sha(2) };
   assert.equal(waveQueueProblem([receipt, { type: "wave", status: "merged" }, { type: "epic", status: "merged" }]), null);
-  for (const bad of [{ status: "merged" }, { qaSha: sha(1) }, { verifiedCriteria: [] }, { verifiedCriteria: [criteria[0], criteria[0]] }]) {
+  for (const bad of [{ status: "merged" }, { qaSha: sha(1) }, { qaSha: "abc", publishedSha: "abc" },
+    { acceptanceCriteria: [] }, { acceptanceCriteria: [criteria[0], criteria[0]] },
+    { verifiedCriteria: [] }, { verifiedCriteria: [criteria[0], criteria[0]] },
+    { verifiedCriteria: [criteria[0], { ...criteria[1], proof: "check" }] }]) {
     assert(waveQueueProblem([{ ...receipt, ...bad }]));
   }
   const file = path.join(dir, "runtime.mts");
-  fs.writeFileSync(file, source + "\nexport { validatePlan, goalProblems, qaProblems, admitVm };\n");
-  const { default: run, validatePlan, goalProblems, qaProblems, admitVm } = await import(pathToFileURL(file).href);
+  fs.writeFileSync(file, source + "\nexport { validatePlan, goalProblems, qaProblems, admitVm }; export function mockRefinery(fn) { refinery = fn; }\n");
+  const { default: run, validatePlan, goalProblems, qaProblems, admitVm, mockRefinery } = await import(pathToFileURL(file).href);
+  async function execute(waveSlug) {
+    const task = run({ repo: "example/test", goal: "Export and read", maxStages: scenario === "cap" ? 2 : 4,
+      acceptanceCriteria: criteria, waveSlug }, { id: "fixture" });
+    let next = task.next();
+    while (!next.done) next = task.next(await next.value);
+    return next.value;
+  }
+  mockRefinery(async (_paths, _pin, command, input) => {
+    assert.equal(command, "verify-baseline");
+    assert.equal(input.sha, sha(current));
+    record("verified/" + current);
+    if (scenario === "batch-red") {
+      assert.match(input.verifyCmd, /boat-verify\.cjs' full$/);
+      assert.equal(input.verifyTimeoutMs, 18 * 60_000);
+      return { verdict: "baseline-red", stderrTail: "test failed" };
+    }
+    assert.equal(input.verifyCmd, "export TURBO_FORCE=1 TURBO_CACHE=remote:r,local:r; npm test");
+    return { verdict: "baseline-ok" };
+  });
   // Exercise the real atomic admission callback against a synchronous in-memory ledger.
   let ledger;
   globalThis.Option = { isSome: (entry) => entry?.value !== undefined };
@@ -163,15 +190,21 @@ try {
   for (scenario of ["pass", "repair", "cap", "bounce", "missing", "wrong-proof", "no-browser"]) {
     current = 0;
     calls = [];
-    const execute = () => run({ repo: "example/test", goal: "Export and read", maxStages: scenario === "cap" ? 2 : 4, acceptanceCriteria: criteria, waveSlug: "sample" }, { id: "fixture" }).next().value;
     if (scenario === "pass" || scenario === "repair") {
-      const result = execute();
+      const result = await execute("sample");
       assert.equal(result.stagesCompleted, scenario === "repair" ? 3 : 2);
+      assert.equal(result.outcome, "landed");
+      assert.equal(result.qaSha, result.candidateSha);
       assert.equal(result.qaSha, result.publishedSha);
       assert.equal(result.publishedSha, sha(result.stagesCompleted));
+      assert.equal(calls.filter((key) => key.startsWith("verified/")).length, result.stagesCompleted);
+      for (const key of ["bouncedSlices", "uncoveredCriteria", "deferredWork"]) assert(!(key in result));
+      assert.equal(waveQueueProblem([{ type: "wave", status: result.outcome, runId: result.runId,
+        acceptanceCriteria: criteria, qaSha: result.qaSha, publishedSha: result.publishedSha,
+        verifiedCriteria: result.criteriaResults.map(({ id, proof }) => ({ id, proof })) }]), null);
       assert(calls.includes("publish"));
     } else {
-      assert.throws(execute, /qa-failed|bounced|incomplete-goal/);
+      await assert.rejects(execute("sample"), /qa-failed|bounced|incomplete-goal/);
       assert(!calls.includes("publish"));
       assert(!calls.some((key) => key.startsWith("plan-repair")));
     }
@@ -179,22 +212,34 @@ try {
   plan.slices[1].stage = 1;
   plan.slices[1].allowlist = ["web/"];
   assert.deepEqual(validatePlan(plan, opts), []);
-  for (scenario of ["batch-pass", "batch-setup", "batch-ambiguous", "batch-expired", "batch-retry-pass", "batch-retry-fail"]) {
+  for (scenario of ["batch-pass", "batch-red", "batch-bounce", "batch-setup", "batch-ambiguous", "batch-expired", "batch-retry-pass", "batch-retry-fail"]) {
     current = 0;
     calls = [];
-    const execute = () => run({ repo: "example/test", goal: "Export and read", maxStages: 4, acceptanceCriteria: criteria, waveSlug: "batch" }, { id: "fixture" }).next().value;
     if (scenario === "batch-retry-pass") {
-      execute();
+      await execute("batch");
       assert.deepEqual(calls.filter((k) => k.startsWith("vm-retry/")), ["vm-retry/cli"]);
       assert(calls.indexOf("vm-retry/cli") < calls.indexOf("work/web/a1"));
       assert(calls.includes("publish"));
     } else if (scenario === "batch-pass") {
-      execute();
+      await execute("batch");
+      assert.deepEqual(calls.filter((key) => key.startsWith("verified/")), ["verified/2"]);
       assert.deepEqual(calls.filter((k) => /^(vm-create|cli-ready|vm-gate|work\/)/.test(k)),
         ["vm-create/cli", "vm-create/web", "cli-ready", "vm-gate/stage-1", "work/cli/a1", "work/web/a1"]);
       assert(calls.includes("publish"));
+    } else if (scenario === "batch-red") {
+      await assert.rejects(execute("batch"), {
+        message: `incomplete-goal: stage-1 full verification failed on ${sha(2)} (candidate kept on t3-swarm/batch/fixture/candidate): stderr: test failed`,
+      });
+      assert.deepEqual(calls.filter((key) => key.startsWith("verified/")), ["verified/2"]);
+      assert(calls.includes("vm-ensure/verifier/wave-full-verify/stage-1"));
+      assert(calls.includes("vm-park/verifier/stage-1"));
+      assert(!calls.some((key) => key.startsWith("wave-qa") || key === "publish"));
+    } else if (scenario === "batch-bounce") {
+      await assert.rejects(execute("batch"), /incomplete-goal: stage-1 blocked, candidate .*: web /);
+      assert(calls.includes("land/cli/a1"));
+      assert(!calls.some((key) => key.startsWith("wave-full-verify") || key.startsWith("wave-qa") || key === "publish"));
     } else {
-      assert.throws(execute, /blocked: (setup|transient-setup|vm-budget)|vm-recovery-ambiguous:/);
+      await assert.rejects(execute("batch"), /blocked: (setup|transient-setup|vm-budget)|vm-recovery-ambiguous:/);
       assert(calls.includes("cli-ready"));
       assert(!calls.some((k) => k.startsWith("work/") || k.startsWith("land/") || k === "publish"));
     }

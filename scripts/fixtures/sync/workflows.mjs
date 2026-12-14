@@ -15,8 +15,17 @@ globalThis.Effect = {
   *tryPromise(opts) { return yield opts.try(); },
   *fail(error) { throw error; },
 };
+globalThis.Schedule = { exponential: (delay) => delay };
 globalThis.T3 = {
-  workflow: (_, options) => options,
+  workflow: (_, options, body) => ({ ...options, body }),
+  title: value, tags: value, subject: value,
+  *step(name) { return yield { name }; },
+  *agent(name, options) { return yield { name, ...options }; },
+  within(key, options, body) {
+    assert.equal(key, "repo-trunk:example/app:main");
+    assert.equal(options.limit, 1);
+    return body;
+  },
   store: { entry(key) {
     assert.equal(key, "run-epic/vms/fixture");
     return {
@@ -26,6 +35,48 @@ globalThis.T3 = {
     };
   } },
 };
+
+function checkEpicPlanning(workflow) {
+  assert.equal(workflow.version, 6);
+  const original = {
+    summary: "first", planMarkdown: "Original markdown", touchesUi: true, requiredChecks: ["check-original"],
+    slices: [{ name: "original", goal: "fixture", allowlist: ["original.ts"], acceptanceCriteria: ["works"] }],
+  };
+  const revised = {
+    ...original, planMarkdown: "Revised markdown", touchesUi: false, requiredChecks: ["check-revised"],
+    slices: [{ ...original.slices[0], allowlist: ["revised.ts"] }], changesFromReview: "Update files",
+  };
+  const finding = { severity: "non-blocker", title: "Missing file", detail: "Update files" };
+  for (const findings of [[], [finding]]) {
+    const task = workflow.body({ repo: "Example/App", slug: "demo", title: "Demo", goal: "Fixture" }, { id: "fixture" });
+    const advance = (name, result) => {
+      const next = task.next(result);
+      assert.equal(next.value.name, name);
+      return next.value;
+    };
+    advance("preflight");
+    advance("pin-base", { project: "fixture", baseBranch: "main" });
+    advance("plan-v1", { baseSha: "a".repeat(40), effectiveMode: "safe", agentsWho: "owner-only" });
+    const review = advance("plan-review", { value: original, thread: "planner" });
+    for (const field of [original.planMarkdown, '"touchesUi": true', "check-original", "original.ts"]) {
+      assert(review.brief.includes(field), field);
+    }
+    const response = { value: { findings, summary: "Reviewed" } };
+    if (findings.length) {
+      const revision = advance("plan-v2", response);
+      assert.equal(revision.thread, "planner");
+      assert(revision.brief.includes(finding.title));
+    }
+    const selected = findings.length ? revised : original;
+    const build = advance("build", findings.length ? { value: revised } : response);
+    assert(build.brief.includes(selected.planMarkdown));
+    assert(build.brief.includes("## Required checks\n" + selected.requiredChecks[0]));
+    const qa = advance("qa-r1", { value: { headSha: "b".repeat(40), sandboxIds: [], touchesUi: false } });
+    assert(qa.brief.includes(selected.planMarkdown));
+    assert.equal(qa.brief.includes("run real browser QA"), selected.touchesUi);
+  }
+  console.log("ok  run-epic builds and tests the original plan on clean review and revises only on findings");
+}
 
 async function cleanup(workflow) {
   const task = workflow.onEnd({}, { id: "fixture" });
@@ -81,7 +132,6 @@ function checkPolicy(name, workflow) {
 
 async function checkQueue(dir) {
   const steps = [];
-  globalThis.Schedule = { exponential: (delay) => delay };
   globalThis.T3 = {
     workflow: (_, options, body) => body,
     title: value, tags: value, stop: (reason) => value({ stopped: reason }),
@@ -147,6 +197,7 @@ try {
     const { default: workflow, mockCommand, fileFollowUps, gradeQa } = mod;
 
     if (name === "run-epic") {
+      checkEpicPlanning(workflow);
       const head = "AbC".padEnd(40, "0");
       const finding = { title: "broken", severity: "major", files: [] };
       const qa = (over) => ({ verdict: "pass", headSha: head.toLowerCase(), browserQaRan: true, blockers: [], majors: [], ...over });

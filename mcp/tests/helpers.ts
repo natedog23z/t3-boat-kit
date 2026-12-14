@@ -14,7 +14,7 @@ description: >-
   for a repo in the T3 Boat workflow.
 ---
 kit-version: 2026.12.4
-skill-rev: 12
+skill-rev: 13
 
 # T3 Claude manager
 
@@ -46,12 +46,13 @@ export const MANIFEST = {
   workflows: [
     {
       name: "run-epic",
-      version: 3,
+      version: 6,
       description: "Launch an epic",
       inputSchema: { type: "object", properties: { epic: { type: "string" } }, required: ["epic"] },
       outcomes: ["merged", "blocked"],
       modelProfiles: { builder: "default" },
     },
+    { name: "run-swarm", version: 3, description: "Launch a wave" },
     { name: "save-queue", version: 2, description: "Write queue.json to t3-state" },
   ],
 };

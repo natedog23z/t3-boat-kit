@@ -67,7 +67,7 @@ describe("MCP round trip (local kit)", () => {
     assert.equal(data.channel, "stable");
     assert.deepEqual(data.claudeSkills.map((s: { name: string }) => s.name), ["t3-claude-manager", "claude-helper"]);
     assert.equal(data.claudeSkills[0].kitVersion, "2026.12.4");
-    assert.equal(data.claudeSkills[0].skillRev, "12");
+    assert.equal(data.claudeSkills[0].skillRev, "13");
     assert.equal(data.claudeSkills[0].description, "Use when you are a Claude manager project for a repo in the T3 Boat workflow.");
     assert.deepEqual(data.t3Skills.map((s: { name: string }) => s.name).sort(), ["mac-browser-computer-use"]);
     assert.deepEqual(
@@ -75,7 +75,8 @@ describe("MCP round trip (local kit)", () => {
       Object.keys(PROMPTS),
     );
     assert.deepEqual(data.workflows.map((w: { name: string; version: number }) => [w.name, w.version]), [
-      ["run-epic", 3],
+      ["run-epic", 6],
+      ["run-swarm", 3],
       ["save-queue", 2],
     ]);
     assert.deepEqual(result.structuredContent, data);
@@ -88,7 +89,7 @@ describe("MCP round trip (local kit)", () => {
     assert.equal(meta.surface, "claude");
     assert.equal(meta.path, "claude/skill/SKILL.md");
     assert.equal(meta.kitVersion, "2026.12.4");
-    assert.equal(meta.skillRev, "12");
+    assert.equal(meta.skillRev, "13");
     assert.equal(meta.ref, "local");
     assert.equal(textOf(result, 1), CLAUDE_SKILL);
 
@@ -150,24 +151,27 @@ describe("MCP round trip (local kit)", () => {
 
     const missing = await client.callTool({ name: "kit_get_workflow_contract", arguments: { name: "nope" } });
     assert.equal(missing.isError, true);
-    assert.match(textOf(missing), /run-epic, save-queue/);
+    assert.match(textOf(missing), /run-epic, run-swarm, save-queue/);
   });
 
   test("kit_check_updates compares release and workflow versions", async () => {
     const stale = await client.callTool({
       name: "kit_check_updates",
-      arguments: { installedRelease: "2026.12.4", workflowVersions: { "run-epic": 2, "save-queue": 2 } },
+      arguments: { installedRelease: "2026.12.4", workflowVersions: { "run-epic": 5, "run-swarm": 2, "save-queue": 2 } },
     });
     const s = stale.structuredContent as Record<string, unknown>;
     assert.equal(s.upToDate, false);
     assert.equal(s.latestRelease, "2026.12.5");
     assert.equal(s.latestRef, "local");
-    assert.deepEqual(s.outdatedWorkflows, [{ name: "run-epic", installed: 2, latest: 3 }]);
+    assert.deepEqual(s.outdatedWorkflows, [
+      { name: "run-epic", installed: 5, latest: 6 },
+      { name: "run-swarm", installed: 2, latest: 3 },
+    ]);
     assert.match(String(s.syncCommand), /UPDATE\.md/);
 
     const current = await client.callTool({
       name: "kit_check_updates",
-      arguments: { installedRelease: "2026.12.5", workflowVersions: { "run-epic": 3, "save-queue": 2 } },
+      arguments: { installedRelease: "2026.12.5", workflowVersions: { "run-epic": 6, "run-swarm": 3, "save-queue": 2 } },
     });
     const c = current.structuredContent as Record<string, unknown>;
     assert.equal(c.upToDate, true);
@@ -176,7 +180,7 @@ describe("MCP round trip (local kit)", () => {
 
     const missingWorkflow = await client.callTool({
       name: "kit_check_updates",
-      arguments: { installedRelease: "2026.12.5", workflowVersions: { "run-epic": 3 } },
+      arguments: { installedRelease: "2026.12.5", workflowVersions: { "run-epic": 6, "run-swarm": 3 } },
     });
     const m = missingWorkflow.structuredContent as Record<string, unknown>;
     assert.equal(m.upToDate, false);
@@ -209,7 +213,7 @@ describe("MCP round trip (local kit)", () => {
     assert.equal(d.refCurrent, true, "installedRef equal to the served ref is current");
     // t3Board has no valid pin, so it is never reported as outdated.
     assert.deepEqual(d.outdatedRepos, [{ repo: "t3Relay", installed: oldRelay, latest: REPO_PINS.t3Relay }]);
-    assert.deepEqual(d.changedAreas, ["t3-relay", "run-epic", "save-queue"]);
+    assert.deepEqual(d.changedAreas, ["t3-relay", "run-epic", "run-swarm", "save-queue"]);
     assert.equal(d.upToDate, false);
     assert.match(textOf(drifted), /outdated repos: t3-relay eeeeeeeeeeee→cccccccccccc/);
     assert.match(String(d.syncCommand), /--all/);
@@ -278,10 +282,11 @@ describe("MCP round trip against this repository's own checkout", () => {
       assert.deepEqual(data.t3Skills.map((s: { name: string }) => s.name), ["mac-browser-computer-use"]);
       assert.deepEqual(data.prompts.map((p: { name: string }) => p.name).sort(), Object.keys(PROMPTS));
       const manager = data.claudeSkills.find((s: { name: string }) => s.name === "t3-claude-manager");
-      assert.equal(manager?.skillRev, "12");
+      assert.equal(manager?.skillRev, "13");
       const skill = textOf(await client.callTool({ name: "kit_get_skill", arguments: { name: manager.name } }), 1);
       assert.match(skill, /Launch Card proposal/);
       assert.match(skill, /verifiedCriteria/);
+      assert.doesNotMatch(skill, /partial-land|bouncedSlices|uncoveredCriteria|deferredWork/);
       assert.match(skill, /t3_thread_force_stop/);
       const events = [
         "workflow.run_ended", "workflow.run_paused", "pr.watch_wake", "thread.run_settled",
@@ -308,16 +313,19 @@ describe("MCP round trip against this repository's own checkout", () => {
         }
       }
       const versions = new Map(data.workflows.map((w: { name: string; version: number }) => [w.name, w.version]));
-      assert.equal(versions.get("run-epic"), 5, "run-epic v5 present in real manifest");
-      assert.equal(versions.get("run-swarm"), 2, "run-swarm v2 present in real manifest");
+      assert.equal(versions.get("run-epic"), 6, "run-epic v6 present in real manifest");
+      assert.equal(versions.get("run-swarm"), 3, "run-swarm v3 present in real manifest");
       assert.equal(versions.get("save-queue"), 2, "save-queue v2 present in real manifest");
       assert.equal(versions.get("sync-upstream"), 1, "sync-upstream v1 present in real manifest");
 
       const swarm = JSON.parse(textOf(await client.callTool({ name: "kit_get_workflow_contract", arguments: { name: "run-swarm" } }), 0));
       assert.equal(swarm.workflow.name, "run-swarm");
-      assert.equal(swarm.workflow.version, 2);
+      assert.equal(swarm.workflow.version, 3);
       assert.equal(swarm.workflow.file, "workflows/run-swarm.ts");
       assert.deepEqual(swarm.workflow.output.outcome.enum, ["landed"]);
+      for (const key of ["bouncedSlices", "uncoveredCriteria", "deferredWork"]) {
+        assert.equal(key in swarm.workflow.output, false);
+      }
       for (const key of ["project", "repo", "itemId", "attempt", "waveSlug", "title", "goal", "acceptanceCriteria"]) {
         assert.equal(swarm.workflow.input[key]?.required, true, `run-swarm input ${key} is required`);
       }

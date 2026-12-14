@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- `run-epic` v6 skips plan revisions after a clean review. `run-swarm` v3 verifies each candidate directly and preserves it on failure. Manager skill revision 13 uses the simplified landing receipt.
+
 - Centralized shared workflow code, protected paths and host activity checks. Hygiene now checks inline copies, and invalid `verify-location` values fail merge-policy validation.
 
 - Consolidated Claude launch and event rules in [skill revision 12](./claude/skill/SKILL.md), simplified setup and updates, and corrected the workflow summaries. MCP skips T3 skill reads on Claude hits. Sync selects numeric releases and returns ready-to-use `kitCheckUpdates` arguments with `--check-only --json`.

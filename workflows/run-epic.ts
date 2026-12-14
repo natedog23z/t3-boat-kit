@@ -1,6 +1,6 @@
-// run-epic (v5): one epic, end to end, as a T3 workflow.
+// run-epic (v6): one epic, end to end, as a T3 workflow.
 //
-// Plan v1 (planner) -> plan review (reviewer) -> Plan v2 (planner) -> build on Boat or a local
+// Plan v1 (planner) -> plan review (reviewer) -> revise only on findings -> build on Boat or a local
 // worktree + Draft PR (builder) -> independent QA, max 3 rounds with a prior-findings checklist and
 // browser QA when the plan touches UI (qa) -> follow-up GitHub issues -> mark ready -> CI wait ->
 // SAFE handoff, or YOLO check-behind / update-branch / pinned squash-merge. onEnd retains failed
@@ -504,13 +504,18 @@ const SlicePlan = Schema.Struct({
   acceptanceCriteria: Schema.Array(Schema.String),
 });
 
-const PlanV1 = Schema.Struct({
+const EpicPlan = Schema.Struct({
   summary: Schema.String,
   touchesUi: Schema.Boolean,
   requiredChecks: Schema.Array(Schema.String),
   slices: Schema.Array(SlicePlan),
   planMarkdown: Schema.String,
+  changesFromReview: Schema.optional(Schema.String),
 });
+
+function planBrief({ planMarkdown, touchesUi, requiredChecks, slices }: typeof EpicPlan.Type) {
+  return [planMarkdown, "", JSON.stringify({ touchesUi, requiredChecks, slices }, null, 2)].join("\n");
+}
 
 const PlanReview = Schema.Struct({
   findings: Schema.Array(
@@ -521,15 +526,6 @@ const PlanReview = Schema.Struct({
     }),
   ),
   summary: Schema.String,
-});
-
-const PlanV2 = Schema.Struct({
-  branch: Schema.String,
-  touchesUi: Schema.Boolean,
-  requiredChecks: Schema.Array(Schema.String),
-  slices: Schema.Array(SlicePlan),
-  planMarkdown: Schema.String,
-  changesFromReview: Schema.String,
 });
 
 const BuildResult = Schema.Struct({
@@ -653,7 +649,7 @@ const RunEpicResult = Schema.Struct({
 export default workflow(
   "run-epic",
   {
-    version: 5,
+    version: 6,
     payload: RunEpicInput,
     returns: RunEpicResult,
     concurrency: 4,
@@ -767,7 +763,7 @@ export default workflow(
           workspace: worktree,
           runtimeMode: "full-access",
           timeout: "30 minutes",
-          returns: PlanV1,
+          returns: EpicPlan,
           brief: [
             `You are the T3 parent planner for [${tag}] "${input.title}" in ${input.repo} (base ${pre.baseBranch} @ ${pinned.baseSha}).`,
             `Effective merge mode: ${pinned.effectiveMode.toUpperCase()} (AGENTS.md who=${pinned.agentsWho}).`,
@@ -803,24 +799,28 @@ export default workflow(
             input.goal,
             "",
             "## Plan v1",
-            plan1.value.planMarkdown,
+            planBrief(plan1.value),
           ].join("\n"),
         });
 
-        const plan2 = yield* agent("plan-v2", {
-          thread: plan1.thread,
-          timeout: "20 minutes",
-          returns: PlanV2,
-          brief: [
-            `Incorporate the single-pass plan review into Plan v2 for [${tag}] on branch ${branch}.`,
-            "Only adopt real value-add fixes; ignore nitpicks. Keep all slice allowlists tight and acceptance criteria testable.",
-            "Do NOT code the implementation yet — return the final Plan v2.",
-            `Include this exact line in your final message before submitting: STATUS [${tag}] plan: v2 complete`,
-            "",
-            "## Plan Review Findings",
-            JSON.stringify(review.value, null, 2),
-          ].join("\n"),
-        });
+        let plan = plan1.value;
+        if (review.value.findings.length > 0) {
+          const revised = yield* agent("plan-v2", {
+            thread: plan1.thread,
+            timeout: "20 minutes",
+            returns: EpicPlan,
+            brief: [
+              `Incorporate the single-pass plan review into Plan v2 for [${tag}] on branch ${branch}.`,
+              "Only adopt real value-add fixes; ignore nitpicks. Keep all slice allowlists tight and acceptance criteria testable.",
+              "Do NOT code the implementation yet — return the full revised plan and summarize changesFromReview.",
+              `Include this exact line in your final message before submitting: STATUS [${tag}] plan: v2 complete`,
+              "",
+              "## Plan Review Findings",
+              JSON.stringify(review.value, null, 2),
+            ].join("\n"),
+          });
+          plan = revised.value;
+        }
 
         const builderInstructions =
           builderMode === "boat"
@@ -846,7 +846,7 @@ export default workflow(
           returns: BuildResult,
           brief: [
             `Build [${tag}] "${input.title}" in ${input.repo} from base ${pre.baseBranch} @ ${pinned.baseSha} onto branch \`${branch}\`.`,
-            "Keep the implementation direct, readable, and proportionate to Plan v2 — no speculative abstractions, dead code, or over-engineered guards for unlikely edge cases.",
+            "Keep the implementation direct, readable, and proportionate to the reviewed plan — no speculative abstractions, dead code, or over-engineered guards for unlikely edge cases.",
             "",
             "## Execution steps",
             ...builderInstructions,
@@ -855,16 +855,16 @@ export default workflow(
             `7. Include this exact line in your final message before submitting: STATUS [${tag}] build: draft PR opened`,
             "",
             "## Required checks",
-            plan2.value.requiredChecks.join(", ") || "Run the repo's build/test checks from package.json and AGENTS.md",
+            plan.requiredChecks.join(", ") || "Run the repo's build/test checks from package.json and AGENTS.md",
             "",
-            "## Plan v2",
-            plan2.value.planMarkdown,
+            "## Reviewed plan",
+            planBrief(plan),
           ].join("\n"),
         });
 
         const prNumber = build.value.prNumber;
         const prUrl = build.value.prUrl;
-        const touchesUi = plan2.value.touchesUi || build.value.touchesUi;
+        const touchesUi = plan.touchesUi || build.value.touchesUi;
         let currentSha = build.value.headSha;
         let trackedVms = [...build.value.sandboxIds];
 
@@ -907,20 +907,20 @@ export default workflow(
             returns: QaVerdict,
             brief: [
               `You are the bookend reviewer & QA (round ${round} of ${MAX_QA_ROUNDS}) for [${tag}] PR #${prNumber} (${prUrl}) at exact head SHA \`${currentSha}\`.`,
-              "Verify that the feature planned in Plan v2 actually works end to end as shipped, and catch real blockers or broken acceptance criteria — NOT contrived edge cases.",
+              "Verify that the planned feature actually works end to end as shipped, and catch real blockers or broken acceptance criteria — NOT contrived edge cases.",
               "",
               "## Setup",
               `1. Run \`git fetch origin ${branch} && git checkout ${currentSha}\` and confirm \`git rev-parse HEAD\` equals \`${currentSha}\`.`,
               "2. Do NOT edit or push repository files.",
               "",
               "## Review & QA focus (shipped feature + real blockers only)",
-              "- Check the user-facing feature against Plan v2's goal and acceptance criteria, run required build/typecheck/tests, and verify the real code paths and runtime behavior.",
+              "- Check the user-facing feature against the plan's goal and acceptance criteria, run required build/typecheck/tests, and verify the real code paths and runtime behavior.",
               "- **Do NOT fail QA or request over-engineering** for theoretical or strange edge cases, unlikely race conditions, speculative future-proofing, or style preferences.",
               "- If the PR works as intended with no real blockers or broken acceptance criteria, return `verdict: \"pass\"`. Keep `followUps` brief and only for genuinely worthwhile polish (no busywork).",
               "",
               "## Severity policy",
               "- `blocker`: build/typecheck/tests broken, runtime crash / white screen, security or data-loss bug, or core shipped feature does not work.",
-              "- `major`: concrete, reproducible user-facing bug or broken acceptance criterion from Plan v2 introduced by this PR.",
+              "- `major`: concrete, reproducible user-facing bug or broken acceptance criterion from the plan introduced by this PR.",
               "- `minor` / `nit`: optional polish or low-probability edge cases — put in `followUps` only if genuinely useful, NEVER fail QA for them.",
               `- Pre-existing baseline issues: if a finding reproduces identically on \`${pre.baseBranch}\` without this PR's changes, put it in \`followUps\` — NEVER fail QA for a pre-existing issue.`,
               "- Set `verdict: \"fail\"` ONLY if `blockers.length > 0 || majors.length > 0`. Otherwise `verdict: \"pass\"`.",
@@ -931,8 +931,8 @@ export default workflow(
               "## Scope & Checklist",
               priorChecklist,
               "",
-              "## Plan v2 Acceptance Criteria",
-              plan2.value.planMarkdown,
+              "## Reviewed plan and acceptance criteria",
+              planBrief(plan),
               "",
               "## Required PR comment",
               `Post a concise PR comment on #${prNumber} starting with \`QA PASS: ${currentSha}\` or \`QA FAIL: ${currentSha}\` listing checks run and any findings, then return the structured verdict.`,

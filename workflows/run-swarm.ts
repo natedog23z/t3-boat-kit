@@ -1,11 +1,10 @@
-// run-swarm (v2): one SWARM wave, end to end, as a T3 workflow. See workflows/manifest.json.
-// Historical v1 design: docs/archive/swarm-mode-spec-v1.md sections 3-8.
+// run-swarm (v3): one SWARM wave, end to end, as a T3 workflow. See workflows/manifest.json.
 //
 // preflight (policy ceiling from AGENTS.md on origin/<default>, kit + refinery pin, disk, t3boat doctor,
 // per-run Refinery clone) -> repo-trunk lock (shared with run-epic and sync-upstream) -> baseline health
 // check (cached by SHA) -> plan-wave (planner, disjoint slices) -> bounded parallel workers, one Boat VM
 // per slice, parked as soon as the turn settles -> deterministic Refinery loop in plan order onto the
-// run's candidate ref (one escalated repair per bounced slice) -> uncached wave full verify (+ bisect)
+// run's candidate ref (one escalated repair per bounced slice) -> uncached full verify per stage
 // -> amortized wave bookend QA (bounded corrective stages through the Refinery) ->
 // one compare-and-swap push of the candidate to trunk -> destroy VMs and the per-run clone.
 //
@@ -39,15 +38,13 @@ const MAX_QA_ROUNDS = 3;
 const AFFECTED_VERIFY_TIMEOUT_MS = 45 * 60_000;
 const FULL_VERIFY_TIMEOUT_MS = 90 * 60_000;
 const BASE_TEST_TIMEOUT_MS = 30 * 60_000;
-const BISECT_TIMEOUT_MS = 8 * 3600_000;
 /** Worker turns (and repair / stabilization turns) are capped at this and at the VM budget left. */
 const WORKER_TURN_MINUTES = 45;
 /** VM minutes reserved per worker activation: the turn plus park and push slack. */
 const WORKER_VM_MINUTES = WORKER_TURN_MINUTES + 5;
-/** VM minutes the verifier asks for per use (a land step, a full verify, a bisect). */
+/** VM minutes the verifier asks for per use (a land step or full verify). */
 const VERIFIER_LAND_MINUTES = Math.ceil((AFFECTED_VERIFY_TIMEOUT_MS + BASE_TEST_TIMEOUT_MS) / 60_000) + 10;
 const VERIFIER_FULL_MINUTES = Math.ceil(FULL_VERIFY_TIMEOUT_MS / 60_000) + 10;
-const VERIFIER_BISECT_MINUTES = Math.ceil(BISECT_TIMEOUT_MS / 60_000);
 const MIN_VM_MINUTES_BUDGET = 10;
 const MAX_VM_CREATES_CAP = 50;
 const MAX_VM_MINUTES_CAP = 24 * 60;
@@ -2026,13 +2023,7 @@ const LandOutcome = Schema.Struct({
   detail: Schema.String,
 });
 
-const FullVerifyOutcome = Schema.Struct({
-  verdict: Schema.String,
-  candidateSha: Schema.String,
-  kept: Schema.Array(Schema.Struct({ slug: Schema.String, commitSha: Schema.String })),
-  dropped: Schema.Array(Schema.Struct({ slug: Schema.String, reason: Schema.String, detail: Schema.String })),
-  detail: Schema.String,
-});
+const VerifyResult = Schema.Struct({ ok: Schema.Boolean, detail: Schema.String });
 
 const PublishOutcome = Schema.Struct({
   verdict: Schema.String,
@@ -2113,8 +2104,6 @@ const RunSwarmResult = Schema.Struct({
   outcome: Schema.Literals(["landed"]),
   stagesCompleted: Schema.Number,
   criteriaResults: Schema.Array(CriterionResult),
-  uncoveredCriteria: Schema.Array(Schema.String),
-  deferredWork: Schema.Array(Schema.String),
   runId: Schema.String,
   itemId: Schema.String,
   attempt: Schema.Number,
@@ -2126,9 +2115,6 @@ const RunSwarmResult = Schema.Struct({
   publishedSha: Schema.NullOr(Schema.String),
   compareUrl: Schema.NullOr(Schema.String),
   landedSlices: Schema.Array(Schema.Struct({ slug: Schema.String, commitSha: Schema.String, attempts: Schema.Number })),
-  bouncedSlices: Schema.Array(
-    Schema.Struct({ slug: Schema.String, reason: Schema.String, verdict: Schema.String, ref: Schema.NullOr(Schema.String) }),
-  ),
   testContractChanges: Schema.Array(Schema.String),
   qaSha: Schema.NullOr(Schema.String),
   qaPassed: Schema.Boolean,
@@ -2383,7 +2369,7 @@ function sliceRulesText(slice: SliceT, ctx: { topology: string; labDirs: Readonl
 export default workflow(
   "run-swarm",
   {
-    version: 2,
+    version: 3,
     payload: RunSwarmInput,
     returns: RunSwarmResult,
     concurrency: 4,
@@ -2541,7 +2527,7 @@ export default workflow(
         /**
          * Creates, resumes or renews the run's dedicated keep-alive Boat verifier VM with a fresh minute
          * reservation (atomic admission) and points the bridge at it. The returned budgetMinutes caps
-         * every verify, base-test and bisect timeout of the step that follows.
+         * every verify and base-test timeout of the step that follows.
          */
         const ensureVerifier = (stepTag: string, desiredMinutes: number) =>
           Effect.gen(function* () {
@@ -2579,6 +2565,19 @@ export default workflow(
           return onBoat ? `${shq(info.nodeBin)} ${shq(paths.bridge)} base-test {files}` : cmd;
         };
 
+        const verifyCommit = (sha: string, verifyCmd: string, onBoat: boolean, budget: number) =>
+          promise("verify-baseline", async () => {
+            const r = await refinery(
+              paths,
+              pin,
+              "verify-baseline",
+              { sha, verifyCmd, verifyTimeoutMs: capMs(onBoat, budget, FULL_VERIFY_TIMEOUT_MS) },
+              procMs(onBoat, budget, FULL_VERIFY_TIMEOUT_MS + 10 * 60_000),
+            );
+            const ok = r.verdict === "baseline-ok";
+            return { ok, detail: ok ? "" : refineryDetail(r) };
+          });
+
         // ---- Baseline health check (cached by SHA) ----
         const baselineEntry = store.entry(
           `run-swarm/baseline/${input.repo.toLowerCase()}/${startSha}`,
@@ -2594,20 +2593,11 @@ export default workflow(
           const budget = onBoat ? (yield* ensureVerifier("baseline", VERIFIER_FULL_MINUTES)).budgetMinutes : 0;
           const baseline = yield* step(
             "baseline",
-            { returns: Schema.Struct({ ok: Schema.Boolean, detail: Schema.String }) },
+            { returns: VerifyResult },
             Effect.gen(function* () {
-              const r: Record<string, unknown> = yield* promise("verify-baseline", () =>
-                refinery(
-                  paths,
-                  pin,
-                  "verify-baseline",
-                  { sha: startSha, verifyCmd: verifyCmdFor(onBoat, "verify"), verifyTimeoutMs: capMs(onBoat, budget, FULL_VERIFY_TIMEOUT_MS) },
-                  procMs(onBoat, budget, FULL_VERIFY_TIMEOUT_MS + 10 * 60_000),
-                ),
-              );
-              const ok = r.verdict === "baseline-ok";
-              if (ok) yield* baselineEntry.set({ ok: true, verify: info.verify, at: new Date().toISOString() });
-              return { ok, detail: ok ? "" : refineryDetail(r) };
+              const result = yield* verifyCommit(startSha, verifyCmdFor(onBoat, "verify"), onBoat, budget);
+              if (result.ok) yield* baselineEntry.set({ ok: true, verify: info.verify, at: new Date().toISOString() });
+              return result;
             }),
           );
           if (onBoat) yield* parkVerifier("baseline");
@@ -2707,7 +2697,7 @@ export default workflow(
             ? info.models.qaUi
             : info.models.qaSystems;
         // A dependency slice anywhere in the wave moves ALL verification of this wave (every slice's
-        // integration and Base-Test Replay, the stabilization fix, full verify and bisect) onto the Boat
+        // integration and Base-Test Replay, corrective stages and full verify) onto the Boat
         // verifier: new postinstall scripts may run, and the candidate carries them for every later step.
         let waveForcesBoatVerify = info.verifyLocation === "boat" || plan.slices.some((s) => s.isDeps);
         yield* snap("planned", (s) => ({
@@ -2723,16 +2713,15 @@ export default workflow(
 
         let candidateSha = startSha;
         const landedSlices: Array<{ slug: string; commitSha: string; attempts: number }> = [];
-        const bouncedSlices: Array<{ slug: string; reason: string; verdict: string; ref: string | null }> = [];
-        const workerRefs: Array<{ ref: string; sha: string; slug: string }> = [];
-        const verifierUsed = { value: false };
+        const workerRefs: Array<{ ref: string; sha: string }> = [];
 
         const runStage = (slices: readonly SliceT[], stage: number, corrective: boolean) => Effect.gen(function* () {
           const stageStartSha = candidateSha;
           const stageKey = `stage-${stage}`;
-          const workerContext = { ...vctx, reserveVerifier: waveForcesBoatVerify };
-          if (slices.length + Number(waveForcesBoatVerify) > info.maxVmCreates) {
-            return yield* stop(`blocked: vm-budget; ${stageKey} needs ${slices.length} worker slots and ${Number(waveForcesBoatVerify)} verifier`);
+          const onBoat = waveForcesBoatVerify;
+          const workerContext = { ...vctx, reserveVerifier: onBoat };
+          if (slices.length + Number(onBoat) > info.maxVmCreates) {
+            return yield* stop(`blocked: vm-budget; ${stageKey} needs ${slices.length} worker slots and ${Number(onBoat)} verifier`);
           }
           const slot = (slice: SliceT) => `worker-${slices.indexOf(slice)}`;
           const model = corrective ? info.models.workerEscalation : info.models.worker;
@@ -2850,12 +2839,7 @@ export default workflow(
           yield* snap(`${stageKey}/refinery`, (s) => ({ ...s, phase: "refinery" }));
           const landStep = (name: string, slice: { slug: string; title: string; allowlist: ReadonlyArray<string>; isDeps: boolean }, ref: string, sha: string, baseSha: string) =>
             Effect.gen(function* () {
-              const onBoat = waveForcesBoatVerify;
-              let budget = 0;
-              if (onBoat) {
-                budget = (yield* ensureVerifier(name.replace(/\//g, "-"), VERIFIER_LAND_MINUTES)).budgetMinutes;
-                verifierUsed.value = true;
-              }
+              const budget = onBoat ? (yield* ensureVerifier(name.replace(/\//g, "-"), VERIFIER_LAND_MINUTES)).budgetMinutes : 0;
               const before = candidateSha;
               const { dir, exact } = splitAllowlist(slice.allowlist, info.topology, info.labDirs);
               // Base-Test Replay always has a command: --base-test-cmd when set, else refinery-land.mjs
@@ -2911,10 +2895,11 @@ export default workflow(
               return outcome;
             });
 
+          const failedSlices: string[] = [];
           for (const slice of slices) {
             const out = workerOuts.find((w) => w.slug === slice.slug);
             if (!out || !out.handoff) {
-              bouncedSlices.push({ slug: slice.slug, reason: out?.failure ?? "no worker result", verdict: out?.kind ?? "worker-failed", ref: null });
+              failedSlices.push(`${slice.slug} (${out?.kind ?? "worker-failed"})`);
               continue;
             }
             const a1Ref = branchFor(slice.slug, 1);
@@ -2924,13 +2909,13 @@ export default workflow(
               candidateSha = land1.candidateSha;
               handoffs.push(`${slice.slug}: ${out.handoff.summary}`);
               landedSlices.push({ slug: slice.slug, commitSha: land1.commitSha, attempts: 1 });
-              workerRefs.push({ ref: a1Ref, sha: out.handoff.headSha, slug: slice.slug });
+              workerRefs.push({ ref: a1Ref, sha: out.handoff.headSha });
               yield* snap(`land/${slice.slug}/a1/landed`, (s) => ({ ...withSlice(s, slice.slug, { state: "landed", commitSha: land1.commitSha }), candidateSha }));
               continue;
             }
             const repairable = land1.verdict === "verify-fail" || land1.verdict === "test-integrity-reject";
             if (!repairable) {
-              bouncedSlices.push({ slug: slice.slug, reason: land1.detail, verdict: land1.verdict, ref: a1Ref });
+              failedSlices.push(`${slice.slug} (${land1.verdict})`);
               yield* snap(`land/${slice.slug}/a1/bounced`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
               continue;
             }
@@ -2938,7 +2923,7 @@ export default workflow(
             // One escalated repair on the slice's resumed VM, rebased on the current candidate.
             yield* snap(`work/${slice.slug}/a2/start`, (s) => withSlice(s, slice.slug, { state: "repairing", attempts: 2 }));
             // The verifier idles through the repair turn: park it so its reservation is released.
-            if (verifierUsed.value) yield* parkVerifier(`repair-${slice.slug}`);
+            if (onBoat) yield* parkVerifier(`repair-${slice.slug}`);
             const resumed = yield* step(
               `vm-resume/${slice.slug}/a2`,
               { returns: VmStepResult },
@@ -2946,7 +2931,7 @@ export default workflow(
             );
             if (resumed.kind === "vm-recovery-ambiguous") return yield* stop(vmStopReason(resumed, `repair VM for ${slice.slug}`));
             if (!resumed.ok || !resumed.lease) {
-              bouncedSlices.push({ slug: slice.slug, reason: `${land1.detail}\nrepair VM unavailable: ${resumed.kind}: ${resumed.message}`, verdict: land1.verdict, ref: a1Ref });
+              failedSlices.push(`${slice.slug} (${land1.verdict})`);
               yield* snap(`land/${slice.slug}/a2/no-vm`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
               continue;
             }
@@ -2987,8 +2972,7 @@ export default workflow(
             });
             yield* step(`vm-park/${slice.slug}/a2`, { returns: VmStepResult }, parkVm(workerContext, slot(slice)));
             if (repair.outcome !== "done" || repair.value.status !== "pushed" || !SHA_RE.test(repair.value.headSha)) {
-              const why = repair.outcome !== "done" ? repair.reason : repair.value.blockedReason ?? repair.value.summary;
-              bouncedSlices.push({ slug: slice.slug, reason: `${land1.detail}\nrepair a2 did not push: ${why}`, verdict: land1.verdict, ref: a1Ref });
+              failedSlices.push(`${slice.slug} (${land1.verdict})`);
               yield* snap(`land/${slice.slug}/a2/no-push`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
               continue;
             }
@@ -2997,112 +2981,37 @@ export default workflow(
               candidateSha = land2.candidateSha;
               handoffs.push(`${slice.slug}: ${repair.value.summary}`);
               landedSlices.push({ slug: slice.slug, commitSha: land2.commitSha, attempts: 2 });
-              workerRefs.push({ ref: a1Ref, sha: out.handoff.headSha, slug: slice.slug });
-              workerRefs.push({ ref: a2Ref, sha: repair.value.headSha, slug: slice.slug });
+              workerRefs.push({ ref: a1Ref, sha: out.handoff.headSha });
+              workerRefs.push({ ref: a2Ref, sha: repair.value.headSha });
               yield* snap(`land/${slice.slug}/a2/landed`, (s) => ({ ...withSlice(s, slice.slug, { state: "landed", commitSha: land2.commitSha }), candidateSha }));
             } else {
-              bouncedSlices.push({ slug: slice.slug, reason: land2.detail, verdict: land2.verdict, ref: a2Ref });
+              failedSlices.push(`${slice.slug} (${land2.verdict})`);
               yield* snap(`land/${slice.slug}/a2/bounced`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
             }
           }
 
-          if (bouncedSlices.length) {
-            return yield* stop(`incomplete-goal: ${stageKey} blocked, candidate ${candidateRefShort}: ${bouncedSlices.map((b) => `${b.slug} (${b.verdict})`).join("; ")}`);
+          if (failedSlices.length) {
+            return yield* stop(`incomplete-goal: ${stageKey} blocked, candidate ${candidateRefShort}: ${failedSlices.join("; ")}`);
           }
 
-          // ---- Wave full verify (uncached) + bisect ----
-          const fullVerify = (name: string) =>
-            Effect.gen(function* () {
-              const onBoat = waveForcesBoatVerify;
-              const cand = candidateSha;
-              const bisect = slices.length > 1;
-              let budget = 0;
-              if (onBoat) {
-                budget = (yield* ensureVerifier(name, bisect ? VERIFIER_BISECT_MINUTES : VERIFIER_FULL_MINUTES)).budgetMinutes;
-                verifierUsed.value = true;
-              }
-              return yield* step(
-                name,
-                { returns: FullVerifyOutcome },
-                Effect.tryPromise({
-                  try: async () => {
-                    const verifyCmd = verifyCmdFor(onBoat, "full");
-                    if (!bisect) {
-                      const r = await refinery(
-                        paths,
-                        pin,
-                        "verify-baseline",
-                        { sha: cand, verifyCmd, verifyTimeoutMs: capMs(onBoat, budget, FULL_VERIFY_TIMEOUT_MS) },
-                        procMs(onBoat, budget, FULL_VERIFY_TIMEOUT_MS + 10 * 60_000),
-                      );
-                      const green = r.verdict === "baseline-ok";
-                      return { verdict: green ? "candidate-green" : "red", candidateSha: cand, kept: [], dropped: [], detail: green ? "" : refineryDetail(r) };
-                    }
-                    const r = await refinery(
-                      paths,
-                      pin,
-                      "bisect",
-                      { startSha: stageStartSha, candidateSha: cand, candidateRef, verifyCmd, verifyTimeoutMs: capMs(onBoat, budget, FULL_VERIFY_TIMEOUT_MS) },
-                      procMs(onBoat, budget, BISECT_TIMEOUT_MS),
-                    );
-                    const verdict = String(r.verdict ?? "unknown");
-                    const list = (v: unknown) => (Array.isArray(v) ? (v as Array<Record<string, unknown>>) : []);
-                    return {
-                      verdict,
-                      candidateSha: typeof r.candidateSha === "string" && SHA_RE.test(r.candidateSha) ? r.candidateSha : cand,
-                      kept: list(r.keptSlices).map((k) => ({ slug: String(k.slug ?? ""), commitSha: String(k.commitSha ?? "") })),
-                      dropped: list(r.droppedSlices).map((d) => ({
-                        slug: String(d.slug ?? ""),
-                        reason: String(d.reason ?? "verify-fail"),
-                        detail: tailText(String(d.stderrTail ?? (Array.isArray(d.conflictedFiles) ? `conflicted: ${(d.conflictedFiles as string[]).join(", ")}` : "")), 1500),
-                      })),
-                      detail: verdict === "candidate-green" || verdict === "bisected" ? "" : refineryDetail(r),
-                    };
-                  },
-                  catch: (err: unknown) => new Error(`${name}: ${errText(err)}`),
-                }),
-              );
-            });
-
+          // Every slice is required. Verify the exact candidate once and keep it intact on failure.
           yield* snap(`${stageKey}/full-verify`, (s) => ({ ...s, phase: "full-verify", candidateSha }));
-          const fv = yield* fullVerify(`wave-full-verify/${stageKey}`);
-          if (fv.verdict === "bisected") {
-            for (const d of fv.dropped) {
-              const idx = landedSlices.findIndex((l) => l.slug === d.slug);
-              if (idx >= 0) landedSlices.splice(idx, 1);
-              const ref = workerRefs.filter((w) => w.slug === d.slug).pop()?.ref ?? null;
-              for (let i = workerRefs.length - 1; i >= 0; i--) if (workerRefs[i].slug === d.slug) workerRefs.splice(i, 1);
-              bouncedSlices.push({ slug: d.slug, reason: `wave full verify: ${d.detail}`, verdict: d.reason === "conflict" ? "conflict" : "verify-fail", ref });
-            }
-            for (const k of fv.kept) {
-              const l = landedSlices.find((x) => x.slug === k.slug);
-              if (l && SHA_RE.test(k.commitSha)) l.commitSha = k.commitSha;
-            }
-            candidateSha = fv.candidateSha;
-            yield* snap(`${stageKey}/full-verify/bisected`, (s) => {
-              let next: WaveSnapshot = { ...s, candidateSha };
-              for (const d of fv.dropped) next = withSlice(next, d.slug, { state: "bounced", commitSha: null });
-              for (const k of fv.kept) next = withSlice(next, k.slug, { commitSha: k.commitSha });
-              return next;
-            });
-            if (fv.dropped.length || slices.some((slice) => !fv.kept.some((k) => k.slug === slice.slug))) {
-              return yield* stop(`incomplete-goal: ${stageKey} lost required slices during bisect on ${candidateRefShort}: ${fv.dropped.map((d) => d.slug).join(", ")}`);
-            }
-          } else if (fv.verdict === "red") {
-            return yield* stop(`incomplete-goal: ${stageKey} verification failed on ${candidateSha}: ${fv.detail}`);
-          } else if (fv.verdict === "bisect-failed") {
-            return yield* stop(`baseline-red: full verify could not isolate the failure (start SHA is red now): ${fv.detail}`);
-          } else if (fv.verdict !== "candidate-green") {
-            return yield* stop(`policy: wave full verify returned ${fv.verdict}: ${fv.detail}`);
+          const name = `wave-full-verify/${stageKey}`;
+          const budget = onBoat ? (yield* ensureVerifier(name, VERIFIER_FULL_MINUTES)).budgetMinutes : 0;
+          const { ok, detail } = yield* step(
+            name,
+            { returns: VerifyResult },
+            verifyCommit(candidateSha, verifyCmdFor(onBoat, "full"), onBoat, budget),
+          );
+          if (onBoat) yield* parkVerifier(stageKey);
+          if (!ok) {
+            return yield* stop(`incomplete-goal: ${stageKey} full verification failed on ${candidateSha} (candidate kept on ${candidateRefShort}): ${detail}`);
           }
-
-          if (verifierUsed.value) yield* parkVerifier(stageKey);
         });
 
         for (const [i, slices] of stages.entries()) yield* runStage(slices, i + 1, false);
 
         // Independent QA covers the original goal after all dependent stages.
-        const landedPlan = () => allSlices.filter((s) => landedSlices.some((l) => l.slug === s.slug));
         const browserRule = !browserRequired
           ? "Use the appropriate isolated runtime, device, executable, service, test or inspection for each criterion. Never substitute a build for behavioral proof."
           : info.qaIsolation
@@ -3148,8 +3057,7 @@ export default workflow(
               "browser means exercise the actual user flow in a browser. runtime means execute the requested behavior through its real boundary in isolation. check means a relevant automated check. inspection means direct artifact review. No component substitutes for requested end-to-end behavior. Mark unavailable proof unverified. Do not access production or incur additional charges.",
               ...handoffs,
               "## What landed",
-              ...landedPlan().map((s) => `- ${s.slug}: ${s.title} (${s.goal}). Acceptance: ${s.acceptanceCriteria.join("; ")}`),
-              ...(bouncedSlices.length > 0 ? ["", `Bounced (NOT in this candidate, do not test): ${bouncedSlices.map((b) => b.slug).join(", ")}`] : []),
+              ...allSlices.map((s) => `- ${s.slug}: ${s.title} (${s.goal}). Acceptance: ${s.acceptanceCriteria.join("; ")}`),
               "",
               "## Focus: the integrated feature works end to end, and real blockers only",
               "- Run the build/typecheck/tests and exercise the real user flows across the landed slices together.",
@@ -3225,7 +3133,7 @@ export default workflow(
           yield* runStage([extra], stages.length, true);
         }
         // Never publish without a strictly validated QA pass on the exact candidate being published.
-        if (!qaPassed || qaSha !== candidateSha || bouncedSlices.length || proofProblems(input.acceptanceCriteria, criteriaResults).length) {
+        if (!qaPassed || qaSha !== candidateSha || landedSlices.length !== allSlices.length || proofProblems(input.acceptanceCriteria, criteriaResults).length) {
           return yield* stop(`qa-failed: no validated wave QA pass on the candidate ${candidateSha} (last QA SHA ${qaSha ?? "none"}); trunk untouched`);
         }
 
@@ -3311,8 +3219,6 @@ export default workflow(
           outcome: "landed" as const,
           stagesCompleted: stages.length,
           criteriaResults,
-          uncoveredCriteria: [],
-          deferredWork: [],
           runId: run.id,
           itemId: input.itemId,
           attempt: input.attempt,
@@ -3324,7 +3230,6 @@ export default workflow(
           publishedSha,
           compareUrl,
           landedSlices,
-          bouncedSlices,
           testContractChanges,
           qaSha,
           qaPassed,
