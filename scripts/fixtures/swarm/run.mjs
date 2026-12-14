@@ -298,7 +298,7 @@ section("namespace: stale remote-tracking ref", () => {
   const stale = gitRun(user, "fetch", "origin");
   expect(stale.status !== 0, "fetch in a clone with a stale origin/t3-swarm tracking ref fails");
   expect(gitRun(user, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/t3-swarm").status === 0, "nothing deleted the stale ref on its own");
-  // Targeted remediation, documented in docs/plans/swarm-mode-spec.md: prune, or delete the one ref.
+  // Targeted remediation, documented in docs/archive/swarm-mode-spec-v1.md: prune, or delete the one ref.
   const user2 = path.join(w.dir, "user2");
   git(w.dir, "clone", "--quiet", w.remote, user2);
   git(user2, "update-ref", "-d", "refs/remotes/origin/t3-swarm/w1/run1/candidate");

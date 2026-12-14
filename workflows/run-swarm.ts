@@ -1,4 +1,5 @@
-// run-swarm (v2): one SWARM wave, end to end, as a T3 workflow (docs/plans/swarm-mode-spec.md sections 3-8).
+// run-swarm (v2): one SWARM wave, end to end, as a T3 workflow. See workflows/manifest.json.
+// Historical v1 design: docs/archive/swarm-mode-spec-v1.md sections 3-8.
 //
 // preflight (policy ceiling from AGENTS.md on origin/<default>, kit + refinery pin, disk, t3boat doctor,
 // per-run Refinery clone) -> repo-trunk lock (shared with run-epic and sync-upstream) -> baseline health

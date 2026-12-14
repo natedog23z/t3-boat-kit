@@ -311,11 +311,12 @@ test("9. --channel stable / --ref detach a kit clone; dirty clone is refused; dr
   g(origin, "init", "-q", "-b", "main");
   g(origin, "add", "-A");
   g(origin, "commit", "-qm", "v1");
-  g(origin, "tag", "v1.0.0");
+  g(origin, "tag", "v1.10.0");
   const v1 = g(origin, "rev-parse", "HEAD");
   fs.writeFileSync(path.join(origin, "workflows", "demo.ts"), "// v2\n");
   g(origin, "commit", "-qam", "v2");
   const v2 = g(origin, "rev-parse", "HEAD");
+  for (const tag of ["v1.9.9", "v-test", "v999.0-rc1", "v2.alpha"]) g(origin, "tag", tag);
   fs.writeFileSync(
     path.join(origin, "versions.json"),
     JSON.stringify({ repos: { t3boat: { repo: "owner/t3boat", sha: "0".repeat(40) } } }),
@@ -333,7 +334,7 @@ test("9. --channel stable / --ref detach a kit clone; dirty clone is refused; dr
 
   const stable = sync(home, ["--channel", "stable"], {}, clone);
   expect(stable.code === 0, `stable exit ${stable.code}: ${stable.stdout}${stable.stderr}`);
-  expect(g(clone, "rev-parse", "HEAD") === v1, "stable did not detach at v1.0.0");
+  expect(g(clone, "rev-parse", "HEAD") === v1, "stable did not detach at v1.10.0");
   expect(fs.readFileSync(path.join(home, ".t3", "workflows", "demo.ts"), "utf8") === "// v1\n", "v1 not installed");
 
   const byRef = sync(home, ["--ref", v2], {}, clone);
@@ -343,6 +344,10 @@ test("9. --channel stable / --ref detach a kit clone; dirty clone is refused; dr
 
   const main = sync(home, ["--channel", "main"], {}, clone);
   expect(main.code === 0, `main exit ${main.code}`);
+  const check = sync(home, ["--check-only"], {}, clone).json?.kitCheckUpdates;
+  expect(check?.installedRef === g(clone, "rev-parse", "HEAD"), "untagged kit should report its SHA");
+  expect(check?.installedRelease === undefined && Object.keys(check.workflowVersions).length === 0, "omit unknown release and versions");
+  expect(check?.installedRepos.t3boat === g(companion, "rev-parse", "HEAD") && !("t3Relay" in check.installedRepos), "omit absent repos");
   const drift = main.json?.drift.find((d) => d.repo === "t3boat");
   expect(drift?.status === "needs-update", `t3boat drift ${drift?.status}`);
   expect(main.json?.drift.find((d) => d.repo === "t3-relay")?.status === "not-installed", "t3-relay drift");
@@ -535,7 +540,7 @@ test("16. --all rolls a companion repo back when its tests fail and exits 3", (e
 });
 
 test("17. --check-only --json reports kit, workflows and drift with zero writes, even with active work", (expect) => {
-  const f = companionFixture();
+  const f = companionFixture(["t3boat", "t3-relay", "t3-board"]);
   const installed = sync(f.home, [], {}, f.kit);
   expect(installed.code === 0, `setup sync exit ${installed.code}`);
   fs.writeFileSync(path.join(f.home, ".t3", "workflows", "demo.ts"), 'workflow("demo", { version: 1 });\n');
@@ -544,6 +549,11 @@ test("17. --check-only --json reports kit, workflows and drift with zero writes,
   expect(r.code === 0, `exit ${r.code}: ${r.stdout}${r.stderr}`);
   expect(r.json?.result === "check-only", `result ${r.json?.result}`);
   expect(r.json?.kit?.sha === head(f.kit) && r.json?.kit?.tag === "v9.9.9" && r.json?.kit?.release === "9.9.9", `kit ${JSON.stringify(r.json?.kit)}`);
+  const args = r.json?.kitCheckUpdates;
+  expect(args?.installedRelease === "9.9.9" && args.installedRef === "v9.9.9", "kit_check_updates release and ref");
+  expect(args?.workflowVersions.demo === 1, "report the installed workflow version, not the kit version");
+  expect(args?.installedRepos.t3boat === f.repos.t3boat.old && args.installedRepos.t3Relay === f.repos["t3-relay"].old &&
+    args.installedRepos.t3Board === f.repos["t3-board"].old, "report installed companion SHAs under MCP keys");
   const wf = r.json?.workflows.find((w) => w.file === "demo.ts");
   expect(wf?.status === "differs" && wf?.kitVersion === 2 && wf?.installedVersion === 1, `workflow ${JSON.stringify(wf)}`);
   for (const dir of ["t3boat", "t3-relay"]) {

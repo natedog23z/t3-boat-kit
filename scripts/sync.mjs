@@ -14,7 +14,7 @@
 //      Test overrides: T3_KIT_SYNC_BOAT_CHECK_CMD (run as-is) and T3_KIT_SYNC_WORKFLOW_CHECK_CMD
 //      (run with `--status <running|waiting|paused> --json` appended), both through `sh -c`.
 //   2. Git (only with --channel or --ref): refuses a dirty checkout, fetches origin, and detaches at the
-//      newest v* tag (stable), origin/main (main) or the given tag / SHA. --skip-git (the default) syncs
+//      latest numeric v* release tag (stable), origin/main (main) or the given tag / SHA. --skip-git (the default) syncs
 //      the checkout as it is.
 //   3. Workflows: copies each workflows/*.ts to T3CODE_WORKFLOWS or <home>/.t3/workflows/ (atomic, 0644).
 //      Other files there, such as your own workflows, are never touched. T3 hot-reloads the directory.
@@ -35,6 +35,7 @@
 //
 // --check-only skips all of the above and changes nothing (no gate, no fetch, no writes): it reports the
 // kit's SHA, exact tag and release, each workflow's installed state and version, and companion repo drift.
+// --json includes kitCheckUpdates, ready to pass to the kit_check_updates MCP tool.
 //
 // Exit codes: 0 synced (or --dry-run, --check-only, or --if-idle with active work), 1 active work or a
 // failed check, 2 usage, git or file error, 3 a companion repo update failed (left at or rolled back to
@@ -49,6 +50,7 @@ import { parseArgs } from "node:util";
 
 const SKILL_ROOTS = [".agents/skills", ".claude/skills", ".codex/skills"];
 const COMPANION_REPOS = ["t3boat", "t3-relay", "t3-board"];
+const RELEASE_TAG_RE = /^v\d+(?:\.\d+)*$/;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const CHECK_TIMEOUT_MS = 30_000;
 const INSTALL_TIMEOUT_MS = 15 * 60_000;
@@ -73,7 +75,7 @@ const USAGE = `Usage: node scripts/sync.mjs [options]
                          versions.json pins: install, test, roll back on failure, restart t3-relay
   --no-restart           with --all: do not restart the t3-relay LaunchAgent
   --check-only           report kit SHA/tag, installed workflows and repo drift; change nothing
-  --channel <stable|main>  fetch origin and detach at the newest v* tag or origin/main
+  --channel <stable|main>  fetch origin and detach at the latest numeric v* release tag or origin/main
   --ref <tag|sha>        fetch origin and detach at this tag or 40-char SHA
   --skip-git             sync the checkout as it is (default without --channel/--ref)
   --kit-dir <path>       kit checkout (default: this script's repo)
@@ -258,6 +260,17 @@ function pruneHost(opts) {
 
 // ---------- Git ----------
 
+// Match compareReleases in mcp/src/source.ts without requiring a TypeScript runtime.
+function compareReleaseTags(a, b) {
+  const left = a.slice(1).split(".").map(Number);
+  const right = b.slice(1).split(".").map(Number);
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const diff = (left[i] ?? 0) - (right[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
 function gitSync(opts) {
   const result = { mode: opts.channel ? `channel:${opts.channel}` : `ref:${opts.ref}`, from: null, to: null, target: null, actions: [] };
   const head = git(opts.kitDir, ["rev-parse", "HEAD"]);
@@ -277,10 +290,10 @@ function gitSync(opts) {
   if (opts.channel === "main") {
     target = "origin/main";
   } else if (opts.channel === "stable") {
-    const tags = git(opts.kitDir, ["tag", "-l", "v*", "--sort=-v:refname"]);
+    const tags = git(opts.kitDir, ["tag", "-l", "v*"]);
     if (!tags.ok) throw new Error(`git tag failed: ${failText(tags)}`);
-    target = tags.stdout.split("\n").map((t) => t.trim()).find(Boolean);
-    if (!target) throw new Error("no v* tags found for the stable channel");
+    target = tags.stdout.split("\n").filter((tag) => RELEASE_TAG_RE.test(tag)).sort(compareReleaseTags).at(-1);
+    if (!target) throw new Error("no numeric v* release tags found for the stable channel");
   } else if (SHA_RE.test(opts.ref)) {
     target = opts.ref;
     if (!git(opts.kitDir, ["cat-file", "-e", `${target}^{commit}`]).ok) {
@@ -548,7 +561,7 @@ function updateCompanion(opts, row, summary) {
   const dirty = git(row.path, ["status", "--porcelain"]);
   if (!dirty.ok || dirty.stdout) {
     row.status = "skipped-dirty";
-    summary.warnings.push(`${row.repo}: skipped: ${dirty.ok ? "uncommitted changes" : failText(dirty)}; update it by hand (UPDATE.md step 4)`);
+    summary.warnings.push(`${row.repo}: skipped: ${dirty.ok ? "uncommitted changes" : failText(dirty)}; update it by hand (UPDATE.md#manual-recovery)`);
     return;
   }
   const steps = COMPANION_STEPS[row.repo];
@@ -610,6 +623,20 @@ function updateCompanion(opts, row, summary) {
 }
 
 // ---------- Check only ----------
+
+// kit_check_updates accepts optional values, but rejects nulls. Report only known installations.
+function kitCheckUpdates({ kit, workflows, drift }) {
+  return {
+    installedRelease: typeof kit.release === "string" ? kit.release : undefined,
+    installedRef: RELEASE_TAG_RE.test(kit.tag) ? kit.tag : kit.sha ?? undefined,
+    workflowVersions: Object.fromEntries(
+      workflows.filter((w) => w.name && Number.isFinite(w.installedVersion)).map((w) => [w.name, w.installedVersion]),
+    ),
+    installedRepos: Object.fromEntries(
+      drift.filter((d) => SHA_RE.test(d.installed)).map((d) => [camel(d.repo), d.installed]),
+    ),
+  };
+}
 
 function checkOnly(opts, warnings) {
   const head = git(opts.kitDir, ["rev-parse", "HEAD"]);
@@ -739,6 +766,7 @@ function main() {
     try {
       Object.assign(report, checkOnly(opts, report.warnings));
       report.drift = driftReport(opts, report.warnings);
+      if (opts.json) report.kitCheckUpdates = kitCheckUpdates(report);
     } catch (err) {
       Object.assign(report, { message: `check failed: ${err.message}`, result: "error", exitCode: 2 });
     }
