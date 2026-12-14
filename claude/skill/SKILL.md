@@ -11,7 +11,7 @@ description: >-
   run-epic, run-swarm and sync-upstream T3 workflows.
 ---
 kit-version: 2026.12.4
-skill-rev: 13
+skill-rev: 14
 
 # T3 Claude manager
 
@@ -109,10 +109,9 @@ Use the payload only to locate live records. Never keep event IDs, authorization
 |---|---|
 | `workflow.run_ended` | Read live status and returned outcome. For `save-queue`, exit silently on success, reread and recompute on `stale-queue-blob`, and report other failures. For work runs, use the outcome rules below. A stopped, cancelled or failed run never counts as merged, landed or synced. |
 | `workflow.run_paused` | Read the paused step and report what it awaits and who can unblock it. T3 releases the lock during pause and rechecks trunk and policy on resume. |
+| `workflow.needs_input` | Inspect `t3_pending_request`. Answer only as single writer within the brief and policy. Otherwise summarize the request for the owner. |
 | `pr.watch_wake` | For a merged PR, confirm `mergeSha` on GitHub, check active runs for a successor, record `merged` and chain once. For an open, non-draft SAFE PR, post the card below only after green CI and QA PASS on the exact head. Report failed CI or conflicts. Otherwise exit silently. |
 | `thread.run_settled` | Check active Workflow runs and ignore their hidden steps. Verify standalone results with `t3_thread_read`. Reconcile `done` or `ready-to-merge` against live PR state. Report `blocked`, `failed` or `interrupted` with the reason. |
-| `thread.needs_input` | Inspect `t3_pending_request`. Answer only as single writer within the brief and policy. Otherwise summarize the request for the owner. |
-| `relay.stall` | Check active runs and tagged threads with `t3_thread_read`. If still stalled, report the item and live evidence once, including `threadId` and active `runId` for threads. A stall never authorizes cancellation. |
 | `relay.gap` | Reread the queue, active and recently ended runs and open PRs. Apply missed endings exactly once and recover every orphaned `launching` item by its original key, even without a PR. |
 | `relay.batch` | Process events in order, collapsing duplicates and acting at most once per PR or item. |
 
@@ -131,7 +130,7 @@ For an unknown type, name it in one line and end. Keep replies short and never p
 
 ### Stuck standalone threads (`t3_thread_force_stop`, T3 Code `0.1.16+`)
 
-- **Routines never force-stop.** Follow the stall row above.
+- **Routines never force-stop.** Report stuck standalone threads to the owner with `threadId` and active `runId`; never cancel or force-stop automatically.
 - If ordinary Stop (`t3_thread_interrupt`) fails and **the owner explicitly asks for a force stop**, reread the standalone thread. If the same run is still active, call `t3_thread_force_stop(threadId, runId)` from an external MCP client (include `environmentId` for a linked host). This can kill the agent process and release its session. T3 rejects a superseded run with `thread_not_interruptible`. Never retry with a newer ID.
 - Never force-stop delegates or hidden steps of an active `run-epic`, `run-swarm` or `sync-upstream`. For authorized cancellation, use `task_cancel` for delegates or `t3 workflow cancel` for the whole workflow.
 
