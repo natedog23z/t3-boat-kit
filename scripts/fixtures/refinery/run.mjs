@@ -8,7 +8,7 @@
 // "seed" clone that pushes the baseline to main, a "refinery" clone the script runs in, and one
 // clone per worker that pushes its slice to refs/heads/t3-swarm/w1/run1/<slice>/a1. Git runs with an
 // isolated config (no global or system config), so your identity, hooks and signing settings are
-// never used. Covers docs/plans/swarm-mode-spec.md section 9 for Slice S1. Exits 1 on any failure.
+// never used. Covers docs/archive/swarm-mode-spec-v1.md section 9 for Slice S1. Exits 1 on any failure.
 
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";

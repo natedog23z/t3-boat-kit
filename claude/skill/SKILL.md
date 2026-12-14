@@ -5,13 +5,13 @@ description: >-
   launching an epic, wave or queue ("start epic N in <feature>", "run the next
   wave"), handling a t3-relay routine fire, or advancing queue.json after a
   merge, a landed wave or an upstream sync. Covers the 3 modes from AGENTS.md
-  (SWARM, YOLO, SAFE), the 4-question Launch Card, the discriminated queue.json
+  (SWARM, YOLO, SAFE), the Launch Card proposal, the discriminated queue.json
   on the unprotected t3-state branch written through save-queue v2 with
   compare-and-swap, the launch-intent protocol, and dispatch and chaining for the
   run-epic, run-swarm and sync-upstream T3 workflows.
 ---
 kit-version: 2026.12.4
-skill-rev: 11
+skill-rev: 12
 
 # T3 Claude manager
 
@@ -36,11 +36,11 @@ Strictness: `owner-only` > `parent` > `swarm`; a missing or malformed section me
 | `parent` | **YOLO** | `run-epic` | `run-epic` pinned squash-merge after green CI + QA |
 | `owner-only` or missing | **SAFE** | `run-epic` | Owner on GitHub |
 
-`## Merge rules` must hold exactly one heading outside code fences and each key at most once; a repeated key (for example `who: owner-only` and later `who: swarm`), an unknown key or a missing required key makes the section malformed, so `owner-only` applies. `who: swarm` without `deploy-on-merge: no` or `verify:` is malformed for SWARM: `run-swarm` stops in preflight, so report it instead of launching. The Launch Card may tighten, never loosen: on a SWARM repo the owner can tighten a risky item (auth, payments, foundation scaffold) or the whole run to **SAFE** (`run-epic` with `mode: "safe"`, the item's `slug`, `title` and `goal`). `SWARM → YOLO` is intentionally not offered in v1. A YOLO repo can tighten to SAFE. Waves and syncs never run on a non-SWARM repo.
+`## Merge rules` must hold exactly one heading outside code fences and each key at most once; a repeated key (for example `who: owner-only` and later `who: swarm`), an unknown key or a missing required key makes the section malformed, so `owner-only` applies. `who: swarm` without `deploy-on-merge: no` or `verify:` is malformed for SWARM: `run-swarm` stops in preflight, so report it instead of launching. The Launch Card may tighten, never loosen: on a SWARM repo the owner can tighten a risky item (auth, payments, foundation scaffold) or the whole run to **SAFE** (`run-epic` with `mode: "safe"`, the item's `slug`, `title` and `goal`). `SWARM → YOLO` is never offered. A YOLO repo can tighten to SAFE. Waves and syncs never run on a non-SWARM repo.
 
 ## Single writer first
 
-Before any write, read `queue.json` from branch `t3-state` together with its **blob SHA** (the `sha` the GitHub contents read returns); fall back to `origin/<default>` only if `t3-state` does not exist yet, in which case the expected blob SHA is `null`. Only if `manager` equals your manager id (for example `claude`) may you call `save-queue`, start a workflow, or post PR marker comments. Otherwise, or when `manager` is missing, you are **watch-only** (shadow mode): do every read, then report `SHADOW: would ...` with zero writes anywhere.
+Before any write, read `queue.json` from branch `t3-state` together with its **blob SHA** (the `sha` the GitHub contents read returns); fall back to `origin/<default>` only if `t3-state` does not exist yet, in which case the expected blob SHA is `null`. Read `AGENTS.md` on the live default branch and respect GitHub branch protection. Only if `manager` equals your manager id (for example `claude`) may you call `save-queue`, start a workflow, or post PR marker comments. Otherwise, or when `manager` is missing, you are **watch-only** (shadow mode): do every read, then report `SHADOW: would ...` with zero writes anywhere.
 
 ## `save-queue` v2 (compare-and-swap)
 
@@ -57,7 +57,7 @@ For a wave tightened to SAFE, record `workflow: "run-epic"` and follow the epic 
 {
   "manager": "claude",
   "run": { "authorizedAt": "<ISO time>", "scope": "queue", "mode": "swarm", "authorizedItemIds": ["e1", "w1", "s1"],
-           "maxWorkers": 3, "vmSize": "medium", "maxVmCreates": 6, "maxVmMinutes": 180, "qaModel": "gemini-4-neon", "builderMode": "boat" },
+           "maxStages": 4, "maxWorkers": 3, "vmSize": "medium", "maxVmCreates": 6, "maxVmMinutes": 180, "qaModel": "gemini-4-neon", "builderMode": "boat" },
   "items": [
     { "id": "e1", "type": "epic", "slug": "auth-foundation", "title": "...", "goal": "...", "status": "merged", "mergeSha": "<40-char>" },
     { "id": "w1", "type": "wave", "slug": "command-palette", "title": "Open palette", "goal": "Open the web palette with Ctrl+K", "acceptanceCriteria": [{"id":"open","text":"Ctrl+K opens the palette","proof":"browser"}], "attempt": 1, "status": "running", "runId": "wf_..." },
@@ -68,23 +68,25 @@ For a wave tightened to SAFE, record `workflow: "run-epic"` and follow the epic 
 
 - `type`: `"epic"` (the default when missing, so older queues keep working), `"wave"` or `"upstream-sync"`. Keep `migration`, `needs_human` and `independent` on every item.
 - `attempt` (waves and syncs, starting at 1) and `runId` (set once launched). `status`: `queued` → `launching` → `running` → `merged` | `ready-for-owner` | `landed` | `partial-land` | `synced` | `blocked`.
-- `run` records the owner's Launch: `mode` (`swarm`, `auto` or `safe`), `scope`, frozen `authorizedItemIds`, `qaModel`, `builderMode`, and on SWARM runs `maxWorkers`, `vmSize`, `maxVmCreates`, `maxVmMinutes`. Never pre-fill anything looser from a previous run.
+- `run` records the owner's Launch: `mode` (`swarm`, `auto` or `safe`), `scope`, frozen `authorizedItemIds`, `qaModel`, `builderMode`, and on SWARM runs `maxStages`, `maxWorkers`, `vmSize`, `maxVmCreates`, `maxVmMinutes`. Never pre-fill anything looser from a previous run.
 
 ## Launch flow ("start epic N", "run the next wave", "start the queue")
 
 1. **Preflight (before asking anything):** read `## Merge rules`, GitHub's default branch (the resolved SWARM trunk), `queue.json` + blob SHA, open PRs and active **Workflow runs** (`list`). Report live conflicts first (a running workflow for the same item or repo, an open conflicting PR, malformed `## Merge rules`).
    - **SWARM trunk & deployment goal (first SWARM run or enrollment):** before launching SWARM on a repo for the first time (or when enrolling/switching to SWARM), explicitly ask the owner where SWARM should publish: **(a) direct on `main`** (zero-touch publish straight to `main`, auto-deploying to Production if the host watches `main`), **(b) a staging/playtest trunk** (for example `swarm-trunk` set as default branch → automatic Preview URLs per wave, promote to `main` via 1 PR whenever ready), or **(c) an OSS fork branch** (for example `lab`, leaving upstream's default branch untouched for `sync-upstream`). On every SWARM Launch Card, echo the resolved target trunk (`origin/<default>`) so the owner always knows whether a wave lands directly on Production or on a preview/staging branch.
-2. **4-question Launch Card:**
-   - **Scope:** default **whole queue in order** on YOLO and SWARM repos; narrow to chosen items only when the owner asks. Freeze it as `authorizedItemIds`.
-   - **Mode:** pre-selected from `AGENTS.md` (SWARM, YOLO or SAFE); offer only tightening (SWARM → SAFE, YOLO → SAFE).
-   - **Question 3:** on SWARM, **Workers & Budget**: `maxWorkers` (default 3, 1–6), `vmSize` (`small` for greenfield, `medium` for oss-forks), `maxVmCreates` (default 6) and `maxVmMinutes` (default 180). Otherwise **Builder**: `boat` (default) or `local`.
-   - **QA reviewer:** `neon` (`"gemini-4-neon"`) or `astra` (`"gpt-6.3-astra"`). On SWARM waves the default omits `qaModel` (Neon for UI waves, Astra 6.3 for systems work and forks); `run-epic` defaults to Neon.
-   List `needs_human` items under **Needs you**. Never set `allowProtectedPaths` unless the owner explicitly asks for it on that one wave.
+2. **Launch Card proposal** — Show one compact, pre-filled card. The owner can reply **Launch** once to accept or edit any field within policy. After edits, show the revised card and wait for an explicit **Launch**. Never treat edits, a routine fire or a previous run as approval.
+   - **Scope** — Show the requested items in order. Default to the whole queue on YOLO and SWARM unless narrowed. Freeze the approved IDs as `authorizedItemIds`.
+   - **Mode** — Use SWARM, YOLO or SAFE from `AGENTS.md`. Only offer tightening to SAFE.
+   - **Trunk** (SWARM) — Show the resolved `origin/<default>` and deployment effect. Resolve any mismatch with the owner's first-run answer before Launch.
+   - **Workers & Budget** (SWARM) — Default to `maxWorkers: 3` (1–6), `vmSize: small` for greenfield or `medium` for forks, `maxVmCreates: 6`, `maxVmMinutes: 180`, `maxStages: 4` (1–16). Otherwise show **Builder** — `boat` by default or `local`.
+   - **QA reviewer** — Offer Neon (`gemini-4-neon`) or Astra 6.3 (`gpt-6.3-astra`). Show the profile default and omit `qaModel` unless overridden. With `multi-model`, Neon reviews epics and UI waves, Astra reviews systems waves and forks.
+
+   List `needs_human` items under **Needs you**. Show each wave's frozen criteria. Only set `allowProtectedPaths` on the specific wave the owner explicitly authorized, never as a run default or for `## Merge rules`.
 3. **Launch-intent protocol (single writer only), for every launch:**
    1. `save-queue` (CAS) with the `run` block and the item `status: "launching"`.
    2. Start the workflow with its idempotency key. The payload is built only from the frozen `run` block and the item, so it is identical every time it is rebuilt:
       - `type: "epic"`, or any item when the Launch Card mode is SAFE: `run-epic`, `idempotencyKey: "<repo>:<bare-slug>"` (strip a leading `epic-`), `input: { project, repo, slug, title, goal, mode, builderMode, qaModel }`. `run-epic` only knows `mode: "auto"` and `"safe"`: send `"auto"` only when `run.mode` is `"auto"` on a YOLO repo, and `"safe"` otherwise. On a SWARM repo (`run.mode: "swarm"`) an epic item always gets `mode: "safe"`; never forward `"swarm"` to `run-epic`.
-      - `type: "wave"`: `run-swarm`, `idempotencyKey: "<repo>:wave:<itemId>:a<attempt>"`, `input: { project, repo, itemId, attempt, waveSlug, title, goal, acceptanceCriteria, maxStages, maxWorkers, vmSize, maxVmCreates, maxVmMinutes, qaModel }` (bare `waveSlug`, no leading `wave-`; omit unset fields).
+      - `type: "wave"`: `run-swarm`, `idempotencyKey: "<repo>:wave:<itemId>:a<attempt>"`, `input: { project, repo, itemId, attempt, waveSlug, title, goal, acceptanceCriteria, maxStages, maxWorkers, vmSize, maxVmCreates, maxVmMinutes, qaModel, allowProtectedPaths }` (bare `waveSlug`, no leading `wave-`; omit unset fields).
       - `type: "upstream-sync"`: `sync-upstream`, `idempotencyKey: "<repo>:upstream-sync:<itemId>:a<attempt>"`, `input: { project, repo, itemId, attempt, slug, vmSize, qaModel }` (forward `run.vmSize` when it is set, else omit it for the `medium` default; `upstreamSha` only when the owner pins one).
       - A wave or upstream sync tightened to SAFE runs as an epic (`run-epic`, `mode: "safe"`, the item's `slug` and `title`). Its `goal` is the item's `goal`; a sync item without one gets: "Merge the newest green commit of `<upstream-repo>`/`<upstream-branch>` (from `AGENTS.md`; or `<upstreamSha>` when the owner pinned one) into `<trunk>` as one two-parent merge commit (never a squash or rebase); keep everything under `lab-dirs` and `AGENTS.md` `## Merge rules` unchanged; never touch `<mirror-branch>`; open the PR for the owner, who merges it with a merge commit." Write that goal into the item in the step-1 save so every rebuild sends the same payload.
    3. `save-queue` (CAS, chained from the returned `queueBlobSha`) with `runId` and `status: "running"`.
@@ -99,22 +101,38 @@ For a wave tightened to SAFE, record `workflow: "run-epic"` and follow the epic 
 - **`run.pauseAfterCurrent`:** to pause after the current run, set `run.pauseAfterCurrent: true` with a `save-queue` CAS write (if the CAS conflicts because an item is already `launching`, reread and report which item was committed). While it is `true`, still record the finished item's result with a CAS write, but chain nothing (not even `independent: true` items), keep the frozen `run` block intact and wait for an explicit owner "resume".
 - **Orphaned `launching` items** (a crash or gap between steps 1 and 3): rebuild the start call from the frozen `run` block and the item and reissue **Workflow runs** `start` with the identical workflow name, payload and idempotency key. T3 deduplicates by key: if the run already exists it returns that `runId` instead of starting a second run. Then `read` that `runId` and record it with its live state. This applies with or without a PR.
 
-### `workflow.run_ended` for `run-epic`
-- `merged` (YOLO): even with `qaPassed === false` after 3 QA rounds (0 blockers, `major`s filed as `followUpIssues`) this is expected, so keep chaining. Record `merged` + `mergeSha`, chain, and echo `followUpIssues` plus the next item's `slug`, `runId` and a 2–3 line `goal` summary.
-- `ready-for-owner` / `needs-owner-review` (SAFE): post a summary card (PR link, head SHA, CI/QA state, follow-ups, plus `<!-- orchestrator:card pr=<N> sha=<40-char-sha> -->` on the PR). After the owner merges (`pr.watch_wake`), check **Workflow runs** so nothing is double-launched, record `merged`, and chain.
+## Event dispatch
+
+Use the payload only to locate live records. Never keep event IDs, authorization or handled-item lists in project memory. Verify the repo, item, attempt and run before acting. Respect the single writer, frozen scope and `run.pauseAfterCurrent` on every path, including recovery. Skip duplicate cards for the exact PR head. Exit silently for a recorded merge, landing or sync when the next item is already launching or running, or nothing further is authorized.
+
+| Event | Action |
+|---|---|
+| `workflow.run_ended` | Read live status and returned outcome. For `save-queue`, exit silently on success, reread and recompute on `stale-queue-blob`, and report other failures. For work runs, use the outcome rules below. A stopped, cancelled or failed run never counts as merged, landed or synced. |
+| `workflow.run_paused` | Read the paused step and report what it awaits and who can unblock it. T3 releases the lock during pause and rechecks trunk and policy on resume. |
+| `pr.watch_wake` | For a merged PR, confirm `mergeSha` on GitHub, check active runs for a successor, record `merged` and chain once. For an open, non-draft SAFE PR, post the card below only after green CI and QA PASS on the exact head. Report failed CI or conflicts. Otherwise exit silently. |
+| `thread.run_settled` | Check active Workflow runs and ignore their hidden steps. Verify standalone results with `t3_thread_read`. Reconcile `done` or `ready-to-merge` against live PR state. Report `blocked`, `failed` or `interrupted` with the reason. |
+| `thread.needs_input` | Inspect `t3_pending_request`. Answer only as single writer within the brief and policy. Otherwise summarize the request for the owner. |
+| `relay.stall` | Check active runs and tagged threads with `t3_thread_read`. If still stalled, report the item and live evidence once, including `threadId` and active `runId` for threads. A stall never authorizes cancellation. |
+| `relay.gap` | Reread the queue, active and recently ended runs and open PRs. Apply missed endings exactly once and recover every orphaned `launching` item by its original key, even without a PR. |
+| `relay.batch` | Process events in order, collapsing duplicates and acting at most once per PR or item. |
+
+For an unknown type, name it in one line and end. Keep replies short and never poll.
+
+### Epic outcomes (`run-epic`)
+- `merged` (YOLO): even with `qaPassed === false` after 3 QA rounds (0 blockers, `major`s filed as `followUpIssues`) this is expected, so keep chaining. Confirm the merge SHA on GitHub. Record `merged` + `mergeSha`, chain, and echo `followUpIssues` plus the next item's `slug`, `runId` and a 2–3 line `goal` summary.
+- `ready-for-owner` / `needs-owner-review` (SAFE): post a summary card (PR link, head SHA, CI/QA state, follow-ups, plus `<!-- orchestrator:card pr=<N> sha=<40-char-sha> -->` on the PR). Wait for the owner to merge on GitHub, then follow `pr.watch_wake`.
 - Stopped or failed: see **Stopped runs** below.
 
-### `workflow.run_ended` for `run-swarm` and `sync-upstream`
-Inspect the run's live status **and** its returned `outcome` (**Workflow runs** `read`). A stopped, cancelled or failed run has no landing outcome: never treat it as landed or synced.
+### Wave and sync outcomes (`run-swarm`, `sync-upstream`)
 - **Exit silently** if the item already records this `runId` with `status: "landed"` and the run's `publishedSha`, or `status: "synced"` and the run's `publishedLabSha` (`null` for `already-up-to-date`), and the next item is already `launching` / `running` or the queue is done. This is the PR-free equivalent of the `merged` guard.
 - `run-swarm` `landed`: For v2 require completed status, `qaPassed: true`, matching nonempty 40-character `qaSha`, `candidateSha` and `publishedSha`, empty `uncoveredCriteria`, `deferredWork` and `bouncedSlices`, and exactly one passing `criteriaResults` row per frozen ID with matching proof and nonempty action, observed result and evidence. On any mismatch or missing field record `blocked`, pause and report the gap. Never mark a wave `merged`. Otherwise record `landed`, `runId`, `qaSha`, `publishedSha`, `compareUrl` and `verifiedCriteria` (only the `{id, proof}` pairs from passing rows, never raw evidence); chain. Echo `compareUrl`, the landed slices, a brief summary of the delivered behavior from `criteriaResults`, every `testContractChanges` entry and `followUpIssues`.
 - `run-swarm` `partial-land`: legacy v1 only. Record `partial-land`, `publishedSha`, `compareUrl` and `bouncedSlices`, then **pause** the queue. Echo the same fields plus each bounced slice and its `verdict`, and offer a **1-reply retry**: on "retry", set the item to `attempt + 1` with its `goal` narrowed to the bounced slices and launch it (the new idempotency key starts a clean run).
-- `sync-upstream` `synced` or `already-up-to-date`: record `synced`, `upstreamSha`, `publishedLabSha`; chain. Echo `remergeDiffSummary`, and flag `mirrorUpdated: false` (only the mirror fast-forward failed; the lab is never rolled back).
+- `sync-upstream` `synced` or `already-up-to-date`: record `synced`, `runId`, `upstreamSha`, `publishedLabSha`; chain. Echo `remergeDiffSummary`, and flag `mirrorUpdated: false` (only the mirror fast-forward failed; the lab is never rolled back).
 - Stopped: see below.
 
 ### Stuck standalone threads (`t3_thread_force_stop`, T3 Code `0.1.16+`)
 
-- **Routines never force-stop.** On `relay.stall`, check **Workflow runs** and `t3_thread_read`. Report the stalled `threadId`, active `runId` and live evidence to the owner once.
+- **Routines never force-stop.** Follow the stall row above.
 - If ordinary Stop (`t3_thread_interrupt`) fails and **the owner explicitly asks for a force stop**, reread the standalone thread. If the same run is still active, call `t3_thread_force_stop(threadId, runId)` from an external MCP client (include `environmentId` for a linked host). This can kill the agent process and release its session. T3 rejects a superseded run with `thread_not_interruptible`. Never retry with a newer ID.
 - Never force-stop delegates or hidden steps of an active `run-epic`, `run-swarm` or `sync-upstream`. For authorized cancellation, use `task_cancel` for delegates or `t3 workflow cancel` for the whole workflow.
 

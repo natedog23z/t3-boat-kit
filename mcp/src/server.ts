@@ -140,15 +140,15 @@ async function findSkill(
   name: string,
   surface: "auto" | Surface,
 ): Promise<{ skill: SkillEntry | undefined; available: SkillEntry[] }> {
+  // Within each surface, prefer the declared name to a directory alias.
+  const match = (skills: SkillEntry[]) =>
+    skills.find((s) => s.name === name) ?? skills.find((s) => s.path.split("/").at(-2) === name);
   const claude = surface === "t3" ? [] : await loadClaudeSkills(source, resolved);
-  const t3 = surface === "claude" ? [] : await loadT3Skills(source, resolved);
-  const available = [...claude, ...t3];
-  const dirName = (s: SkillEntry) => s.path.split("/").at(-2);
-  const skill =
-    available.find((s) => s.name === name) ??
-    // Directory names work as aliases (e.g. "skill" for claude/skill/SKILL.md).
-    available.find((s) => dirName(s) === name);
-  return { skill, available };
+  const skill = match(claude);
+  if (skill || surface === "claude") return { skill, available: claude };
+
+  const t3 = await loadT3Skills(source, resolved);
+  return { skill: match(t3), available: [...claude, ...t3] };
 }
 
 export function createKitServer(options: KitServerOptions): McpServer {

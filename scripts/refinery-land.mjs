@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SWARM Refinery: the single deterministic writer that lands worker slices onto a wave's
 // candidate ref and publishes the verified candidate to trunk with one compare-and-swap push.
-// Zero dependencies; Node >= 23.6. See docs/plans/swarm-mode-spec.md section 5.
+// Zero dependencies; Node >= 23.6. See docs/archive/swarm-mode-spec-v1.md section 5.
 //
 //   node scripts/refinery-land.mjs <subcommand> [flags]      (or --input <json-file> with camelCase keys)
 //

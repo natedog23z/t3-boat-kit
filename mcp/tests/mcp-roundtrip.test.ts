@@ -22,11 +22,13 @@ describe("MCP round trip (local kit)", () => {
   let cleanup: () => Promise<void>;
   let close: () => Promise<void>;
   let client: Client;
+  let source: LocalKitSource;
 
   before(async () => {
     const kit = await writeKit(fullKit());
     cleanup = kit.cleanup;
-    const dev = await startDevServer({ source: new LocalKitSource({ root: kit.root }) });
+    source = new LocalKitSource({ root: kit.root });
+    const dev = await startDevServer({ source });
     close = dev.close;
     client = await connectClient(`${dev.url}/mcp`);
   });
@@ -65,7 +67,7 @@ describe("MCP round trip (local kit)", () => {
     assert.equal(data.channel, "stable");
     assert.deepEqual(data.claudeSkills.map((s: { name: string }) => s.name), ["t3-claude-manager", "claude-helper"]);
     assert.equal(data.claudeSkills[0].kitVersion, "2026.12.4");
-    assert.equal(data.claudeSkills[0].skillRev, "11");
+    assert.equal(data.claudeSkills[0].skillRev, "12");
     assert.equal(data.claudeSkills[0].description, "Use when you are a Claude manager project for a repo in the T3 Boat workflow.");
     assert.deepEqual(data.t3Skills.map((s: { name: string }) => s.name).sort(), ["mac-browser-computer-use"]);
     assert.deepEqual(
@@ -86,7 +88,7 @@ describe("MCP round trip (local kit)", () => {
     assert.equal(meta.surface, "claude");
     assert.equal(meta.path, "claude/skill/SKILL.md");
     assert.equal(meta.kitVersion, "2026.12.4");
-    assert.equal(meta.skillRev, "11");
+    assert.equal(meta.skillRev, "12");
     assert.equal(meta.ref, "local");
     assert.equal(textOf(result, 1), CLAUDE_SKILL);
 
@@ -97,6 +99,20 @@ describe("MCP round trip (local kit)", () => {
     // surface "claude" does not search T3 skills.
     const wrongSurface = await client.callTool({ name: "kit_get_skill", arguments: { name: "mac-browser-computer-use", surface: "claude" } });
     assert.equal(wrongSurface.isError, true);
+  });
+
+  test("auto only reads T3 skills after a Claude miss", async (t) => {
+    const lists = t.mock.method(source, "listDir");
+    const reads = t.mock.method(source, "readFile");
+    const lookup = (name: string) => client.callTool({ name: "kit_get_skill", arguments: { name, surface: "auto" } });
+    const manager = await lookup("t3-claude-manager");
+    assert.equal(textOf(manager, 1), CLAUDE_SKILL);
+    assert.ok(!lists.mock.calls.some(({ arguments: [, dir] }) => dir === "skills"));
+    assert.ok(!reads.mock.calls.some(({ arguments: [, file] }) => file.startsWith("skills/")));
+
+    const t3 = await lookup("mac-browser-computer-use");
+    assert.equal(JSON.parse(textOf(t3, 0)).surface, "t3");
+    assert.ok(lists.mock.calls.some(({ arguments: [, dir] }) => dir === "skills"));
   });
 
   test("kit_get_skill on an unknown name lists available skills", async () => {
@@ -262,11 +278,34 @@ describe("MCP round trip against this repository's own checkout", () => {
       assert.deepEqual(data.t3Skills.map((s: { name: string }) => s.name), ["mac-browser-computer-use"]);
       assert.deepEqual(data.prompts.map((p: { name: string }) => p.name).sort(), Object.keys(PROMPTS));
       const manager = data.claudeSkills.find((s: { name: string }) => s.name === "t3-claude-manager");
-      assert.equal(manager?.skillRev, "11");
+      assert.equal(manager?.skillRev, "12");
+      const skill = textOf(await client.callTool({ name: "kit_get_skill", arguments: { name: manager.name } }), 1);
+      assert.match(skill, /Launch Card proposal/);
+      assert.match(skill, /verifiedCriteria/);
+      assert.match(skill, /t3_thread_force_stop/);
+      const events = [
+        "workflow.run_ended", "workflow.run_paused", "pr.watch_wake", "thread.run_settled",
+        "thread.needs_input", "relay.stall", "relay.gap", "relay.batch",
+      ];
+      for (const event of events) assert.ok(skill.includes(`| \`${event}\` |`), event);
       for (const name of Object.keys(PROMPTS)) {
-        const prompt = await client.callTool({ name: "kit_get_prompt", arguments: { name } });
-        assert.ok(textOf(prompt, 1).includes(`skill-rev: ${manager.skillRev}`), name);
-        assert.match(textOf(prompt, 1), /t3_thread_force_stop/, name);
+        const prompt = textOf(await client.callTool({ name: "kit_get_prompt", arguments: { name } }), 1);
+        if (name === "claude-readme") {
+          assert.ok(prompt.includes("./skill/SKILL.md"));
+          continue;
+        }
+        assert.ok(prompt.includes('kit_get_skill("t3-claude-manager")'), name);
+        assert.match(prompt, /watch-only/, name);
+        assert.match(prompt, /expectedQueueBlobSha/, name);
+        assert.match(prompt, /force.stop/, name);
+        for (const event of events) assert.ok(!prompt.includes(event), `${name} duplicates ${event}`);
+        if (name === "routine-prompt") {
+          assert.match(prompt, /<routine-fire-payload>/);
+          assert.match(prompt, /kitCheckUpdates/);
+        } else {
+          assert.match(prompt, /Standalone/);
+          assert.match(prompt, /explicit owner "Launch"/);
+        }
       }
       const versions = new Map(data.workflows.map((w: { name: string; version: number }) => [w.name, w.version]));
       assert.equal(versions.get("run-epic"), 5, "run-epic v5 present in real manifest");

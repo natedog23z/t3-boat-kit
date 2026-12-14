@@ -1,32 +1,23 @@
 # Update Runbook (`t3-boat-kit`)
 
-**The one command:** on the always-on Mac, with no epic or Boat VM running:
+**The one command:** on the always-on Mac, with no active or paused workflow and no Boat VM:
 
 ```bash
 /opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --channel stable --all
 # or pin an exact commit: ... sync.mjs --ref <40-char-sha> --all
 ```
 
-It moves the kit to the newest `v*` release tag, installs workflows and skills, and moves each drifted companion repo (`t3boat`, `t3-relay`, `t3-board`) to its `versions.json` pin: install when the lockfile changed, run its tests, roll back to the old SHA if they fail, restart the `t3-relay` LaunchAgent (`--no-restart` to skip), and print next actions for `t3boat` (toggle it in T3 **Settings → Tools**) and `t3-board` (`vercel deploy --prod`). A companion checkout with uncommitted changes is skipped, never overwritten. Add `--dry-run` to preview, or run `sync.mjs --check-only --json` to see the installed kit SHA/tag, workflow versions and repo drift without changing anything.
+It moves the kit to the latest numeric release tag, installs workflows and skills, and moves each drifted companion repo (`t3boat`, `t3-relay`, `t3-board`) to its `versions.json` pin: install when the lockfile changed, run its tests, roll back to the old SHA if they fail, restart the `t3-relay` LaunchAgent (`--no-restart` to skip), and print next actions for `t3boat` (toggle it in T3 **Settings → Tools**) and `t3-board` (`vercel deploy --prod`). A companion checkout with uncommitted changes is skipped, never overwritten. Add `--dry-run` to preview, or run `sync.mjs --check-only --json` to see the installed kit SHA/tag, workflow versions and repo drift without changing anything.
 
 **You hear about updates automatically:** the Chief of Staff's 07:00 daily check calls `kit_check_updates` and posts a 3-line **Kit update available** note (what changed + the command above) only when something new ships. **Optional hands-off updates:** `scripts/install-sync-agent.sh` installs a LaunchAgent that runs `sync.mjs --channel stable --all --if-idle` daily at 05:00 (`--hour`/`--minute` to change it, `--uninstall` to remove it; log: `~/Library/Logs/t3-kit-sync.log`); a day with active work is skipped and retried the next day.
 
-The rest of this runbook is the careful, step-by-step version.
+## Check for updates
 
-The kit has three update surfaces. Only the second and third need you.
+Pass the `kitCheckUpdates` object from `sync.mjs --check-only --json` directly to `kit_check_updates`. It includes the installed release and ref when known, workflow versions and companion HEADs. The response lists changed areas and the command to sync. Stable compares numeric tag segments, so `v1.10` follows `v1.9` and `v-test` is ignored.
 
-| Surface | How it updates | You do |
-|---|---|---|
-| **Claude skill and prompts** (`t3-claude-manager`, project instructions, routine prompt, workflow contracts) | Live from **`t3-kit-mcp`**: `https://<kit-mcp-host>/mcp` serves the `stable` channel (newest `v*` release tag); `?channel=main` serves `main` on every push. | Nothing. No re-uploads. (Standalone projects without `t3-kit-mcp`: re-upload [claude/skill/SKILL.md](./claude/skill/SKILL.md) and re-paste [claude/project-instructions.md](./claude/project-instructions.md) when `skill-rev` changes.) |
-| **Local workflows and skills** (`~/.t3/workflows/*.ts`; `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`) | One command: `scripts/sync.mjs`. | Steps 1–3 below. |
-| **Companion repos** (`t3boat`, `t3-relay`, `t3-board`) | Pinned SHAs in [versions.json](./versions.json). | `sync.mjs --all`, or step 4 by hand when `sync.mjs` reports drift. |
+The [Claude bootstrap](./claude/project-instructions.md) loads the current skill from `t3-kit-mcp` on each thread. Standalone projects re-upload [the skill](./claude/skill/SKILL.md) when `skill-rev` changes. When migrating from the older full instructions, replace the pasted project and [routine](./claude/routine-prompt.md) text once so old rules cannot override the skill.
 
-Run this on the always-on Mac where T3 Code runs when the human asks:
-> *"Follow `~/t3-workflow/repos/t3-boat-kit/UPDATE.md` to update to `<40-char-sha>`."*
-
-Prefer an explicit **40-character lowercase hex commit SHA** (`^[0-9a-f]{40}$`) or a dated release tag; `--channel stable` (newest `v*` tag) is fine too. Never update to a floating branch on a subscriber machine.
-
-To see whether you are behind, ask any Claude Project with `t3-kit-mcp` to call `kit_check_updates` with what `sync.mjs --check-only --json` reports: `installedRef` (the kit tag or SHA), `installedRelease`, `workflowVersions` (`{ "run-epic": 3, "save-queue": 1 }`) and `installedRepos` (`{ "t3boat": "<sha>", "t3Relay": "<sha>", "t3Board": "<sha>" }`). It returns `upToDate`, `latestRef`, `latestRelease`, `latestRepos`, `outdatedRepos`, `outdatedWorkflows`, `newWorkflows`, `changedAreas` and a one-line `syncCommand`.
+For an agent-assisted update, follow steps 1–4 on the always-on Mac. Use stable or pin a release tag or 40-character lowercase commit SHA. Never update a subscriber machine to a floating branch.
 
 ## 1. Clean tree and preview
 
@@ -52,17 +43,17 @@ Show the human the `CHANGELOG.md` entry and the diff of `workflows/`, `skills/` 
 
 ```bash
 cd ~/t3-workflow/repos/t3-boat-kit
-/opt/homebrew/bin/node scripts/sync.mjs --ref "<40-char-sha>" --dry-run   # preview
-/opt/homebrew/bin/node scripts/sync.mjs --ref "<40-char-sha>"
-# or follow the newest release tag: /opt/homebrew/bin/node scripts/sync.mjs --channel stable
+/opt/homebrew/bin/node scripts/sync.mjs --ref "<40-char-sha>" --all --dry-run   # preview
+/opt/homebrew/bin/node scripts/sync.mjs --ref "<40-char-sha>" --all
+# or follow the newest release tag: /opt/homebrew/bin/node scripts/sync.mjs --channel stable --all
 ```
 
 What it does, in order:
 1. **Active-work gate (automatic).** It refuses (exit `1`) while any Boat sandbox exists (`~/t3boat-run/run-mcp.sh list`) or any T3 workflow run is `running`, `waiting` or `paused` (`t3 workflow list --status <s> --json`), and a check that errors fails closed. `--force` skips the gate: manual emergencies only.
-2. **Git.** Refuses a dirty checkout, fetches `origin`, and detaches at the given SHA or tag (or the newest `v*` tag / `origin/main` with `--channel`).
+2. **Git.** Refuses a dirty checkout, fetches `origin`, and detaches at the given SHA or tag (or the latest numeric release tag / `origin/main` with `--channel`).
 3. **Workflows.** Copies `workflows/*.ts` into `~/.t3/workflows/` (atomic temp file + rename, mode `0644`). If T3 uses a custom directory, set `T3CODE_WORKFLOWS` to the same path for sync and `--check-only`. T3 Code hot-reloads that folder without a restart. Your own workflows there are never touched.
 4. **Skills.** Symlinks each `skills/<name>` into `~/.agents/skills`, `~/.claude/skills` and `~/.codex/skills`; an existing non-symlink is reported `skipped`, never replaced.
-5. **Drift report.** Compares `~/t3-workflow/repos/{t3boat,t3-relay,t3-board}` `HEAD` with `versions.json`. Report only, unless `--all`, which does step 4 for you.
+5. **Drift report.** Compares `~/t3-workflow/repos/{t3boat,t3-relay,t3-board}` `HEAD` with `versions.json`. With `--all`, sync updates drifted companions and runs their tests. See [Manual recovery](#manual-recovery) for skipped or failed updates.
 
 Add `--json` for a machine-readable summary. Workflow runs already in flight keep the version they started with.
 
@@ -86,15 +77,43 @@ For daily cleanup, preview the plist with `scripts/install-sync-agent.sh --prune
 
 ## 3. Verify
 
+Check all four [manifest workflows](./workflows/manifest.json). Each must report `current`. Review any remaining companion drift.
+
 ```bash
-ls -l "${T3CODE_WORKFLOWS:-$HOME/.t3/workflows}"/{run-epic,save-queue}.ts
+ls -l "${T3CODE_WORKFLOWS:-$HOME/.t3/workflows}"/{run-epic,run-swarm,sync-upstream,save-queue}.ts
+/opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --check-only
 /opt/homebrew/bin/node -e 'const m=require(process.env.HOME+"/t3-workflow/repos/t3-boat-kit/workflows/manifest.json");console.log(m.workflows.map(w=>w.name+" v"+w.version).join(", "), "| minT3Version", m.minT3Version)'
 T3_BIN="$(command -v t3 || echo "$HOME/.t3/bin/t3")"; "$T3_BIN" --version   # >= manifest minT3Version and versions.json minVersions.t3
 ```
 
-## 4. Companion repos (only those `sync.mjs` reported as drifted)
+**Never overwrite or print:** `~/t3boat-run/run-mcp.sh`, `~/.config/t3-workflow/local.json`, `~/.config/t3-relay/routes.json`, `~/t3-workflow/repos/t3-relay/.env`, Vercel environment variables, or any macOS Keychain secret.
 
-`sync.mjs --all` runs these steps for you. Use them by hand when it skipped a dirty checkout or a repo failed and was rolled back.
+## 4. Health and expiry dates
+
+From the kit checkout, run `node scripts/health-check.mjs` for a read-only check of free disk space (25 GB minimum by default), relay dead letters and service state, credential dates, workflow and companion drift, and Boat sandboxes when T3 workflows are idle. Exit `0` means healthy and `1` means findings. Add `--json` for a structured report or `--skip-boat` to omit workflow activity and sandbox queries. For T3 Code `0.1.16+` scheduled tasks, `--gate` reverses those exits so healthy runs cost zero tokens (see [SETUP.md](./SETUP.md), Pillar 1h).
+
+For manual diagnostics, run the following commands.
+
+```bash
+~/t3boat-run/run-mcp.sh doctor
+SVC="$(/opt/homebrew/bin/node -e 'console.log(JSON.parse(require("fs").readFileSync(process.env.HOME+"/.config/t3-workflow/local.json","utf8")).boatKeychainService)')"
+security find-generic-password -s "$SVC" >/dev/null && echo "boat keychain ok"
+ls ~/.local/state/t3-relay/dead-letter.*.ndjson 2>/dev/null || echo "no dead letters"
+```
+
+Check the three dates in `~/.config/t3-workflow/local.json`:
+- Warn if `boatKeyIssuedAt` or `t3TokenIssuedAt` (365-day keys) has **≤ 30 days** left.
+- Warn if `t3ConnectGrantedAt` (30-day T3 Connect OAuth session used by every Claude Project) has **≤ 7 days** left; re-authorize the connector in Claude.ai and record the new date.
+
+### T3 workflow triage
+
+1. Find paused runs with `t3 workflow list --status paused`. Inspect the failing step with `t3 workflow show <run> --json`. If you see `"retired": true`, restore the run's workflow version before resuming.
+2. After fixing the cause, use `t3 workflow resume <run>`. To abandon the run and trigger cleanup, use `t3 workflow cancel <run>`.
+3. If `onEnd` exhausts its retries, inspect `t3 workflow store list run-epic/vms/` or `t3 workflow store list run-swarm/vms/`. Match the exact run ID, verify which recorded sandboxes still exist and remove only those belonging to the run. Keep the record until you confirm cleanup.
+
+## Manual recovery
+
+Use these steps only for a companion skipped or rolled back by `--all`. Resolve local edits with the owner first and confirm the host is still idle. Stop on any failure before restarting or deploying.
 
 Read the new pins, then update each repo whose `HEAD` differs:
 
@@ -133,28 +152,3 @@ Verify each matches `^[0-9a-f]{40}$`, then:
   vercel deploy --prod
   curl -s https://<your-board-domain>/api/health
   ```
-
-**Never overwrite or print:** `~/t3boat-run/run-mcp.sh`, `~/.config/t3-workflow/local.json`, `~/.config/t3-relay/routes.json`, `~/t3-workflow/repos/t3-relay/.env`, Vercel environment variables, or any macOS Keychain secret.
-
-## 5. Health and expiry dates
-
-From the kit checkout, run `node scripts/health-check.mjs` for a read-only check of free disk space (25 GB minimum by default), relay dead letters and service state, credential dates, workflow and companion drift, and Boat sandboxes when T3 workflows are idle. Exit `0` means healthy and `1` means findings. Add `--json` for a structured report or `--skip-boat` to omit workflow activity and sandbox queries. For T3 Code `0.1.16+` scheduled tasks, `--gate` reverses those exits so healthy runs cost zero tokens (see [SETUP.md](./SETUP.md), Pillar 1h).
-
-For manual diagnostics, run the following commands.
-
-```bash
-~/t3boat-run/run-mcp.sh doctor
-SVC="$(/opt/homebrew/bin/node -e 'console.log(JSON.parse(require("fs").readFileSync(process.env.HOME+"/.config/t3-workflow/local.json","utf8")).boatKeychainService)')"
-security find-generic-password -s "$SVC" >/dev/null && echo "boat keychain ok"
-ls ~/.local/state/t3-relay/dead-letter.*.ndjson 2>/dev/null || echo "no dead letters"
-```
-
-Check the three dates in `~/.config/t3-workflow/local.json`:
-- Warn if `boatKeyIssuedAt` or `t3TokenIssuedAt` (365-day keys) has **≤ 30 days** left.
-- Warn if `t3ConnectGrantedAt` (30-day T3 Connect OAuth session used by every Claude Project) has **≤ 7 days** left; re-authorize the connector in Claude.ai and record the new date.
-
-### T3 workflow triage
-
-1. Find paused runs with `t3 workflow list --status paused`. Inspect the failing step with `t3 workflow show <run> --json`. If you see `"retired": true`, restore the run's workflow version before resuming.
-2. After fixing the cause, use `t3 workflow resume <run>`. To abandon the run and trigger cleanup, use `t3 workflow cancel <run>`.
-3. If `onEnd` exhausts its retries, inspect `t3 workflow store list run-epic/vms/` or `t3 workflow store list run-swarm/vms/`. Match the exact run ID, verify which recorded sandboxes still exist and remove only those belonging to the run. Keep the record until you confirm cleanup.

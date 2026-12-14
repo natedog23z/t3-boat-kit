@@ -2,24 +2,7 @@
 
 *Single-source-of-truth setup guide for `natedog23z/t3-boat-kit`. Written for a coding agent (Claude Code, or Codex with computer-use) working alongside a human on macOS. Every path, flag and tool name here matches the kit at this commit and the companion repos pinned in [versions.json](./versions.json).*
 
----
-
-## Part 0: For the Human (2-Minute Overview)
-
-This runbook sets up an automated coding workflow driven from Claude:
-
-1. You ask your repo's **Claude Project** (on desktop, laptop or iPhone) to start an epic or a queue. Claude reads its rules live from **`t3-kit-mcp`**, shows a 3-question Launch Card, and waits for your **Launch**.
-2. Claude writes `queue.json` to the repo's unprotected `t3-state` branch with the T3 workflow **`save-queue`**, then starts the T3 workflow **`run-epic`** on your always-on Mac through the **T3 Connect** connector.
-3. `run-epic` plans, reviews, builds on a disposable [boat.dev](https://boat.dev) VM via `t3boat`, opens a Draft PR, runs independent QA (max 3 rounds), waits for CI, and then squash-merges pinned to the exact head SHA (**YOLO**, `who: parent`) or hands the PR to you (**SAFE**, `who: owner-only`). Its `onEnd` deletes every Boat VM it created.
-4. **`t3-relay`** forwards workflow events to the project's Claude **scheduled routine** (which chains the next epic in a fresh thread) and to **`t3-board`**, your Mission Control PWA on Vercel.
-
-**How to start:** on the always-on Mac where T3 Code runs, open Claude Code (or Codex with computer-use) and paste:
-
-> Read `https://github.com/natedog23z/t3-boat-kit/blob/<RELEASE_TAG>/SETUP.md` and set this workflow up on my Mac. Stop and tell me in one clear line whenever a step needs me, and follow every LOOK-AWAY secret rule.
-
-**What you need (your own accounts only; never share credentials):** an always-on Mac (Mac mini recommended), GitHub, a [boat.dev](https://boat.dev) account, Claude Max, AI providers in T3 Code (Claude + Antigravity for the default `multi-model` profile; `claude-codex` and `claude-only` also work), and Vercel. See [START-HERE.md](./START-HERE.md).
-
----
+See [START-HERE.md](./START-HERE.md) for prerequisites, the setup order and the steps that need your hands.
 
 ## Part 1: Ground Rules for the Coding Agent
 
@@ -137,14 +120,14 @@ chmod 600 ~/.config/t3-workflow/local.json
 /opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs
 ```
 
-`sync.mjs` checks for active work first (Boat sandboxes, running or waiting T3 workflow runs), copies `workflows/run-epic.ts` and `workflows/save-queue.ts` into `~/.t3/workflows/` (T3 hot-reloads that folder; your own workflows there are never touched), symlinks each `skills/<name>` into `~/.agents/skills`, `~/.claude/skills` and `~/.codex/skills` (an existing non-symlink is reported `skipped`, never replaced), and reports drift for `t3boat`, `t3-relay` and `t3-board` (all `missing` until Pillars 2, 4 and 5). Verify:
+`sync.mjs` checks for active work first (Boat sandboxes and running, waiting or paused T3 workflow runs), copies all four [manifest workflows](./workflows/manifest.json) into `~/.t3/workflows/` (T3 hot-reloads that folder; your own workflows there are never touched), symlinks each `skills/<name>` into `~/.agents/skills`, `~/.claude/skills` and `~/.codex/skills` (an existing non-symlink is reported `skipped`, never replaced), and reports drift for `t3boat`, `t3-relay` and `t3-board` (all `missing` until Pillars 2, 4 and 5). Verify:
 
 ```bash
-ls -l ~/.t3/workflows/run-epic.ts ~/.t3/workflows/save-queue.ts   # both present, mode 644
+ls -l "${T3CODE_WORKFLOWS:-$HOME/.t3/workflows}"/{run-epic,run-swarm,sync-upstream,save-queue}.ts   # all four, mode 644
 "$T3_BIN" workflow list --status running --json                     # lists RUNS (not definitions); expect none yet
 ```
 
-`t3 workflow list` lists workflow **runs**, so it stays empty until the first run. The workflows themselves are proven in Rung 2 (`save-queue`) and Rung 4 (`run-epic`).
+`t3 workflow list` lists workflow **runs**, so it stays empty until the first run. The dry run exercises `save-queue` in Rung 2 and `run-epic` in Rung 4. It checks installation only for `run-swarm` and `sync-upstream`.
 
 **1h. Stay in sync automatically:**
 
@@ -340,7 +323,7 @@ Record today's `YYYY-MM-DD` as `"t3TokenIssuedAt"` in `local.json`.
 **4d. Human click checklist in Claude.ai** *(human; the agent prepares the filled-in text)*:
 
 1. **Chief of Staff project:** create a project named `Chief of Staff`. Paste the **Chief of Staff variant** from [claude/project-instructions.md](./claude/project-instructions.md) (watch-only fallback for unrouted events and cross-repo questions). Enable the T3 Connect, GitHub and `t3-kit-mcp` connectors. Inside a project thread, create a **scheduled** routine from the **Chief of Staff scheduled health check** block in [claude/routine-prompt.md](./claude/routine-prompt.md), running every 6 hours and at 07:00 your timezone (the dead-man's switch for a sleeping Mac or stopped relay), with the model pinned to **Sonnet**.
-2. **First per-repo manager project** (for the test repo): create a project named after the repo and paste the **Recommended: Slim MCP Bootstrap** block from [claude/project-instructions.md](./claude/project-instructions.md), filling `<PROJECT_NAME>`, `<GITHUB_OWNER>/<REPO_NAME>`, `<T3_PROJECT_ID>`, `<TIMEZONE>` and `<MANAGER_ID>` (for example `claude`). *(Not using `t3-kit-mcp`? Paste the **Standalone** block instead and upload [claude/skill/SKILL.md](./claude/skill/SKILL.md) as a custom skill.)* Enable the **T3 Connect**, **GitHub** and **`t3-kit-mcp`** connectors, and turn **Project Coordinator ON**.
+2. **First per-repo manager project** (for the test repo): create a project named after the repo and paste the **Slim MCP Bootstrap** block from [claude/project-instructions.md](./claude/project-instructions.md), filling `<PROJECT_NAME>`, `<GITHUB_OWNER>/<REPO_NAME>`, `<T3_PROJECT_ID>`, `<TIMEZONE>` and `<MANAGER_ID>` (for example `claude`). Enable **T3 Connect**, **GitHub** and **`t3-kit-mcp`** (or follow the **Standalone** note to substitute the uploaded [custom skill](./claude/skill/SKILL.md) for the kit connector), and turn **Project Coordinator ON**.
 3. **API-triggered routine:** **from inside a thread of that project**, create an API-triggered scheduled routine whose prompt is the main block of [claude/routine-prompt.md](./claude/routine-prompt.md), with the model pinned to **Sonnet**. Claude shows the routine's **fire URL** and a **one-time token**: keep that page open for 4e and never paste either into chat.
 
 **4e. Wire the routine into `t3-relay`** *(human, `LOOK-AWAY`)*. Ask the human to run this in their own Terminal, replacing `<repo-slug>` with a short lowercase name for the repo and `<FIRE_URL>` with the routine's fire URL, then pasting the one-time token at the hidden prompt:
@@ -488,7 +471,7 @@ Climb in order; stop and fix at the first failing rung.
 
 ```bash
 ~/t3boat-run/run-mcp.sh doctor                                     # all ok except the expected aiProxy: unknown
-ls -l ~/.t3/workflows/run-epic.ts ~/.t3/workflows/save-queue.ts    # both installed
+ls -l "${T3CODE_WORKFLOWS:-$HOME/.t3/workflows}"/{run-epic,run-swarm,sync-upstream,save-queue}.ts   # all four installed
 /opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --dry-run   # drift: t3boat, t3-relay, t3-board all ok
 launchctl print "gui/$(id -u)/com.t3workflow.t3-relay" | grep -E "state ="        # state = running
 curl -s https://<your-board-domain>/api/health                     # "ok":true
@@ -534,7 +517,7 @@ curl -s https://<your-board-domain>/api/health                     # "ok":true
 
 > Start `run-epic` for a tiny test epic on `<owner>/<test-repo>`: add one short note line to `README.md`. Use `mode: "safe"` and `builderMode: "boat"`.
 
-Claude shows the Launch Card; the human replies **Launch**. Verify, in order:
+Claude proposes a pre-filled Launch Card. The human confirms the test scope and replies **Launch**. Verify, in order:
 1. Plan v1 → plan review → Plan v2 → build on one `small` Boat VM → Draft PR → QA → CI green.
 2. The run ends `ready-for-owner` (SAFE): nothing merges.
 3. The VM is gone: `~/t3boat-run/run-mcp.sh list` shows `"sandboxes": []` (or `boat_sandbox_list` is empty).
@@ -549,11 +532,11 @@ Then the human merges (or closes) the test PR on GitHub.
 
 ### Starting an epic or queue
 
-In a repo's Claude manager project, say for example *"start the queue in `<feature>`"* or *"start epic 2"*. Claude preflights, shows the 3-question Launch Card (**Scope**, **Mode**, **Builder**), lists anything under **Needs you**, and only an explicit **Launch** reply authorizes the run. Repo `AGENTS.md` merge rules act strictly as a **ceiling**: the Launch Card can tighten YOLO to SAFE for one run, never loosen SAFE.
+In a repo's Claude manager project, say for example *"start the queue in `<feature>`"* or *"start epic 2"*. Claude checks live state and proposes a [Launch Card](./claude/skill/SKILL.md) with scope, mode, SWARM trunk and worker budget or epic builder, QA reviewer and any **Needs you** items. On a repo's first SWARM run, confirm the trunk and deployment goal. Edit any field within repo policy or reply **Launch** to authorize the proposal.
 
 ### Final Checklist (Agent Fills In Honestly)
 
-- [ ] **Pillar 1:** Xcode CLT, Homebrew, `/opt/homebrew/bin/node` ≥ 23.6, `gh` (one active account), `git`, `bun` ≥ 1.1.0; `t3-boat-kit` at the recorded 40-char SHA; `local.json` (`0600`) with `modelProfile`; T3 Code ≥ 0.1.15 with Labs → Workflows ON (and Labs → Linked environments ON if still on `0.1.15`; built-in on `0.1.16+`), Claude/Codex/Antigravity signed in as the profile needs, T3 Connect ON with per-device approval; `sync.mjs` installed `run-epic.ts` and `save-queue.ts` into `~/.t3/workflows/` and linked the skills.
+- [ ] **Pillar 1:** Xcode CLT, Homebrew, `/opt/homebrew/bin/node` ≥ 23.6, `gh` (one active account), `git`, `bun` ≥ 1.1.0; `t3-boat-kit` at the recorded 40-char SHA; `local.json` (`0600`) with `modelProfile`; T3 Code ≥ 0.1.15 with Labs → Workflows ON (and Labs → Linked environments ON if still on `0.1.15`; built-in on `0.1.16+`), Claude/Codex/Antigravity signed in as the profile needs, T3 Connect ON with per-device approval; `sync.mjs` linked the skills and installed all four [manifest workflows](./workflows/manifest.json) (`run-epic`, `run-swarm`, `sync-upstream`, `save-queue`). Verify each reports `current` with `node scripts/sync.mjs --check-only` from the kit checkout.
 - [ ] **Pillar 2:** Boat account, `boat onboard` (CLI login works: `boat env list`), GitHub App connected, AI login (proxy or spending-capped key); Boat CI key in Keychain (`boatKeychainService`, never shown), `boatKeyIssuedAt` recorded; `t3boat` at pinned SHA with `npm test` passing; `run-mcp.sh doctor` OK; `t3boat` registered centrally; test repo attached with `boat env add-repo`.
 - [ ] **Pillar 3:** topology chosen; one T3 Connect connector per always-on T3 host with Interrupt and Force stop (0.1.16+) on **Needs approval** and `Merge pull request` on **Needs approval** or blocked, `t3ConnectGrantedAt` recorded; `t3-kit-mcp` connector on `stable` (or `main`) with all 5 `kit_*` tools on Always allow.
 - [ ] **Pillar 4:** `t3-relay` at pinned SHA with `bun test` passing, `.env` (`0600`) has `T3_MCP_TOKEN`, `t3TokenIssuedAt` recorded; Chief of Staff project + Sonnet health-check routine; per-repo manager project (Slim MCP Bootstrap or Standalone + skill), connectors on, Project Coordinator ON; API-triggered Sonnet routine wired as `claude-<repo-slug>` with `filter: "workflow"` and its project route; LaunchAgent `com.t3workflow.t3-relay` running; test repo passes the readiness checklist.

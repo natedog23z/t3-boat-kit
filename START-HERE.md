@@ -27,7 +27,7 @@ Clone or open this repo on the always-on Mac, start Claude Code (or Codex) there
 
 > Read `https://github.com/natedog23z/t3-boat-kit/blob/<RELEASE_TAG>/SETUP.md` and set this workflow up on my Mac. Stop and tell me in one clear line whenever a step needs me, and follow every LOOK-AWAY secret rule.
 
-Use the latest release tag from [CHANGELOG.md](./CHANGELOG.md) (for example `v2026.12.4`). Your agent installs the tools, writes `~/.config/t3-workflow/local.json`, installs the `run-epic` and `save-queue` workflows with `scripts/sync.mjs`, and sets up Boat and `t3boat` (SETUP pillars 1–2).
+Use the latest release tag from [CHANGELOG.md](./CHANGELOG.md) (for example `v2026.12.4`). Your agent installs the tools, writes `~/.config/t3-workflow/local.json`, installs all four [workflows](./workflows/manifest.json) with `scripts/sync.mjs`, and sets up Boat and `t3boat` (SETUP pillars 1–2).
 
 ### 2. Set up Claude Projects, `t3-kit-mcp` and Vercel Board (~15 min)
 
@@ -56,15 +56,3 @@ Your agent does the terminal work. You step in for sign-ins, spending, OAuth gra
 - **Pillar 4 (`LOOK-AWAY`):** create the Claude Projects and scheduled routine, then paste the routine's fire URL and one-time token into `t3-relay`'s hidden prompt.
 - **Pillar 5 (`LOOK-AWAY`):** `vercel login`, set the board's secret and passcode, and add the board to your Home Screen.
 - **Pillar 6:** say an explicit **"yes"** before the single `small` VM in Rung 4.
-
----
-
-## Pilot Feedback Checklist (Please Send Back)
-
-After you finish (or when you hit a snag), send quick notes on these 5 points. **Never include API keys, tokens, fire URLs or webhook URLs.**
-
-- [ ] **Where you got stuck or hesitated:** which pillar or rung, and what happened?
-- [ ] **Unclear steps or prompts:** anything confusing, wordy, or missing a click (especially in the Claude.ai checklist)?
-- [ ] **Errors seen:** exact non-secret error text or a redacted screenshot.
-- [ ] **Time per section:** roughly how many minutes for (a) Mac + T3 + Boat, (b) Claude Projects + `t3-kit-mcp` + Board, and (c) the 4-rung dry run?
-- [ ] **`LOOK-AWAY` / OAuth comfort:** did any secret handoff, connector permission or OAuth screen feel unclear or surprising?

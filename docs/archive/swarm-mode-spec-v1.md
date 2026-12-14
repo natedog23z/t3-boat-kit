@@ -1,6 +1,6 @@
-# SWARM Mode Specification (v2 — Post-Review)
+> **Archive · SWARM workflow v1.** This historical design uses its own spec revision numbers. For current operations, see the [workflow manifest](../../workflows/manifest.json) and [Claude manager skill](../../claude/skill/SKILL.md).
 
-> **Workflow v2 update** — The original design below describes workflow v1. The [manifest](../../workflows/manifest.json) governs v2. Claude freezes each requested outcome and the appropriate evidence method before launch. T3 plans consecutive stages of independent slices, reuses worker slots under a shared budget and verifies each candidate before continuing. Changes to tests inherited from earlier stages are guarded. Independent QA checks the entire request at the final SHA. Evidence gaps trigger another check. Implementation findings can trigger a corrective stage. A dropped slice, missing outcome or exhausted limit blocks publication. Only a fully verified wave can land. Legacy partial publication and single-stage limits below apply only to v1.
+# SWARM Mode Specification (v2 — Post-Review)
 
 **Status:** Spec v2 (revised after independent engineering reviews by Astra 6.3 and Fable)  
 **Target repo:** `t3-boat-kit` (+ companion slices in `t3boat`, `t3-relay`, `t3-board`)  
