@@ -10,7 +10,7 @@ description: >-
   compare-and-swap, the launch-intent protocol, and dispatch and chaining for the
   run-epic, run-swarm and sync-upstream T3 workflows.
 ---
-kit-version: 2026.12.4
+kit-version: 2026.12.9
 skill-rev: 14
 
 # T3 Claude manager
