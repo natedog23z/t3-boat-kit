@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- **Director mode and Persistent SWARM waves (`run-swarm` v4, `skill-rev: 15`):** added optional `workerPreset: "persistent"` (Codex `gpt-6.3-astra` with `reasoningEffort: "persistent"`) and non-blocking `playtest` QA debrief output (`Changed / Worked / Friction / Next`) to [workflows/run-swarm.ts](./workflows/run-swarm.ts), [workflows/shared/swarm-models.ts](./workflows/shared/swarm-models.ts) and [workflows/manifest.json](./workflows/manifest.json), and added opt-in `scope: "director"` autonomous campaign and CAS steering rules to [claude/skill/SKILL.md](./claude/skill/SKILL.md), [claude/routine-prompt.md](./claude/routine-prompt.md) and [claude/project-instructions.md](./claude/project-instructions.md).
+
 - Documented the hosted `t3-kit-mcp` URL (`https://t3-kit-mcp.vercel.app/mcp`) in [SETUP.md](./SETUP.md), [START-HERE.md](./START-HERE.md) and [claude/README.md](./claude/README.md), and cleaned up two stale onboarding notes.
 
 - Updated the workflow diagram and README for manager skill revision 14, relay events, local epic builds, SWARM stage verification and QA evidence.

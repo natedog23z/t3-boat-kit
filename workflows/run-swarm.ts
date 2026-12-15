@@ -1,4 +1,4 @@
-// run-swarm (v3): one SWARM wave, end to end, as a T3 workflow. See workflows/manifest.json.
+// run-swarm (v4): one SWARM wave, end to end, as a T3 workflow. See workflows/manifest.json.
 //
 // preflight (policy ceiling from AGENTS.md on origin/<default>, kit + refinery pin, disk, t3boat doctor,
 // per-run Refinery clone) -> repo-trunk lock (shared with run-epic and sync-upstream) -> baseline health
@@ -86,6 +86,7 @@ interface SwarmModelSet {
 }
 
 type ModelProfile = "multi-model" | "claude-codex" | "claude-only";
+type WorkerPreset = "default" | "persistent";
 
 const neon = (level: "medium" | "high" = "medium", modelId = "gemini-4-neon"): ModelSelection => ({
   instanceId: "antigravity",
@@ -99,7 +100,7 @@ const claudeModel = (modelId: string, effort: "medium" | "high"): ModelSelection
   options: [{ id: "effort", value: effort }],
 });
 
-const codex = (modelId: string, effort: "medium" | "high" = "high"): ModelSelection => ({
+const codex = (modelId: string, effort: "medium" | "high" | "persistent" = "high"): ModelSelection => ({
   instanceId: "codex",
   model: modelId,
   options: [{ id: "reasoningEffort", value: effort }],
@@ -108,6 +109,7 @@ const codex = (modelId: string, effort: "medium" | "high" = "high"): ModelSelect
 const SONNET = "claude-sonnet-5-5";
 const OPUS = "claude-opus-5-5";
 const ASTRA = "gpt-6.3-astra";
+const PERSISTENT_WORKER = codex(ASTRA, "persistent");
 
 function resolveQaOverride(modelId: string): ModelSelection {
   if (modelId.startsWith("gemini-")) return neon("medium", modelId);
@@ -164,11 +166,12 @@ function asModelSelection(raw: unknown): ModelSelection | null {
  * Reads ~/.config/t3-workflow/local.json (fail-open, same shape as run-epic):
  *   { "modelProfile": "multi-model" | "claude-codex" | "claude-only",
  *     "models": { "planner", "worker", "workerEscalation", "qa", "upstreamSync", "builder": {instanceId, model, options?} } }
- * "worker" falls back to "builder" when unset. Precedence: input.qaModel (QA only) -> models.<role>
- * -> modelProfile -> multi-model. Without an explicit qa model, UI waves on greenfield repos get the
- * profile's UI QA model and every other wave the systems QA model (Astra 6.3 in multi-model).
+ * "worker" falls back to "builder" when unset. Precedence: input.qaModel (QA only) / input.workerPreset
+ * ("persistent" -> Astra 6.3 persistent for first-pass worker) -> models.<role> -> modelProfile -> multi-model.
+ * Without an explicit qa model, UI waves on greenfield repos get the profile's UI QA model and every other wave
+ * the systems QA model (Astra 6.3 in multi-model).
  */
-async function resolveModels(qaModelOverride: string | undefined) {
+async function resolveModels(qaModelOverride: string | undefined, workerPreset?: WorkerPreset) {
   let config: Record<string, unknown> = {};
   try {
     const raw = await readFile(path.join(os.homedir(), ".config", "t3-workflow", "local.json"), "utf8");
@@ -190,11 +193,12 @@ async function resolveModels(qaModelOverride: string | undefined) {
       : {};
   const plannerOverride = asModelSelection(overrides.planner);
   const qaOverride = qaModelOverride?.trim() ? resolveQaOverride(qaModelOverride.trim()) : asModelSelection(overrides.qa);
+  const defaultWorker = asModelSelection(overrides.worker) ?? asModelSelection(overrides.builder) ?? base.worker;
   return {
     profile,
     plannerExplicit: plannerOverride !== null,
     planner: plannerOverride ?? base.planner,
-    worker: asModelSelection(overrides.worker) ?? asModelSelection(overrides.builder) ?? base.worker,
+    worker: workerPreset === "persistent" ? PERSISTENT_WORKER : defaultWorker,
     workerEscalation: asModelSelection(overrides.workerEscalation) ?? base.workerEscalation,
     qaExplicit: qaOverride !== null,
     qaUi: qaOverride ?? base.qaUi,
@@ -1935,6 +1939,8 @@ const RunSwarmInput = Schema.Struct({
   maxVmMinutes: Schema.optional(Schema.Number),
   /** Wave QA model id override ("gemini-4-neon" | "gpt-6.3-astra" | ...). */
   qaModel: Schema.optional(Schema.String),
+  /** First-pass worker preset: "default" uses the profile/local.json worker; "persistent" uses Codex Astra 6.3 persistent. */
+  workerPreset: Schema.optional(Schema.Literals(["default", "persistent"])),
   /** Owner-explicit: lets slices touch protected paths for this run only (never ## Merge rules). */
   allowProtectedPaths: Schema.optional(Schema.Boolean),
   /** Base-Test Replay command template; "{files}" becomes the replayed test files. */
@@ -2119,6 +2125,7 @@ const RunSwarmResult = Schema.Struct({
   qaSha: Schema.NullOr(Schema.String),
   qaPassed: Schema.Boolean,
   qaRounds: Schema.Number,
+  playtest: Schema.String,
   followUpIssues: Schema.Array(Schema.String),
   cleanupOk: Schema.Boolean,
 });
@@ -2154,7 +2161,7 @@ async function swarmPreflight(input: typeof RunSwarmInput.Type, runId: string): 
   const block = (msg: string) => ({ blocked: msg, info: null });
   const resolved = await resolveT3Project(input.project, input.repo);
   if (!resolved.project) return block(resolved.error ?? `setup: could not resolve T3 project "${input.project}"`);
-  const models = await resolveModels(input.qaModel);
+  const models = await resolveModels(input.qaModel, input.workerPreset);
   await runCmd("gh", ["auth", "status"], 15_000);
   const meta = JSON.parse(await runCmd("gh", ["api", `repos/${input.repo}`], 20_000)) as {
     default_branch?: string;
@@ -2369,7 +2376,7 @@ function sliceRulesText(slice: SliceT, ctx: { topology: string; labDirs: Readonl
 export default workflow(
   "run-swarm",
   {
-    version: 3,
+    version: 4,
     payload: RunSwarmInput,
     returns: RunSwarmResult,
     concurrency: 4,
@@ -3021,6 +3028,7 @@ export default workflow(
         let qaPassed = false;
         let qaRounds = 0;
         let qaSha: string | null = null;
+        let playtest = "";
         let openFindings: QaFindingT[] = [];
         let lastProblems: string[] = [];
         const followUpsToFile: QaFindingT[] = [];
@@ -3066,6 +3074,7 @@ export default workflow(
               "- `minor` / `nit`: worthwhile polish only, in followUps. Never fail QA for contrived edge cases or style.",
               `- Issues that reproduce identically on ${trunk} @ ${startSha} are followUps only unless the original request requires fixing them.`,
               "- verdict \"fail\" only when blockers or majors exist.",
+              "- In `summary`, write a concise 4-line non-blocking debrief (`Changed:`, `Worked:`, `Friction:`, `Next:`) for the outer-loop manager. Keep subjective feel or polish observations in `summary`, never in `blockers`, `majors`, `missingRequirements` or `followUps`.",
               "",
               "## Browser QA",
               browserRule,
@@ -3088,6 +3097,7 @@ export default workflow(
             criteriaResults = qa.value.criteriaResults;
             qaPassed = true;
             qaSha = qa.value.headSha;
+            playtest = typeof qa.value.summary === "string" ? qa.value.summary.trim() : "";
             yield* snap(`wave-qa-r${round}/passed`, (s) => ({ ...s, pendingCriteria: [], qa: { round, passed: true } }));
             break;
           }
@@ -3234,6 +3244,7 @@ export default workflow(
           qaSha,
           qaPassed,
           qaRounds,
+          playtest,
           followUpIssues,
           cleanupOk: cleanup.ok,
         };
