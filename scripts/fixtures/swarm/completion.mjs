@@ -80,6 +80,8 @@ function* agent(name, options) {
   }
   assert(name.startsWith("wave-qa"));
   assert(options.brief.includes(criteria[0].text));
+  assert(options.brief.includes("User / Player Critique"));
+  assert(options.brief.includes("unscripted first-impression pass"));
   const qa = structuredClone(verdict);
   qa.headSha = sha(current);
   if (scenario === "missing") qa.criteriaResults.pop();
@@ -124,8 +126,8 @@ try {
     assert(waveQueueProblem([{ ...receipt, ...bad }]));
   }
   const file = path.join(dir, "runtime.mts");
-  fs.writeFileSync(file, source + "\nexport { validatePlan, goalProblems, qaProblems, admitVm, resolveModels }; export function mockRefinery(fn) { refinery = fn; }\n");
-  const { default: run, validatePlan, goalProblems, qaProblems, admitVm, resolveModels, mockRefinery } = await import(pathToFileURL(file).href);
+  fs.writeFileSync(file, source + "\nexport { validatePlan, goalProblems, qaProblems, admitVm, resolveModels, persistentLaunchProblem }; export function mockRefinery(fn) { refinery = fn; }\n");
+  const { default: run, validatePlan, goalProblems, qaProblems, admitVm, resolveModels, persistentLaunchProblem, mockRefinery } = await import(pathToFileURL(file).href);
   const persistentModels = await resolveModels("gemini-4-neon", "persistent");
   assert.deepEqual(persistentModels.worker, {
     instanceId: "codex",
@@ -133,6 +135,13 @@ try {
     options: [{ id: "reasoningEffort", value: "persistent" }],
   });
   assert.equal(persistentModels.qaUi.model, "gemini-4-neon");
+  assert.equal(persistentLaunchProblem({ workerPreset: "persistent", maxWorkers: 1, qaModel: "gemini-4-neon" }, persistentModels), null);
+  assert.equal(persistentLaunchProblem({ workerPreset: "default", maxWorkers: 3 }, persistentModels), null);
+  assert.match(persistentLaunchProblem({ workerPreset: "persistent", qaModel: "gemini-4-neon" }, persistentModels) ?? "", /maxWorkers: 1/);
+  assert.match(persistentLaunchProblem({ workerPreset: "persistent", maxWorkers: 2, qaModel: "gemini-4-neon" }, persistentModels) ?? "", /maxWorkers: 1/);
+  assert.match(persistentLaunchProblem({ workerPreset: "persistent", maxWorkers: 1 }, persistentModels) ?? "", /non-Codex qaModel/);
+  const codexQaModels = await resolveModels("gpt-6.3-astra", "persistent");
+  assert.match(persistentLaunchProblem({ workerPreset: "persistent", maxWorkers: 1, qaModel: "gpt-6.3-astra" }, codexQaModels) ?? "", /non-Codex QA reviewer/);
   const defaultModels = await resolveModels(undefined, "default");
   assert.notEqual(defaultModels.worker.options[0]?.value, "persistent");
   async function execute(waveSlug) {

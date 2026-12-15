@@ -2157,11 +2157,31 @@ async function prepareRefineryClone(repo: string, paths: RunPaths, trunk: string
   await runCmd("git", ["-C", paths.repoDir, "cat-file", "-e", `${startSha}^{commit}`], 10_000);
 }
 
+function persistentLaunchProblem(
+  input: { workerPreset?: "default" | "persistent"; maxWorkers?: number; qaModel?: string },
+  models: { qaUi: ModelSelection; qaSystems: ModelSelection },
+): string | null {
+  if (input.workerPreset !== "persistent") return null;
+  if (input.maxWorkers !== 1) {
+    return `setup: workerPreset "persistent" requires explicit maxWorkers: 1 (got ${input.maxWorkers ?? "default"})`;
+  }
+  const qaModel = input.qaModel?.trim();
+  if (!qaModel) {
+    return `setup: workerPreset "persistent" requires an explicit non-Codex qaModel (for example "gemini-4-neon")`;
+  }
+  if (models.qaUi.instanceId === "codex" || models.qaSystems.instanceId === "codex") {
+    return `setup: workerPreset "persistent" requires a non-Codex QA reviewer (resolved "${qaModel}" to codex)`;
+  }
+  return null;
+}
+
 async function swarmPreflight(input: typeof RunSwarmInput.Type, runId: string): Promise<typeof PreflightResult.Type> {
   const block = (msg: string) => ({ blocked: msg, info: null });
   const resolved = await resolveT3Project(input.project, input.repo);
   if (!resolved.project) return block(resolved.error ?? `setup: could not resolve T3 project "${input.project}"`);
   const models = await resolveModels(input.qaModel, input.workerPreset);
+  const persistentProblem = persistentLaunchProblem(input, models);
+  if (persistentProblem) return block(persistentProblem);
   await runCmd("gh", ["auth", "status"], 15_000);
   const meta = JSON.parse(await runCmd("gh", ["api", `repos/${input.repo}`], 20_000)) as {
     default_branch?: string;
@@ -3074,13 +3094,26 @@ export default workflow(
               "- `minor` / `nit`: worthwhile polish only, in followUps. Never fail QA for contrived edge cases or style.",
               `- Issues that reproduce identically on ${trunk} @ ${startSha} are followUps only unless the original request requires fixing them.`,
               "- verdict \"fail\" only when blockers or majors exist.",
-              "- In `summary`, write a concise 4-line non-blocking debrief (`Changed:`, `Worked:`, `Friction:`, `Next:`) for the outer-loop manager. Keep subjective feel or polish observations in `summary`, never in `blockers`, `majors`, `missingRequirements` or `followUps`.",
               "",
               "## Browser QA",
               browserRule,
               browserRequired
                 ? "Browser QA is REQUIRED for this wave: set browserQaRan true only after you actually ran it; a UI wave without browser QA never passes."
                 : "Set browserQaRan true only if you actually ran browser QA.",
+              "",
+              "## User / Player Critique (non-blocking — goes in `summary` only)",
+              ...(browserRequired
+                ? [
+                    "- Before running scripted or instrumented verification, do a brief unscripted first-impression pass using only visible cues and ordinary controls (no engine imports or synthetic state helpers).",
+                    "- Clearly distinguish unscripted visible-cue observations from scripted regression checks.",
+                  ]
+                : []),
+              "- Write `summary` as 4 concise lines from the end-user/player perspective (never merge/push readiness or slice-integration boilerplate):",
+              "  - `Changed:` what the user/player can now experience.",
+              "  - `Worked:` one specific moment that felt clear, responsive or rewarding.",
+              "  - `Friction:` one concrete hesitation, visual/readability snag or missed opportunity (naming moment & viewport); if none surfaced, name the single most important untested user/player question instead of inventing a flaw.",
+              "  - `Next:` one small experiment tied to that observation and the goal/brief, or a reason to stop.",
+              "- Keep subjective feel and polish notes strictly in `summary`, never in `blockers`, `majors`, `missingRequirements` or `followUps`.",
               "",
               round > 1 && openFindings.length > 0
                 ? `## Round ${round}: re-check these findings from round ${round - 1} first\n${openFindings.map((f, i) => `${i + 1}. [${f.severity}] ${f.title} (repro: ${f.repro})`).join("\n")}`

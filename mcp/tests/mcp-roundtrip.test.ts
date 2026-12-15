@@ -282,10 +282,11 @@ describe("MCP round trip against this repository's own checkout", () => {
       assert.deepEqual(data.t3Skills.map((s: { name: string }) => s.name), ["mac-browser-computer-use"]);
       assert.deepEqual(data.prompts.map((p: { name: string }) => p.name).sort(), Object.keys(PROMPTS));
       const manager = data.claudeSkills.find((s: { name: string }) => s.name === "t3-claude-manager");
-      assert.equal(manager?.skillRev, "15");
+      assert.equal(manager?.skillRev, "16");
       const skill = textOf(await client.callTool({ name: "kit_get_skill", arguments: { name: manager.name } }), 1);
       assert.match(skill, /Launch Card proposal/);
       assert.match(skill, /Director mode/);
+      assert.match(skill, /"cadence": "continuous"/);
       assert.match(skill, /verifiedCriteria/);
       assert.doesNotMatch(skill, /partial-land|bouncedSlices|uncoveredCriteria|deferredWork|relay\.stall/);
       assert.match(skill, /t3_thread_force_stop/);
@@ -345,6 +346,7 @@ describe("MCP round trip against this repository's own checkout", () => {
         assert.equal(syncUp.workflow.input[key]?.required, true, `sync-upstream input ${key} is required`);
       }
       assert.equal(syncUp.workflow.output.publishedLabSha.nullable, true);
+      assert.ok(!JSON.stringify(syncUp.workflow.modelConfig?.precedence ?? []).includes("workerPreset"));
       for (const skill of [...data.claudeSkills, ...data.t3Skills]) {
         assert.ok(skill.name && skill.description, `${skill.path} has name and description`);
         const got = await client.callTool({ name: "kit_get_skill", arguments: { name: skill.name, surface: skill.surface } });

@@ -105,7 +105,7 @@
         "maxVmCreates": { "type": "number", "required": false, "default": 6, "description": "Spend guardrail: VM creates this run, including the verifier VM. Below 1 stops in preflight (setup:); above 50 is capped." },
         "maxVmMinutes": { "type": "number", "required": false, "default": 180, "description": "Spend guardrail: VM minutes this run, counted from each lease's acquisition across all creating and ready leases. Below 10 stops in preflight (setup:), never raised; above 1440 is capped. Every worker and verifier timeout is capped by the minutes left." },
         "qaModel": { "type": "string", "required": false, "default": null, "description": "Wave QA model id override (\"gemini-\" -> antigravity, \"claude-\" -> claudeAgent high, else codex high)." },
-        "workerPreset": { "type": "string", "enum": ["default", "persistent"], "required": false, "default": "default", "description": "First-pass worker preset: \"default\" uses the profile/local.json worker; \"persistent\" uses Codex gpt-6.3-astra with reasoningEffort \"persistent\" (pair with maxWorkers: 1 and a non-Codex qaModel such as gemini-4-neon)." },
+        "workerPreset": { "type": "string", "enum": ["default", "persistent"], "required": false, "default": "default", "description": "First-pass worker preset: \"default\" uses the profile/local.json worker; \"persistent\" uses Codex gpt-6.3-astra with reasoningEffort \"persistent\". Preflight enforces explicit maxWorkers: 1 and an explicit non-Codex qaModel (for example \"gemini-4-neon\") before renting any VM." },
         "allowProtectedPaths": { "type": "boolean", "required": false, "default": false, "description": "Owner-explicit: slices may touch protected paths for this run only (never ## Merge rules)." },
         "baseTestCmd": { "type": "string", "required": false, "default": null, "description": "Base-Test Replay command template; \"{files}\" becomes the replayed pre-existing test files." }
       },
@@ -128,7 +128,7 @@
         "qaSha": { "type": "string", "nullable": true },
         "qaPassed": { "type": "boolean" },
         "qaRounds": { "type": "number" },
-        "playtest": { "type": "string", "description": "Non-blocking QA summary (Changed / Worked / Friction / Next) from the final passing wave QA round for outer-loop Director decisions." },
+        "playtest": { "type": "string", "description": "Non-blocking user/player-perspective QA debrief (Changed / Worked / Friction / Next) from the final passing wave QA round for outer-loop Director decisions." },
         "followUpIssues": { "type": "array", "items": "string" },
         "cleanupOk": { "type": "boolean" }
       },
@@ -182,7 +182,7 @@
         "refinery": "Integrate sequentially with the hash-pinned Refinery and expectedCandidateSha. Verify the exact commit locally or on the prepared Boat verifier. Distinguish infrastructure errors from red checks. Allow one escalated repair for verify or test-integrity failures. Bounce conflicts, policy violations and repeat failures.",
         "fullVerify": "Run verify-baseline with the uncached full command on each stage’s candidateSha. On failure, stop with incomplete-goal and keep the candidate ref for recovery.",
         "followUps": "Check up to 200 tagged issues across all states. Reuse exact titles, return existing and new URLs and skip creation if lookup fails.",
-        "waveQa": "Up to three independent rounds on the exact candidate. Require evidence for every frozen criterion and zero blockers or majors. Retry missing evidence without edits. Replan fixes within the stage budget. Return the final passing summary as playtest.",
+        "waveQa": "Up to three independent rounds on the exact candidate. Require evidence for every frozen criterion and zero blockers or majors. Retry missing evidence without edits. Replan fixes within the stage budget. For user-facing waves, run an unscripted first-impression pass before scripted checks and return the final passing player-perspective summary as playtest.",
         "publish": "Push once with a lease on startSha. Preserve the candidate on trunk-moved and clean worker refs after publication.",
         "snapshot": "Update the v2 WaveSnapshot at T3.store run-swarm/wave/<runId> on each phase change.",
         "cleanup": "Destroy VMs and remove the run clone. onEnd repeats cleanup and retains unresolved leases for retry.",
@@ -276,7 +276,7 @@
         "keys": {
           "models": "upstreamSync overrides the resolver (default gpt-6.3-astra reasoningEffort high); qa overrides regression QA (default: the profile's systems QA model, Astra 6.3 high in multi-model)."
         },
-        "precedence": ["input.qaModel (QA only) / input.workerPreset (first-pass worker only)", "local.json models.<role>", "local.json modelProfile", "multi-model"]
+        "precedence": ["input.qaModel (QA only)", "local.json models.<role>", "local.json modelProfile", "multi-model"]
       },
       "behavior": {
         "repoTrunkLock": "After preflight, serialize all three runners in repo-trunk:<lowercase owner/repo>:<trunk> (limit 1).",
