@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- Added [DIRECTOR-SETUP.md](./DIRECTOR-SETUP.md), an agent-runnable runbook for enrolling a repository in Director Mode + Persistent SWARM (`run-swarm` v4, `skill-rev: 16`), linked from [README.md](./README.md) and [claude/README.md](./claude/README.md).
+
 ## 2026.12.10 (2026-12-15)
 
 - **Director Pilot 2 hardening (`run-swarm` v4, `skill-rev: 16`):** enforced `maxWorkers: 1` and explicit non-Codex `qaModel` in `swarmPreflight` for `workerPreset: "persistent"` (with negative fixture tests in [scripts/fixtures/swarm/completion.mjs](./scripts/fixtures/swarm/completion.mjs)), separated QA's unscripted player-perspective critique from scripted regression checks in [workflows/run-swarm.ts](./workflows/run-swarm.ts), added `cadence` (`"continuous"` default, optional `"pause-each"`), optional `previewUrl`, rolling `director.history[]`, `appliedSteeringRevision`, and explicit Director stop/recovery precedence to [claude/skill/SKILL.md](./claude/skill/SKILL.md) and [claude/routine-prompt.md](./claude/routine-prompt.md), and cleaned up `sync-upstream` precedence plus `run-swarm` v4 references in [workflows/manifest.json](./workflows/manifest.json), [README.md](./README.md) and [docs/workflow-flowchart.svg](./docs/workflow-flowchart.svg).
