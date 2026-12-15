@@ -16,6 +16,7 @@ interface SwarmModelSet {
 }
 
 type ModelProfile = "multi-model" | "claude-codex" | "claude-only";
+type WorkerPreset = "default" | "persistent";
 
 const neon = (level: "medium" | "high" = "medium", modelId = "gemini-4-neon"): ModelSelection => ({
   instanceId: "antigravity",
@@ -29,7 +30,7 @@ const claudeModel = (modelId: string, effort: "medium" | "high"): ModelSelection
   options: [{ id: "effort", value: effort }],
 });
 
-const codex = (modelId: string, effort: "medium" | "high" = "high"): ModelSelection => ({
+const codex = (modelId: string, effort: "medium" | "high" | "persistent" = "high"): ModelSelection => ({
   instanceId: "codex",
   model: modelId,
   options: [{ id: "reasoningEffort", value: effort }],
@@ -38,6 +39,7 @@ const codex = (modelId: string, effort: "medium" | "high" = "high"): ModelSelect
 const SONNET = "claude-sonnet-5-5";
 const OPUS = "claude-opus-5-5";
 const ASTRA = "gpt-6.3-astra";
+const PERSISTENT_WORKER = codex(ASTRA, "persistent");
 
 function resolveQaOverride(modelId: string): ModelSelection {
   if (modelId.startsWith("gemini-")) return neon("medium", modelId);
@@ -94,11 +96,12 @@ function asModelSelection(raw: unknown): ModelSelection | null {
  * Reads ~/.config/t3-workflow/local.json (fail-open, same shape as run-epic):
  *   { "modelProfile": "multi-model" | "claude-codex" | "claude-only",
  *     "models": { "planner", "worker", "workerEscalation", "qa", "upstreamSync", "builder": {instanceId, model, options?} } }
- * "worker" falls back to "builder" when unset. Precedence: input.qaModel (QA only) -> models.<role>
- * -> modelProfile -> multi-model. Without an explicit qa model, UI waves on greenfield repos get the
- * profile's UI QA model and every other wave the systems QA model (Astra 6.3 in multi-model).
+ * "worker" falls back to "builder" when unset. Precedence: input.qaModel (QA only) / input.workerPreset
+ * ("persistent" -> Astra 6.3 persistent for first-pass worker) -> models.<role> -> modelProfile -> multi-model.
+ * Without an explicit qa model, UI waves on greenfield repos get the profile's UI QA model and every other wave
+ * the systems QA model (Astra 6.3 in multi-model).
  */
-async function resolveModels(qaModelOverride: string | undefined) {
+async function resolveModels(qaModelOverride: string | undefined, workerPreset?: WorkerPreset) {
   let config: Record<string, unknown> = {};
   try {
     const raw = await readFile(path.join(os.homedir(), ".config", "t3-workflow", "local.json"), "utf8");
@@ -120,11 +123,12 @@ async function resolveModels(qaModelOverride: string | undefined) {
       : {};
   const plannerOverride = asModelSelection(overrides.planner);
   const qaOverride = qaModelOverride?.trim() ? resolveQaOverride(qaModelOverride.trim()) : asModelSelection(overrides.qa);
+  const defaultWorker = asModelSelection(overrides.worker) ?? asModelSelection(overrides.builder) ?? base.worker;
   return {
     profile,
     plannerExplicit: plannerOverride !== null,
     planner: plannerOverride ?? base.planner,
-    worker: asModelSelection(overrides.worker) ?? asModelSelection(overrides.builder) ?? base.worker,
+    worker: workerPreset === "persistent" ? PERSISTENT_WORKER : defaultWorker,
     workerEscalation: asModelSelection(overrides.workerEscalation) ?? base.workerEscalation,
     qaExplicit: qaOverride !== null,
     qaUi: qaOverride ?? base.qaUi,

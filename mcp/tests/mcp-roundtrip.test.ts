@@ -282,9 +282,10 @@ describe("MCP round trip against this repository's own checkout", () => {
       assert.deepEqual(data.t3Skills.map((s: { name: string }) => s.name), ["mac-browser-computer-use"]);
       assert.deepEqual(data.prompts.map((p: { name: string }) => p.name).sort(), Object.keys(PROMPTS));
       const manager = data.claudeSkills.find((s: { name: string }) => s.name === "t3-claude-manager");
-      assert.equal(manager?.skillRev, "14");
+      assert.equal(manager?.skillRev, "15");
       const skill = textOf(await client.callTool({ name: "kit_get_skill", arguments: { name: manager.name } }), 1);
       assert.match(skill, /Launch Card proposal/);
+      assert.match(skill, /Director mode/);
       assert.match(skill, /verifiedCriteria/);
       assert.doesNotMatch(skill, /partial-land|bouncedSlices|uncoveredCriteria|deferredWork|relay\.stall/);
       assert.match(skill, /t3_thread_force_stop/);
@@ -314,22 +315,23 @@ describe("MCP round trip against this repository's own checkout", () => {
       }
       const versions = new Map(data.workflows.map((w: { name: string; version: number }) => [w.name, w.version]));
       assert.equal(versions.get("run-epic"), 6, "run-epic v6 present in real manifest");
-      assert.equal(versions.get("run-swarm"), 3, "run-swarm v3 present in real manifest");
+      assert.equal(versions.get("run-swarm"), 4, "run-swarm v4 present in real manifest");
       assert.equal(versions.get("save-queue"), 2, "save-queue v2 present in real manifest");
       assert.equal(versions.get("sync-upstream"), 1, "sync-upstream v1 present in real manifest");
 
       const swarm = JSON.parse(textOf(await client.callTool({ name: "kit_get_workflow_contract", arguments: { name: "run-swarm" } }), 0));
       assert.equal(swarm.workflow.name, "run-swarm");
-      assert.equal(swarm.workflow.version, 3);
+      assert.equal(swarm.workflow.version, 4);
       assert.equal(swarm.workflow.file, "workflows/run-swarm.ts");
       assert.deepEqual(swarm.workflow.output.outcome.enum, ["landed"]);
+      assert.equal(swarm.workflow.output.playtest?.type, "string");
       for (const key of ["bouncedSlices", "uncoveredCriteria", "deferredWork"]) {
         assert.equal(key in swarm.workflow.output, false);
       }
       for (const key of ["project", "repo", "itemId", "attempt", "waveSlug", "title", "goal", "acceptanceCriteria"]) {
         assert.equal(swarm.workflow.input[key]?.required, true, `run-swarm input ${key} is required`);
       }
-      for (const key of ["maxStages", "maxWorkers", "vmSize", "maxVmCreates", "maxVmMinutes", "qaModel", "allowProtectedPaths", "baseTestCmd"]) {
+      for (const key of ["maxStages", "maxWorkers", "vmSize", "maxVmCreates", "maxVmMinutes", "qaModel", "workerPreset", "allowProtectedPaths", "baseTestCmd"]) {
         assert.equal(swarm.workflow.input[key]?.required, false, `run-swarm input ${key} is optional`);
       }
       assert.equal(swarm.workflow.output.publishedSha.nullable, true);

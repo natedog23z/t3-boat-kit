@@ -24,7 +24,7 @@ const plan = {
 const opts = { criteria, maxStages: 4, maxWorkers: 2, topology: "greenfield", labDirs: [], startFiles: [] };
 const proof = (c) => ({ id: c.id, proof: c.proof, status: "pass", action: c.text, observed: "record visible", evidence: "fixture output" });
 const verdict = { verdict: "pass", headSha: sha(2), criteriaResults: criteria.map(proof), missingRequirements: [],
-  browserQaRan: true, blockers: [], majors: [], followUps: [] };
+  browserQaRan: true, blockers: [], majors: [], followUps: [], summary: "Changed: fixture\nWorked: fast\nFriction: none\nNext: polish" };
 
 function* value(x) { return x; }
 const empty = () => {};
@@ -124,8 +124,17 @@ try {
     assert(waveQueueProblem([{ ...receipt, ...bad }]));
   }
   const file = path.join(dir, "runtime.mts");
-  fs.writeFileSync(file, source + "\nexport { validatePlan, goalProblems, qaProblems, admitVm }; export function mockRefinery(fn) { refinery = fn; }\n");
-  const { default: run, validatePlan, goalProblems, qaProblems, admitVm, mockRefinery } = await import(pathToFileURL(file).href);
+  fs.writeFileSync(file, source + "\nexport { validatePlan, goalProblems, qaProblems, admitVm, resolveModels }; export function mockRefinery(fn) { refinery = fn; }\n");
+  const { default: run, validatePlan, goalProblems, qaProblems, admitVm, resolveModels, mockRefinery } = await import(pathToFileURL(file).href);
+  const persistentModels = await resolveModels("gemini-4-neon", "persistent");
+  assert.deepEqual(persistentModels.worker, {
+    instanceId: "codex",
+    model: "gpt-6.3-astra",
+    options: [{ id: "reasoningEffort", value: "persistent" }],
+  });
+  assert.equal(persistentModels.qaUi.model, "gemini-4-neon");
+  const defaultModels = await resolveModels(undefined, "default");
+  assert.notEqual(defaultModels.worker.options[0]?.value, "persistent");
   async function execute(waveSlug) {
     const task = run({ repo: "example/test", goal: "Export and read", maxStages: scenario === "cap" ? 2 : 4,
       acceptanceCriteria: criteria, waveSlug }, { id: "fixture" });
@@ -197,6 +206,7 @@ try {
       assert.equal(result.qaSha, result.candidateSha);
       assert.equal(result.qaSha, result.publishedSha);
       assert.equal(result.publishedSha, sha(result.stagesCompleted));
+      assert.equal(result.playtest, verdict.summary);
       assert.equal(calls.filter((key) => key.startsWith("verified/")).length, result.stagesCompleted);
       for (const key of ["bouncedSlices", "uncoveredCriteria", "deferredWork"]) assert(!(key in result));
       assert.equal(waveQueueProblem([{ type: "wave", status: result.outcome, runId: result.runId,
