@@ -66,6 +66,7 @@ This repository is canonical for `workflows/`, `claude/`, `skills/` and `mcp/`. 
 
 - [workflows/](./workflows/) — T3 workflows and their [versioned contracts](./workflows/manifest.json).
 - [claude/](./claude/README.md) — Project setup, routine templates and the [manager rulebook](./claude/skill/SKILL.md).
+- [DIRECTOR-SETUP.md](./DIRECTOR-SETUP.md) — Agent-runnable runbook for enrolling a repo in Director Mode + Persistent SWARM (`run-swarm` v4, `skill-rev: 16`).
 - [mcp/](./mcp/README.md) — Read-only kit server for Claude and T3 agents.
 - [skills/](./skills/) — Shared T3 skills, including [Mac browser and computer use](./skills/mac-browser-computer-use/SKILL.md).
 - [scripts/](./scripts/) — [Sync](./scripts/sync.mjs), [health checks](./scripts/health-check.mjs), [host cleanup](./scripts/prune-host.mjs), [Refinery](./scripts/refinery-land.mjs) and [offline fixtures](./scripts/fixtures/).

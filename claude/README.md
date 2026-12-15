@@ -1,6 +1,6 @@
 # Claude orchestrator
 
-Each Claude Project manages one repo. T3 Code on the always-on Mac runs the workflows, Boat supplies disposable VMs, and `t3-relay` wakes Claude and sends progress to [t3-board](https://github.com/natedog23z/t3-board). See [setup pillars 3–6](../SETUP.md).
+Each Claude Project manages one repo. T3 Code on the always-on Mac runs the workflows, Boat supplies disposable VMs, and `t3-relay` wakes Claude and sends progress to [t3-board](https://github.com/natedog23z/t3-board). See [setup pillars 3–6](../SETUP.md) for initial setup, or [DIRECTOR-SETUP.md](../DIRECTOR-SETUP.md) to enroll a repo in opt-in Director Mode + Persistent SWARM.
 
 The [manager skill](./skill/SKILL.md) governs launch, queue ownership, event dispatch, retries and recovery. Check the [workflow contracts](../workflows/manifest.json) for current inputs and outcomes. The [SWARM v1 design](../docs/archive/swarm-mode-spec-v1.md) is historical.
 
