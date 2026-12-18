@@ -181,11 +181,15 @@ function syncDrift({ home, kitDir }, findings) {
   }
   // sync reports an empty array with exit 0 even when the checkout has disappeared.
   if (report.checkOnly && !report.workflows.length) throw new Error();
+  // Sync compares every registered name, but one file update fixes all its registrations.
+  const driftedFiles = new Set();
   for (const row of report.workflows) {
     if (row.status === "current") continue;
     if (!["differs", "missing", "outdated"].includes(row.status)) throw new Error();
     const file = row.file ?? row.name;
     if (typeof file !== "string" || !/^[\w.-]+$/.test(file)) throw new Error();
+    if (driftedFiles.has(file)) continue;
+    driftedFiles.add(file);
     findings.push({ code: "workflow-drift", file, status: row.status });
   }
   for (const { repo, status } of report.drift) {

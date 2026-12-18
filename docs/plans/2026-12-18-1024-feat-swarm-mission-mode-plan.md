@@ -9,6 +9,18 @@ execution: code
 
 # Mission v1 for SWARM - Plan
 
+## Implementation notes
+
+The [Mission runbook](../../MISSION-SETUP.md) and [workflow contracts](../../workflows/manifest.json) supersede the original design below where they differ.
+
+- The target must already be the GitHub default branch with matching Boat configuration, valid SWARM rules, pinned verification and `deploy-on-merge: no`. Check the actual hosting configuration before launch.
+- T3 requires a workflow handle for child invocation. The kit registers all four Mission v1 workflows alongside `run-swarm` v4 in `workflows/run-swarm.ts` using shared blocks. Sync and manifest checks now track each registration. The opt-in host marker enables the one-minute deadline check after workflow reload.
+- Claude submits the card. The owner confirms the exact request in T3 on a trusted host. Board prepares control JSON for T3 confirmation. These prompts provide an operator checkpoint without cryptographic identity attestation. Local QA needs a writable disposable worktree and a trusted account.
+- Stop at the first blocked wave or a question outside the brief. Final QA can trigger one budgeted repair wave. The parent result is the handback. Relay delivers the terminal wake and Claude reads the report. Validate actual receipt during the pilot.
+- Confirm provider expiry across VM resumes before running unattended. The host deadline check cannot enforce limits through a host outage.
+
+---
+
 ## Goal Capsule
 
 Nathan can shape a large goal in Claude Projects, approve it once, close Claude, and return to a working result or a precise explanation of what stopped. Test whether an Astra 6.3 Persistent parent can do this with fewer interventions than Director.
@@ -260,4 +272,3 @@ Use the existing `.github/workflows/ci.yml` hygiene, sync, health, prune, Refine
 ## Definition of Done
 
 Mission is opt-in and can be disabled independently. A successful pilot demonstrates two adaptive waves, recovery without duplicate effects, full-goal QA, an acknowledged handback and verified cleanup. A blocked pilot names its last safe commit and unresolved work. Keep Director available regardless of the outcome. Nathan decides whether to expand the experiment.
-

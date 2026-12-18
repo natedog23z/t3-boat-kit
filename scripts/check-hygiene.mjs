@@ -3,6 +3,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { workflowVersions } from "./lib/workflow-registrations.mjs";
 
 process.chdir(path.resolve(import.meta.dirname, ".."));
 const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" }).split("\0").filter(Boolean);
@@ -39,17 +40,28 @@ function checkManifest() {
   if (!Array.isArray(manifest?.workflows) || manifest.workflows.length < 1) {
     throw new Error(`workflows/manifest.json: workflows must be a non-empty array`);
   }
-  const remaining = new Set(files.filter((file) => /^workflows\/[^/]+\.ts$/.test(file)));
+  const remaining = new Map();
+  for (const file of files.filter((f) => /^workflows\/[^/]+\.ts$/.test(f))) {
+    const src = fs.readFileSync(file, "utf8");
+    const versions = workflowVersions(src, { validateFile: file });
+    if (!versions.size) throw new Error(`${file}: no workflow registrations`);
+    for (const [name, version] of versions) {
+      if (remaining.has(name)) throw new Error(`${file}: ${name} is already registered in ${remaining.get(name).file}`);
+      remaining.set(name, { file, version });
+    }
+  }
   for (const w of manifest.workflows) {
     if (typeof w?.name !== "string" || !w.name || !Number.isInteger(w?.version) || w.version < 1) {
       throw new Error(`workflows/manifest.json: each workflow needs a name and an integer version >= 1`);
     }
-    if (!remaining.delete(w.file) || !fs.existsSync(w.file)) {
-      throw new Error(`workflows/manifest.json: "${w.name}" must name a unique tracked workflow file, got "${w.file}"`);
+    const reg = remaining.get(w.name);
+    if (!reg || reg.file !== w.file || reg.version !== w.version) {
+      throw new Error(`workflows/manifest.json: duplicate or mismatched workflow ${w.name}@${w.version} in ${w.file}`);
     }
+    remaining.delete(w.name);
   }
   if (remaining.size) {
-    throw new Error(`workflows/manifest.json: missing workflows: ${[...remaining].join(", ")}`);
+    throw new Error(`workflows/manifest.json: missing workflows: ${[...remaining.keys()].join(", ")}`);
   }
 }
 

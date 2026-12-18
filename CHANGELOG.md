@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- Added [Mission v1](./MISSION-SETUP.md) alongside Director. Claude manager revision 17 hands a pinned goal to Astra Persistent. Neon plans each SWARM wave, Opus 5.5 High handles all coding, and fresh Astra reviewers verify each wave and the whole goal. Includes owner-confirmed controls, deadline reconciliation on enrolled hosts, and support for multiple workflow registrations per file in sync and manifest checks.
+
 - Added the [Mission v1 implementation plan](./docs/plans/2026-12-18-1024-feat-swarm-mission-mode-plan.md) for an opt-in SWARM pilot alongside Director.
 
 - Added [DIRECTOR-SETUP.md](./DIRECTOR-SETUP.md), an agent-runnable runbook for enrolling a repository in Director Mode + Persistent SWARM (`run-swarm` v4, `skill-rev: 16`), linked from [README.md](./README.md) and [claude/README.md](./claude/README.md).

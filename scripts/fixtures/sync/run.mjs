@@ -7,6 +7,7 @@
 // mock-check.mjs (T3_KIT_SYNC_*_CHECK_CMD), so your real home, T3 server and Boat account are never
 // touched. The runner also calls the same hygiene script as CI. Exits 1 on any failure.
 
+import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -14,6 +15,7 @@ import { isBuiltin, stripTypeScriptTypes } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { workflowVersions } from "../../lib/workflow-registrations.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
@@ -150,7 +152,7 @@ test("1b. T3CODE_WORKFLOWS redirects installs and read-only checks", (expect) =>
   const before = snapshot(home);
   const report = sync(home, ["--check-only"], env);
   expect(report.code === 0, `check-only exit ${report.code}`);
-  expect(report.json?.workflows.map((w) => w.file).sort().join() === kitWorkflows.join(), "check-only must list only top-level workflows");
+  expect([...new Set(report.json?.workflows.map((w) => w.file))].sort().join() === kitWorkflows.join(), "check-only must list only top-level workflows");
   for (const file of kitWorkflows) {
     const status = report.json?.workflows.find((w) => w.file === file)?.status;
     expect(status === (file === "run-epic.ts" ? "differs" : "current"), `${file}: ${status}`);
@@ -372,13 +374,12 @@ test("10. workflows/manifest.json matches workflows/*.ts and has a valid schema"
   expect(manifest.schemaVersion === 1, "schemaVersion must be 1");
   expect(/^\d+\.\d+\.\d+$/.test(manifest.minT3Version ?? ""), "minT3Version must be semver");
   expect(Array.isArray(manifest.workflows), "workflows must be an array");
-  const files = (manifest.workflows ?? []).map((w) => w.file).sort();
+  const files = [...new Set((manifest.workflows ?? []).map((w) => w.file))].sort();
   expect(
     JSON.stringify(files) === JSON.stringify(kitWorkflows.map((f) => `workflows/${f}`)),
     `manifest files ${files} != ${kitWorkflows}`,
   );
   for (const w of manifest.workflows ?? []) {
-    const src = fs.readFileSync(path.join(repo, w.file), "utf8");
     expect(/^[a-z][a-z0-9-]*$/.test(w.name ?? ""), `bad name ${w.name}`);
     expect(Number.isInteger(w.version) && w.version >= 1, `${w.name}: bad version`);
     expect(typeof w.description === "string" && w.description.length > 20, `${w.name}: description`);
@@ -387,15 +388,17 @@ test("10. workflows/manifest.json matches workflows/*.ts and has a valid schema"
     for (const [key, field] of Object.entries(w.input ?? {})) {
       expect(typeof field.type === "string" && typeof field.required === "boolean", `${w.name}.input.${key}`);
     }
-    const reg = src.match(/workflow\(\s*"([^"]+)",\s*\{\s*version:\s*(\d+)/);
-    expect(reg?.[1] === w.name, `${w.file} registers "${reg?.[1]}", manifest says "${w.name}"`);
-    expect(Number(reg?.[2]) === w.version, `${w.file} version ${reg?.[2]}, manifest ${w.version}`);
-    expect((src.match(/\bworkflow\(\s*"/g) ?? []).length === 1, `${w.file} must register exactly one version`);
+  }
+  for (const file of files) {
+    const src = fs.readFileSync(path.join(repo, file), "utf8");
+    const declared = manifest.workflows.filter((w) => w.file === file).map((w) => [w.name, w.version]).sort();
+    const registered = [...workflowVersions(src)].sort();
+    expect(JSON.stringify(registered) === JSON.stringify(declared), `${file}: ${registered} does not match ${declared}`);
     stripTypeScriptTypes(src); // T3 loads erasable TypeScript only.
-    expect(!/^\s*(?:export\s+)?(?:declare\s+)?(?:const\s+)?(?:enum|namespace)\s+/m.test(src), `${w.file}: enum or namespace`);
+    expect(!/^\s*(?:export\s+)?(?:declare\s+)?(?:const\s+)?(?:enum|namespace)\s+/m.test(src), `${file}: enum or namespace`);
     for (const m of src.matchAll(/^\s*(?:import|export)\b[^;\n]*\bfrom\s*["']([^"']+)["']|^\s*import\s*["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)/gm)) {
       const specifier = m[1] ?? m[2] ?? m[3];
-      expect(specifier.startsWith("node:") && isBuiltin(specifier), `${w.file}: invalid import ${specifier}`);
+      expect(specifier.startsWith("node:") && isBuiltin(specifier), `${file}: invalid import ${specifier}`);
     }
   }
   const epic = manifest.workflows?.find((w) => w.name === "run-epic");
@@ -404,6 +407,13 @@ test("10. workflows/manifest.json matches workflows/*.ts and has a valid schema"
   expect(typeof epic?.behavior?.yoloRound3MajorFollowUpMerge === "string" && typeof epic?.behavior?.bareSlugRule === "string", "behavior notes");
   const save = manifest.workflows?.find((w) => w.name === "save-queue");
   expect(Array.isArray(save?.safety) && save.safety.length > 0, "save-queue safety notes");
+});
+
+test("10b. hygiene rejects duplicate keys and undiscoverable registration headers", () => {
+  const parse = (src) => workflowVersions(src, { validateFile: "bundle.ts" });
+  const child = 'const child = workflow("child", { version: 1 });';
+  assert.throws(() => parse(child + '\nworkflow("child", { version: 1 });'), /duplicate/);
+  assert.throws(() => parse(child + '\nworkflow("parent", { version: dynamic });'), /literal/);
 });
 
 test("11. repository passes CI hygiene checks", (expect) => {
@@ -594,6 +604,32 @@ test("17. --check-only --json reports kit, workflows and drift with zero writes,
   expect(JSON.stringify(snapshot(f.home)) === JSON.stringify(before.home), "check-only changed the home tree");
   expect(JSON.stringify(snapshot(f.kit)) === JSON.stringify(before.kit), "check-only changed the kit");
   expect(f.testLines().length === 0 && f.restartLines().length === 0, "check-only ran a hook");
+});
+
+test("17b. check-only compares each registration by name, including children and earlier versions", (expect) => {
+  const home = newHome();
+  const kit = newHome();
+  const installed = path.join(home, ".t3", "workflows");
+  fs.mkdirSync(installed, { recursive: true });
+  fs.mkdirSync(path.join(kit, "workflows"));
+  const old = [
+    'export default workflow("original", { version: 3 });',
+    'workflow("original", { version: 2 });',
+    'const child = workflow("child", { version: 1 });',
+  ];
+  fs.writeFileSync(path.join(installed, "bundle.ts"), old.join("\n"));
+  fs.writeFileSync(path.join(kit, "workflows", "bundle.ts"), [
+    '// workflow("ignored", { version: 1 });',
+    'const child = workflow("child", { version: 2 });',
+    'workflow("newcomer", { version: 1 });',
+    old[0],
+  ].join("\n"));
+  const report = sync(home, ["--check-only"], {}, kit);
+  expect(report.code === 0, `check-only: ${report.stderr}`);
+  const rows = report.json?.workflows.map((w) => [w.name, w.kitVersion, w.installedVersion]);
+  expect(JSON.stringify(rows) === JSON.stringify([["child", 2, 1], ["newcomer", 1, null], ["original", 3, 3]]), JSON.stringify(rows));
+  const versions = report.json?.kitCheckUpdates?.workflowVersions;
+  expect(versions?.original === 3 && versions.child === 1 && !("newcomer" in versions), "MCP versions must reflect only installed names");
 });
 
 test("18. install-sync-agent.sh --dry-run prints a valid daily plist and writes nothing", (expect) => {
