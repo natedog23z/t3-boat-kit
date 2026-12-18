@@ -47,6 +47,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { workflowVersions } from "./lib/workflow-registrations.mjs";
 import { findT3Binary, listActiveWorkflowRuns, toolPath, WorkflowCommandError } from "./lib/t3-activity.mjs";
 
 const SKILL_ROOTS = [".agents/skills", ".claude/skills", ".codex/skills"];
@@ -627,26 +628,27 @@ function checkOnly(opts, warnings) {
 
   const srcDir = path.join(opts.kitDir, "workflows");
   const destDir = workflowsDir(opts.home);
-  const versionOf = (text) => {
-    const m = text.match(/\bworkflow\(\s*"([^"]+)",\s*\{\s*version:\s*(\d+)/);
-    return m ? { name: m[1], version: Number(m[2]) } : { name: null, version: null };
-  };
   const workflows = [];
   const names = fs.existsSync(srcDir) ? fs.readdirSync(srcDir).filter((n) => /^[A-Za-z0-9][A-Za-z0-9._-]*\.ts$/.test(n)).sort() : [];
   for (const file of names) {
     const kitText = fs.readFileSync(path.join(srcDir, file), "utf8");
-    const kitWf = versionOf(kitText);
+    const versions = workflowVersions(kitText);
     let installedText = null;
     try {
       installedText = fs.readFileSync(path.join(destDir, file), "utf8");
     } catch {}
-    workflows.push({
-      file,
-      name: kitWf.name,
-      kitVersion: kitWf.version,
-      installedVersion: installedText === null ? null : versionOf(installedText).version,
-      status: installedText === null ? "missing" : installedText === kitText ? "current" : "differs",
-    });
+    const installed = workflowVersions(installedText ?? "");
+    // Preserve a file-level record even for legacy files with no literal registration.
+    if (!versions.size) versions.set(null, null);
+    for (const [name, kitVersion] of versions) {
+      workflows.push({
+        file,
+        name,
+        kitVersion,
+        installedVersion: installed.get(name) ?? null,
+        status: installedText === null ? "missing" : installedText === kitText ? "current" : "differs",
+      });
+    }
   }
   return { kit, workflows };
 }
@@ -660,7 +662,7 @@ function printText(summary) {
     out.push(`t3-boat-kit check: kit ${summary.kitDir} -> home ${summary.home}`);
     out.push(`kit: ${k?.sha ?? "?"}${k?.tag ? ` (${k.tag})` : ""}, release ${k?.release ?? "?"}`);
     for (const w of summary.workflows) {
-      out.push(`workflow ${w.file}: ${w.status} (kit v${w.kitVersion ?? "?"}, installed ${w.installedVersion === null ? "-" : `v${w.installedVersion}`})`);
+      out.push(`workflow ${w.name ? w.name + " in " : ""}${w.file}: ${w.status} (kit v${w.kitVersion ?? "?"}, installed ${w.installedVersion === null ? "-" : `v${w.installedVersion}`})`);
     }
     for (const d of summary.drift) {
       const tail = d.status === "needs-update" ? ` installed ${d.installed}, versions.json ${d.pinned}` : "";

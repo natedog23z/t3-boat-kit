@@ -857,6 +857,8 @@ interface VmContext {
   spec: { repo: string; ref: string; expectedSha: string; size: string };
   limits: { maxVmCreates: number; maxVmMinutes: number };
   reserveVerifier?: boolean;
+  deadline?: number;
+  authorize?: () => any;
   onChange: (ledger: VmLedger) => any;
 }
 
@@ -943,6 +945,11 @@ type Admission = { ok: true; lease: VmLease; grant: number; remaining: number } 
  */
 function admitVm(ctx: VmContext, slotId: string, desiredMinutes: number, create: boolean) {
   return Effect.gen(function* () {
+    if (ctx.authorize && !(yield* ctx.authorize())) return { ok: false, message: "Mission stopped or expired" };
+    // t3boat resume reuses the original --max-ttl. Never reactivate a parked
+    // Mission sandbox under a shorter reservation than the provider can enforce.
+    const ceiling = ctx.deadline === undefined ? null : store.entry(`mission-ttl/${ctx.runId}/${slotId}`, Schema.Number);
+    const priorCap = ceiling && !create ? yield* ceiling.get : null;
     let decision = { ok: false, message: "the VM ledger update did not run" } as Admission;
     yield* updateLedger(ctx, (l) => {
       const nowMs = Date.now();
@@ -963,7 +970,13 @@ function admitVm(ctx: VmContext, slotId: string, desiredMinutes: number, create:
       const remaining = ctx.limits.maxVmMinutes - vmMinutesCommitted(base, nowMs);
       // Hold back a verifier activation atomically, even during parallel worker admission.
       const reserve = ctx.reserveVerifier && slotId !== "verifier" ? MIN_VM_GRANT_MINUTES : 0;
-      const grant = Math.floor(Math.min(desiredMinutes, remaining - reserve));
+      const clockLimit = ctx.deadline === undefined ? Infinity : (ctx.deadline - nowMs) / 60_000;
+      const grant = Math.floor(Math.min(desiredMinutes, remaining - reserve, clockLimit));
+      if (ceiling && !create && current?.state === "parked" &&
+          (!priorCap || !Option.isSome(priorCap) || priorCap.value > grant)) {
+        decision = { ok: false, message: "Original sandbox lifetime exceeds Mission grant. Resume refused." };
+        return l;
+      }
       if (grant < MIN_VM_GRANT_MINUTES) {
         decision = {
           ok: false,
@@ -996,6 +1009,7 @@ function admitVm(ctx: VmContext, slotId: string, desiredMinutes: number, create:
       decision = { ok: true, lease: activated, grant, remaining };
       return replaceLease(l, activated);
     });
+    if (ceiling && create && decision.ok) yield* ceiling.set(decision.grant);
     return decision;
   });
 }
@@ -1156,7 +1170,7 @@ function createVm(ctx: VmContext, slotId: string, desiredMinutes: number, keepAl
     const r = yield* safePromise(
       "t3boat create",
       async () => {
-        const result = await boatCli(createArgs(ctx.spec, adm.grant, adm.remaining, keepAlive), Math.min(CREATE_TIMEOUT_MS, adm.remaining * 60_000));
+        const result = await boatCli(createArgs(ctx.spec, adm.grant, ctx.deadline ? adm.grant : adm.remaining, keepAlive), Math.min(CREATE_TIMEOUT_MS, adm.remaining * 60_000));
         // A disk error must not swallow the actual create result. The ledger remains authoritative.
         await recordCreate(ctx, intent, result).catch(() => undefined);
         return result;

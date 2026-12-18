@@ -149,7 +149,8 @@ test("real sync --check-only honors both paths and detects absent or changed wor
   const { home, env, write, report } = fixture(t);
   delete env.T3_KIT_HEALTH_SYNC_CMD;
   report(["sync-check-failed"], ["--kit-dir", path.join(home, "missing")]);
-  write("kit/workflows/example.ts", "example");
+  const bundle = 'workflow("parent", { version: 1 });\nworkflow("child", { version: 1 });\n';
+  write("kit/workflows/example.ts", bundle);
   write("kit/versions.json", '{"repos":{}}');
   const args = ["--kit-dir", path.join(home, "kit")];
   assert.equal(report(["workflow-drift"], args).findings[0].status, "missing");
@@ -157,8 +158,8 @@ test("real sync --check-only honors both paths and detects absent or changed wor
   const dest = write(".t3/workflows/example.ts", "older");
   assert.equal(report(["workflow-drift"], args).findings[0].status, "differs");
   assert.equal(fs.readFileSync(dest, "utf8"), "older");
-  write(".t3/workflows/example.ts", "example");
-  report([], args);
+  write(".t3/workflows/example.ts", bundle);
+  assert.equal(report([], args).checks.syncDrift.workflows, 2);
 });
 
 test("only installed companions needing an update trigger drift, sync failures never look healthy", (t) => {

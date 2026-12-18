@@ -52,6 +52,11 @@ jobs:
           node scripts/fixtures/swarm/completion.mjs
           node scripts/fixtures/swarm/recovery.mjs
 
+      - name: Mission fixtures
+        run: |
+          node scripts/fixtures/mission/preflight.mjs
+          node scripts/fixtures/mission/loop.mjs
+
       - name: t3-kit-mcp typecheck and tests
         working-directory: mcp
         run: |
