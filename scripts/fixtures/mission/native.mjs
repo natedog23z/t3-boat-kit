@@ -1,0 +1,266 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { Store, claim, transition, budget, snapshot } from "../../lib/thread-mission.mjs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+const base = "a".repeat(40),
+  worker = "b".repeat(40),
+  best = "c".repeat(40);
+const card = {
+  id: "pilot",
+  start: base,
+  projectId: "game",
+  goal: "test",
+  exclusions: "no publish",
+  scope: ["games"],
+  criteria: ["works"],
+  repo: "natedog23z/game-lab",
+  branch: "main",
+  policy: "supervised-candidate",
+  deadline: new Date(7200000).toISOString(),
+  minutes: 69,
+  creates: 3,
+  parallel: 2,
+  attempts: 10,
+};
+function fixture(extra = {}) {
+  let s = claim({ ...card, ...extra }, "owner", 0);
+  const act = (op, data = {}, now = 0) => {
+    const next = structuredClone(s);
+    transition(next, op, data, now);
+    Object.assign(s, next);
+    return s.attempts.at(-1);
+  };
+  act("baseline");
+  function start(role, opts = {}) {
+    const a = act("reserve", { role, paths: ["games/x"], goal: "goal", ttl: 5, ...opts });
+    const id = a.id;
+    if (a.vm)
+      act("linked", { id, sandbox: a.vm.sandbox ?? "vm" + id, environment: "env", project: "project" });
+    act("dispatch", { id });
+    act("bind", { id, request: a.request, task: "task" + id, child: "child" + id });
+    return { id, task: "task" + id, base: a.base, proof: "local bundle", model: a.model, effort: a.effort };
+  }
+  return { s, act, start };
+}
+test("persist a single claim, fence stale owners and survive an interrupted create", () => {
+  const dir = mkdtempSync(join(tmpdir(), "native-"));
+  try {
+    const path = join(dir, "db");
+    const db = new Store(path),
+      other = new Store(path);
+    const { s, act } = fixture();
+    act("reserve", { role: "code", goal: "goal", paths: ["games/x"], ttl: 10 });
+    const record = db.write("pilot", "owner", {}, () => s);
+    assert.throws(() => other.write("pilot", "duplicate", record, () => s));
+    assert.throws(() => other.write("second", "owner", {}, () => s), /active/);
+    assert.throws(() => other.write("pilot", "owner", { ...record, revision: 0 }, () => s));
+    db.db.close();
+    assert.equal(budget(other.get("pilot")).reserved, 10);
+    assert.throws(() =>
+      other.write("pilot", "owner", record, (v) => {
+        transition(v, "reserve", {}, 0);
+        return v;
+      }),
+    );
+    assert.deepEqual(other.get("pilot"), record);
+    assert.equal(other.db.prepare("SELECT count(*) n FROM native_events").get().n, 1);
+    other.db.close();
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+test("HC1 serialize 50 and 40 minute grants with 69 left", () => {
+  const { s, act, start } = fixture();
+  const a = start("code", { ttl: 50 });
+  const next = { role: "code", goal: "test", paths: ["games/y"], ttl: 40 };
+  assert.throws(() => act("reserve", next), /minutes/);
+  act("fail", { ...a, settled: true, reason: "done" });
+  act("destroy", a);
+  assert.equal(budget(s).reserved, 50);
+  act("settle", a, 1000000);
+  act("reserve", next);
+  assert.equal(budget(s).reserved, 40);
+  assert.equal(budget(s).creates, 2);
+});
+test("code, hill, independent review, repair and re-review", () => {
+  const { act, s, start } = fixture();
+  function land(x, sha, trials) {
+    act("return", { ...x, worker, trials });
+    act("destroy", x);
+    act("settle", x);
+    act("integrate", x);
+    act("landed", { ...x, sha });
+    assert.throws(() => act("landed", { ...x, sha: base }));
+    assert.equal(s.candidate, sha);
+  }
+  const x = start("code");
+  assert.equal(x.model, "claude-opus-5-5");
+  assert.throws(() => act("return", { ...x, model: "wrong", worker }));
+  assert.throws(() => act("reserve", { role: "code", paths: ["games/x/y"], goal: "collision", ttl: 5 }));
+  land(x, best);
+  const h = start("hill", { objective: "camera", baseline: 1 });
+  assert.equal(h.effort, "persistent");
+  land(h, "d".repeat(40), [{ score: 2, protectedPass: true, proof: "capture", sha: worker }]);
+  act("return", { ...start("qa"), checks: ["gap"], verdict: "fail" });
+  assert.throws(() => act("complete"));
+  land(start("code"), "e".repeat(40));
+  assert.throws(() => act("complete"));
+  act("return", { ...start("qa"), checks: ["pass"], verdict: "pass" });
+  act("complete");
+  assert.equal(snapshot(s).outcome, "complete");
+});
+test("stalls persist across children and stop overrides late reports", () => {
+  const { act, start, s } = fixture();
+  const opts = { objective: "score", baseline: 5 };
+  for (let i = 0; i < 2; i++) {
+    const x = start("hill", opts);
+    act("return", { ...x, trials: [{ score: 6, protectedPass: false, proof: "regression" }] });
+    act("destroy", x);
+    act("settle", x);
+  }
+  assert.throws(() => start("hill", opts), /stalled/);
+  const a = start("code");
+  act("stop");
+  assert.throws(() => act("return", { ...a, worker }));
+  act("destroy", a);
+  act("settle", a);
+  assert.equal(s.phase, "cleanup-pending");
+  act("fail", { ...a, settled: true, reason: "cancelled" });
+  assert.equal(s.phase, "cancelled");
+});
+test("HC2 replace a failed worker from the checkpoint after cleanup", () => {
+  const { act, start, s } = fixture({ minutes: 6 });
+  const a = start("code");
+  act("fail", { ...a, settled: true, reason: "missing capture" });
+  const opts = { role: "code", goal: "capture", paths: ["games/y"], ttl: 5 };
+  act("destroy", a);
+  assert.throws(() => act("reserve", opts));
+  act("settle", a);
+  const fresh = act("reserve", opts);
+  assert.equal(fresh.base, s.candidate);
+  assert.equal(budget(s).creates, 2);
+});
+test("quiet parent wakes once, pause and expiry prevent dispatch", () => {
+  const { act, s } = fixture();
+  act("wake");
+  assert.throws(() => act("wake"));
+  act("takeover", { parent: "other" });
+  assert.equal(s.generation, 2);
+  act("pause");
+  assert.throws(() => act("reserve", { role: "qa", goal: "review" }));
+  act("resume");
+  const a = act("reserve", { role: "qa", goal: "review" });
+  assert.throws(() => act("wake"));
+  act("expire", {}, 7200000);
+  assert.throws(() => act("dispatch", a));
+  act("fail", { ...a, reason: "deadline" });
+  assert.equal(s.phase, "incomplete");
+});
+
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+
+test("CLI with disposable Git remote, stub T3 and Boat, real Refinery, no trunk writes", () => {
+  const home = mkdtempSync(join(tmpdir(), "native-cli-"));
+  const repo = join(home, "Projects/game-lab");
+  const remote = join(home, "origin.git");
+  const env = {
+    HOME: home,
+    PATH: home + ":" + process.env.PATH,
+    T3CODE_THREAD_ID: "parent",
+    GIT_ALLOW_PROTOCOL: "file",
+    GIT_AUTHOR_NAME: "Fixture",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Fixture",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+  };
+  const script = join(import.meta.dirname, "../../thread-mission.mjs");
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(join(home, "t3boat-run"));
+  const write = (p, text) => writeFileSync(join(home, p), text, { mode: 0o700 });
+  const git = (...args) =>
+    execFileSync("git", args, { env, cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  let s;
+  function cmd(op, fields = {}) {
+    const input = JSON.stringify({ revision: s?.revision, generation: s?.generation, ...fields });
+    s = JSON.parse(
+      execFileSync(process.execPath, [script, op, "pilot"], { env, cwd: repo, input, encoding: "utf8" }),
+    );
+  }
+  try {
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    write(
+      "git",
+      `#!/bin/sh
+if [ "$3 $4" = "remote get-url" ]; then echo https://github.com/natedog23z/game-lab.git; exit; fi
+exec "${realGit}" "$@"
+`,
+    );
+    write(
+      "t3",
+      `#!/bin/sh
+case "$1 $2" in
+"thread show") echo '{"thread":{"projectId":"game"}}';;
+"thread configure") echo '{"instanceId":"codex","model":"gpt-6.3-astra","options":{"reasoningEffort":"persistent"}}';;
+"environment list") if test -f "$HOME/linked"; then echo '[{"environmentId":"env"}]'; else echo '[]'; fi;;
+*) echo '[]';;
+esac`,
+    );
+    write(
+      "t3boat-run/run-mcp.sh",
+      `#!/bin/sh
+case "$1" in
+create) touch "$HOME/linked"
+node -e 'console.log(JSON.stringify({repo:"natedog23z/game-lab",ref:process.argv[1],expectedSha:process.argv[2],headSha:process.argv[2],phase:"ready",projectId:"p",environmentId:"env",sandboxId:"s",ttlMinutes:5,maxTtlMinutes:5,createdAt:new Date(),expiresAt:new Date(Date.now()+300000)}))' "$5" "$7";;
+destroy) rm "$HOME/linked"; echo '{}';;
+list) echo '{"sandboxes":[],"untracked":[]}';;
+*) exit 1;;
+esac`,
+    );
+    git("init", "-b", "main");
+    git("init", "--bare", remote);
+    git("remote", "add", "origin", remote);
+    mkdirSync(join(repo, "games"));
+    writeFileSync(join(repo, "games/x"), "one");
+    writeFileSync(
+      join(repo, "package.json"),
+      JSON.stringify({ name: "fixture", version: "1.0.0", scripts: { check: "exit 0", build: "exit 0" } }),
+    );
+    writeFileSync(join(repo, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: {} }));
+    git("add", ".");
+    git("commit", "-m", "initial");
+    git("push", "origin", "main");
+    const start = git("rev-parse", "HEAD");
+    cmd("claim", { card: { ...card, start, deadline: new Date(Date.now() + 3600000).toISOString() } });
+    cmd("baseline");
+    cmd("reserve", { role: "code", goal: "fix", paths: ["games/x"], ttl: 5 });
+    const a = s.attempts[0];
+    cmd("dispatch", { id: a.id });
+    cmd("bind", { id: a.id, task: "t", child: "c", request: a.request });
+    git("switch", "-c", a.branch);
+    writeFileSync(join(repo, "games/x"), "two");
+    git("commit", "-am", "worker");
+    git("push", "origin", a.branch);
+    const worker = git("rev-parse", "HEAD");
+    git("switch", "main");
+    cmd("return", {
+      id: a.id,
+      worker,
+      proof: "receipt",
+      task: "t",
+      model: a.model,
+      effort: a.effort,
+      base: start,
+    });
+    cmd("destroy", { id: a.id });
+    cmd("integrate", { id: a.id });
+    cmd("report");
+    assert.equal(git("show", s.candidate + ":games/x"), "two");
+    assert.equal(git("ls-remote", "origin", "refs/heads/main").split(/\s/)[0], start);
+    assert.equal(s.budget.reserved, 0);
+  } finally {
+    rmSync(home, { recursive: true });
+  }
+});

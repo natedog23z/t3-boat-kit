@@ -314,13 +314,14 @@ describe("MCP round trip against this repository's own checkout", () => {
     try {
       const data = JSON.parse(textOf(await client.callTool({ name: "kit_catalog", arguments: {} }), 1));
       assert.match(data.release, /^(unreleased|\d{4}\.\d{2}\.\d+)$/);
-      assert.deepEqual(data.t3Skills.map((s: { name: string }) => s.name), ["mac-browser-computer-use"]);
+      assert.deepEqual(data.t3Skills.map((s: { name: string }) => s.name).sort(), ["mac-browser-computer-use", "mission-coordinator", "mission-hill-climb"]);
       assert.deepEqual(data.prompts.map((p: { name: string }) => p.name).sort(), Object.keys(PROMPTS));
       const manager = data.claudeSkills.find((s: { name: string }) => s.name === "t3-claude-manager");
-      assert.equal(manager?.skillRev, "19");
+      assert.equal(manager?.skillRev, "20");
       const skill = textOf(await client.callTool({ name: "kit_get_skill", arguments: { name: manager.name } }), 1);
       assert.match(skill, /Launch Card proposal/);
       assert.match(skill, /Director mode/);
+      assert.match(skill, /Thread-native Mission/);
       assert.match(skill, /run-mission/);
       assert.match(skill, /"cadence": "continuous"/);
       assert.match(skill, /verifiedCriteria/);

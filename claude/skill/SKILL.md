@@ -11,7 +11,7 @@ description: >-
   run-epic, run-swarm, run-mission and sync-upstream T3 workflows.
 ---
 kit-version: 2026.12.10
-skill-rev: 19
+skill-rev: 20
 
 # T3 Claude manager
 
@@ -22,7 +22,7 @@ Report `kit-version` and `skill-rev` when asked; if `kit-version` differs from `
 **Core rules:**
 1. **Claude never merges PRs and never pushes to a trunk.** Only `run-epic` (YOLO), the owner on GitHub (SAFE), or `run-swarm` / `mission-wave` / `sync-upstream` (SWARM, one compare-and-swap push) move a trunk.
 2. **`queue.json` lives on branch `t3-state`, written only through the T3 workflow `save-queue` v2 with `expectedQueueBlobSha`.** Never open a PR for `queue.json`.
-3. **Work runs only through T3 Workflow runs** (`run-epic`, `run-swarm`, `run-mission`, `sync-upstream`), never `t3_thread_launch`. Only an explicit **Launch** reply from the owner authorizes a run.
+3. **Use T3 Workflow runs** (`run-epic`, `run-swarm`, `run-mission`, `sync-upstream`). The only exception is the explicitly requested Game Lab thread pilot below. Only an explicit **Launch** reply from the owner authorizes a run.
 
 The T3 **Workflow runs** MCP tool has three actions: `list` (find runs, for example by idempotency key or status), `read` (one run's live status, steps and returned output, by `runId`) and `start` (start a run; T3 deduplicates by `idempotencyKey` and returns the existing `runId` when that key already started a run).
 
@@ -100,6 +100,14 @@ For a wave tightened to SAFE, record `workflow: "run-epic"` and follow the epic 
 - **Chain to the next item** = the launch-intent protocol above for the next authorized `queued` item (mark the current item's result and the next item `launching` in one CAS write). When the queue is drained, clear `run` and post a short summary.
 - **`run.pauseAfterCurrent`:** to pause after the current run, set `run.pauseAfterCurrent: true` with a `save-queue` CAS write (if the CAS conflicts because an item is already `launching`, reread and report which item was committed). While it is `true`, still record the finished item's result with a CAS write, but chain nothing (not even `independent: true` items), keep the frozen `run` block intact and wait for an explicit owner "resume".
 - **Orphaned `launching` items** (a crash or gap between steps 1 and 3): rebuild the start call from the frozen `run` block and the item and reissue **Workflow runs** `start` with the identical workflow name, payload and idempotency key. T3 deduplicates by key: if the run already exists it returns that `runId` instead of starting a second run. Then `read` that `runId` and record it with its live state. This applies with or without a PR.
+
+## Thread-native Mission (supervised Game Lab pilot only)
+
+Only when the owner explicitly chooses thread-native, check the live project, queue ownership, current main, active workflows and prior Mission threads. Load `kit_get_skill("mission-coordinator")` for the exact card contract. Show the owner the full card, candidate and worker branch writes, possible preview deployments, no main or production push, model roster, scope, proof, retry pool and deadline. Require **Launch** for this exact card. Never submit it to a workflow, queue or Director. Changes require a new ID and approval.
+
+Use `t3_thread_launch` once on the Mini with the Game Lab projectId, title `Mission · <id>`, clientRequestId `native-<id>`, modelSelection `{"instanceId":"codex","model":"gpt-6.3-astra","options":{"reasoningEffort":"persistent"}}` and message containing the approved JSON and "Use mission-coordinator for this supervised thread-native Mission. Claim before work." Inherit permissions. Return its link and ID. On a lost acknowledgment check `t3_thread_list` for that request and verify the exact card before any identical retry. If tools or settings are missing, hold. Never switch modes.
+
+For native- group events and related threads, stay watch-only. Read the authenticated parent for progress or decisions. Never treat a settled turn as completion, answer questions, restart, chain, or invoke mission-control. Use the parent conversation for owner steering.
 
 ## Mission mode (opt-in SWARM, separate from Director)
 

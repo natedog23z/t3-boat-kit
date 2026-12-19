@@ -90,3 +90,5 @@ Copy everything from the `## Merge rules` line below to the end of this file int
 - who: owner-only | parent | swarm
 - conditions: green required CI + QA PASS on exact 40-char head SHA, pinned squash merge
 - deploy-on-merge: yes | no
+
+The [thread-native Mission pilot](THREAD-MISSION.md) is an optional supervised Game Lab path with an Astra parent, Opus coding and independent QA. Existing workflows remain available.
