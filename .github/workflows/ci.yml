@@ -56,6 +56,7 @@ jobs:
         run: |
           node scripts/fixtures/mission/preflight.mjs
           node scripts/fixtures/mission/loop.mjs
+          node scripts/fixtures/mission/native.mjs
 
       - name: t3-kit-mcp typecheck and tests
         working-directory: mcp

@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- Added an opt-in supervised Game Lab Mission command, coordinator and hill-climb skills, Claude manager revision 20, recovery tests and a private SQLite record with sanitized Board progress. Fresh workers share one approved budget. Existing workflows are unchanged.
+
 - Added the [thread-native Mission pilot plan](docs/plans/2026-12-19-thread-native-mission.md) for a Persistent Astra parent, Opus coding and focused hill-climbing children.
 
 - Mission wave v2 shares VM minutes among new workers and runs smaller batches when parked workers cannot safely resume together. Finish active Missions before syncing. Claude manager revision 19 checks the new contract.
