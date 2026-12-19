@@ -6,7 +6,7 @@ The [manager skill](./skill/SKILL.md) governs launch, queue ownership, event dis
 
 ## Mission mode
 
-For an owner-requested SWARM Mission, follow [the Mission runbook](../MISSION-SETUP.md) and manager skill revision 18. The coordinator prepares the card, submits it to `run-mission` and reports the result. T3 manages each wave. The owner’s Launch in Claude authorizes the exact card. Only the owner answers T3 control prompts, even if the connector can answer pending requests. Director and queue rules still apply to their own runs.
+For an owner-requested SWARM Mission, follow [the Mission runbook](../MISSION-SETUP.md) and manager skill revision 19. The coordinator prepares the card, submits it to `run-mission` and reports the result. T3 manages each wave. The owner’s Launch in Claude authorizes the exact card. Only the owner answers T3 control prompts, even if the connector can answer pending requests. Director and queue rules still apply to their own runs.
 
 ## Topology
 
