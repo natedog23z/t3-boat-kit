@@ -233,10 +233,10 @@
     },
     {
       "name": "run-mission",
-      "version": 1,
+      "version": 2,
       "file": "workflows/run-swarm.ts",
       "minT3Version": "0.1.16",
-      "description": "Opt-in SWARM mission. After owner approval, a Persistent Astra parent chooses each wave, then an independent Astra reviewer checks the integrated result against the original brief. Director and standalone SWARM retain their own defaults.",
+      "description": "Opt-in SWARM mission. Start only after the owner approves the exact card in Claude. No second T3 launch prompt. A Persistent Astra parent chooses each wave, then an independent Astra reviewer checks the integrated result against the original brief. Director and standalone SWARM retain their own defaults.",
       "input": {
         "project": { "type": "string", "required": true, "description": "Registered T3 project for this repository." },
         "repo": { "type": "string", "required": true, "description": "GitHub owner/repo with who: swarm, deploy-on-merge: no and a pinned verify command." },

@@ -282,7 +282,7 @@ describe("MCP round trip against this repository's own checkout", () => {
         const response = await client.callTool({ name: "kit_get_workflow_contract", arguments: { name } });
         const { workflow } = JSON.parse(textOf(response, 0));
         assert.equal(workflow.name, name);
-        assert.equal(workflow.version, 1);
+        assert.equal(workflow.version, name === "run-mission" ? 2 : 1);
         assert.equal(workflow.file, "workflows/run-swarm.ts");
         return workflow;
       }));
@@ -300,7 +300,7 @@ describe("MCP round trip against this repository's own checkout", () => {
         arguments: { workflowVersions: { "run-epic": 6, "run-swarm": 4, "save-queue": 2, "sync-upstream": 1 } },
       });
       const { newWorkflows: added } = check.structuredContent as { newWorkflows: { name: string; latest: number }[] };
-      for (const name of names) assert.ok(added.some((w) => w.name === name && w.latest === 1), name);
+      for (const name of names) assert.ok(added.some((w) => w.name === name && w.latest === (name === "run-mission" ? 2 : 1)), name);
     } finally {
       await client.close();
       await dev.close();
@@ -317,7 +317,7 @@ describe("MCP round trip against this repository's own checkout", () => {
       assert.deepEqual(data.t3Skills.map((s: { name: string }) => s.name), ["mac-browser-computer-use"]);
       assert.deepEqual(data.prompts.map((p: { name: string }) => p.name).sort(), Object.keys(PROMPTS));
       const manager = data.claudeSkills.find((s: { name: string }) => s.name === "t3-claude-manager");
-      assert.equal(manager?.skillRev, "17");
+      assert.equal(manager?.skillRev, "18");
       const skill = textOf(await client.callTool({ name: "kit_get_skill", arguments: { name: manager.name } }), 1);
       assert.match(skill, /Launch Card proposal/);
       assert.match(skill, /Director mode/);

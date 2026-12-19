@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- Mission now follows SWARM’s launch flow. Approve the exact card once in Claude with **Launch** (manager revision 18). `run-mission` v2 trusts workflow starts and keeps T3 confirmation for controls. Finish active v1 runs before upgrading.
+
 - Updated the t3boat pin so Mission and SWARM can link Boat workers on T3 Code 0.1.16 without the retired Labs setting. Older hosts still require explicit opt-in. Offline workflow tests now ignore the host’s Mission enrollment.
 
 - Added [Mission v1](./MISSION-SETUP.md) alongside Director. Claude manager revision 17 hands a pinned goal to Astra Persistent. Neon plans each SWARM wave, Opus 5.5 High handles all coding, and fresh Astra reviewers verify each wave and the whole goal. Includes owner-confirmed controls, deadline reconciliation on enrolled hosts, and support for multiple workflow registrations per file in sync and manifest checks.

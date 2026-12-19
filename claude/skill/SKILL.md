@@ -11,7 +11,7 @@ description: >-
   run-epic, run-swarm, run-mission and sync-upstream T3 workflows.
 ---
 kit-version: 2026.12.10
-skill-rev: 17
+skill-rev: 18
 
 # T3 Claude manager
 
@@ -105,9 +105,9 @@ For a wave tightened to SAFE, record `workflow: "run-epic"` and follow the epic 
 
 Use only when the owner requests Mission. Keep the single-writer checks above. Skip the queue launch protocol for Mission. T3 owns the run and its durable state. Never add a Mission to `queue.json`, change its manager, start a child directly, chain into another item or fall back to a PR.
 
-1. **Check eligibility.** Verify the installed Mission v1 contracts, host enrollment and live default branch. Require T3 0.1.16+, a matching project and Boat branch, `who: swarm`, `deploy-on-merge: no` and a pinned `verify` command. Check the actual deployment effect, open PRs and ongoing work. Stop on conflict or missing capabilities.
+1. **Check eligibility.** Verify the installed run-mission v2 and companion v1 contracts, host enrollment and live default branch. Require T3 0.1.16+, a matching project and Boat branch, `who: swarm`, `deploy-on-merge: no` and a pinned `verify` command. Check the actual deployment effect, open PRs and ongoing work. Stop on conflict or missing capabilities.
 2. **Mission Launch Card.** Turn the conversation into one objective with boundaries, escalation rules and a committed brief. Read it at its full SHA. Show all `run-mission` inputs from the live contract, including immutable observable criteria with IDs and proof, trunk, UTC deadline, total wave and VM limits, per-wave VM limits, worker count, stages and size. Explain that every verified wave pushes directly and those commits remain if later work fails. Show Astra 6.3 Persistent parent, Neon High planning, Opus 5.5 High for all coding and repairs, and independent Astra 6.3 High wave and final QA. Never pass a model override or the Persistent worker preset.
-3. **Submit interactively.** After the owner's explicit **Launch**, use Workflow runs `start` with `workflow: "run-mission"`, the exact card as `input` and `idempotencyKey: "<lowercase-owner/repo>:mission:<missionId>"`. Return the parent run ID and point the owner to the T3 question. Only the human may approve. On a lost response, look up the original key and read that run. Retry only identical input under the same key. A changed card needs a new ID and Launch.
+3. **Submit interactively.** After the owner's explicit **Launch**, use Workflow runs `start` with `workflow: "run-mission"`, the exact card as `input` and `idempotencyKey: "<lowercase-owner/repo>:mission:<missionId>"`. This starts work immediately without a second T3 launch prompt. Return the parent run ID and live status. On a lost response, look up the original key and read that run. Retry only identical input under the same key. A changed card needs a new ID and Launch.
 4. **Control.** On explicit owner request only, use `mission-control` with `{repo, missionId, requestId, expectedRevision, action, text?}` and key `<lowercase-owner/repo>:mission:<missionId>:control:<requestId>`. Verify the live revision. Allow `steer` within the brief for the next unreserved wave, `pause`, `resume` or `stop`. The human must confirm in T3. Report only the returned `accepted`, `revision` and `message`. Refresh on conflict. Never expand the deadline, budget or scope by steering.
 5. **Handback.** Read the live parent output. Report the reason, landed SHA and compare link for each wave, remaining reservations, cleanup, final QA and any decision needed. Check current remote tip and require `outcome: "complete"` plus matching final proof for every original criterion at that SHA before calling it complete. Report moved tips separately. A cancelled or stopped run may have published already. Inspect the child and remote history before describing partial work. Keep child tokens, private evidence and raw logs out of chat. Do not open issues.
 
