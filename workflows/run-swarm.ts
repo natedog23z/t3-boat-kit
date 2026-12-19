@@ -1615,6 +1615,52 @@ function destroyAllVms(ctx: VmContext) {
 }
 // </shared:vm-ledger>
 
+// Plan a prefix of the stage before activating any worker. A parked VM needs
+// its original provider ceiling. Re-read the ledger after each batch parks.
+const MissionBatch = Schema.Struct({
+  grants: Schema.Array(Schema.Number),
+  error: Schema.String,
+});
+
+function missionBatch(ctx: VmContext, slots: readonly string[], laterStages: boolean) {
+  return Effect.gen(function* () {
+    const ledger: VmLedger = yield* readLedger(ctx);
+    const now = Date.now();
+    const reserve = ctx.reserveVerifier ? MIN_VM_GRANT_MINUTES : 0;
+    const available = Math.floor(ctx.limits.maxVmMinutes - vmMinutesCommitted(ledger, now) - reserve);
+    const window = Math.floor(((ctx.deadline ?? Infinity) - now) / 60_000);
+    const grants: number[] = [];
+    let remaining = available;
+    let fresh = 0;
+    for (const id of slots) {
+      const lease = latestLease(ledger, id);
+      let required = MIN_VM_GRANT_MINUTES;
+      if (lease?.state === "parked") {
+        const cap = yield* store.entry(`mission-ttl/${ctx.runId}/${id}`, Schema.Number).get;
+        if (!Option.isSome(cap) || !Number.isSafeInteger(cap.value) || cap.value < MIN_VM_GRANT_MINUTES)
+          return { grants: [], error: `missing or invalid lifetime for ${id}` };
+        required = cap.value;
+      }
+      if (required > remaining || required > window) {
+        if (grants.length) break;
+        return { grants: [], error: `${id} needs ${required} minutes, ${available} available in wave, ${window} before deadline` };
+      }
+      remaining -= required;
+      if (lease?.state !== "parked") fresh++;
+      grants.push(lease?.state === "parked" ? required : 0);
+    }
+    // Share spare minutes evenly. Leave one share of headroom for reuse
+    // in a later stage instead of assigning the entire wave to stage one.
+    if (fresh) {
+      const share = Math.floor((remaining + fresh * MIN_VM_GRANT_MINUTES) / (fresh + Number(laterStages)));
+      const grant = Math.min(window, WORKER_VM_MINUTES, Math.max(MIN_VM_GRANT_MINUTES, share));
+      for (const [i, minutes] of grants.entries()) if (!minutes) grants[i] = grant;
+    }
+    return { grants, error: "" };
+  });
+}
+
+
 function vmCounts(ledger: VmLedger): { active: number; parked: number } {
   let active = 0;
   let parked = 0;
@@ -2779,110 +2825,128 @@ function* executeWave(input: typeof RunSwarmInput.Type, run: { id: string }, mis
           const slot = (slice: SliceT) => `worker-${slices.indexOf(slice)}`;
           const model = corrective ? info.models.workerEscalation : info.models.worker;
           yield* snap(`${stageKey}-of-${stages.length}/goals-${input.acceptanceCriteria.length}`, (s) => ({ ...s, stage, totalStages: stages.length, phase: "workers" }));
-          // A fast agent completing can replay the workflow while a sibling create is still
-          // in flight. Finish the entire provisioning batch before opening any agent wait.
-          const first: ReadonlyArray<VmStepOut> = yield* Effect.all(
-            slices.map((slice) => step(
-              `vm-create/${slice.slug}`,
-              { returns: VmStepResult },
-              ensureVm(workerContext, slot(slice), WORKER_VM_MINUTES, { create: true, keepAlive: false }),
-            )),
-            { concurrency: info.maxWorkers },
-          );
-          const provisioned = [...first];
-          if (first.every((vm) => (vm.ok && vm.lease) || vm.kind === "transient-setup")) {
-            for (const [i, vm] of first.entries()) {
-              if (vm.kind !== "transient-setup") continue;
-              provisioned[i] = yield* step(
-                `vm-retry/${slices[i].slug}`,
+          const runBatch = (slices: readonly SliceT[], batchKey: string, grants: readonly number[]) => Effect.gen(function* () {
+            // A fast agent completing can replay the workflow while a sibling create is still
+            // in flight. Finish the entire provisioning batch before opening any agent wait.
+            const first: ReadonlyArray<VmStepOut> = yield* Effect.all(
+              slices.map((slice, i) => step(
+                `vm-create/${slice.slug}`,
                 { returns: VmStepResult },
-                ensureVm(workerContext, slot(slices[i]), WORKER_VM_MINUTES, { create: true, keepAlive: false }),
-              );
-              if (!provisioned[i].ok) break;
-            }
-          }
-          const failures = provisioned.flatMap((vm, i) => vm.ok && vm.lease ? [] : [{ slice: slices[i], vm }]);
-          if (failures.length) {
-            for (const { slice } of failures) {
-              yield* snap(`work/${slice.slug}/vm-failed`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
-            }
-            const ambiguous = failures.find(({ vm }) => vm.kind === "vm-recovery-ambiguous");
-            const reason = failures.map(({ slice, vm }) => `${slice.slug}: ${vm.message}`).join("; ");
-            return yield* stop(ambiguous ? `vm-recovery-ambiguous: ${reason}` : `blocked: ${failures[0].vm.kind}; ${reason}`);
-          }
-          // A VM that finished first spent part of its reservation waiting for the others.
-          // Journal one budget decision for the whole batch so replay cannot change it.
-          const budgets: ReadonlyArray<number> = yield* step(
-            `vm-gate/${stageKey}`,
-            { returns: Schema.Array(Schema.Number) },
-            Effect.map(readLedger(vctx), (ledger: VmLedger) => {
-              const now = Date.now();
-              return slices.map((slice, i) => {
-                const lease = latestLease(ledger, slot(slice));
-                return lease?.state === "ready" && lease.ownerRunId === vctx.runId && lease.sandboxId &&
-                  lease.sandboxId === provisioned[i].lease?.sandboxId
-                  ? Math.floor(leaseBudget(lease, now)) : 0;
-              });
-            }),
-          );
-          const exhausted = slices.find((_, i) => !(budgets[i] >= MIN_VM_USABLE_MINUTES));
-          if (exhausted) return yield* stop(`blocked: vm-budget; ${exhausted.slug} has no usable reservation after provisioning`);
-
-          const workerFiber = (slice: SliceT, index: number) =>
-            Effect.gen(function* () {
-              const lease = provisioned[index].lease!;
-              yield* snap(`work/${slice.slug}/a1/start`, (s) => withSlice(s, slice.slug, { state: "working", attempts: 1 }));
-              const branch = branchFor(slice.slug, 1);
-              const res = yield* agent.try(`work/${slice.slug}/a1`, {
-                environment: lease.environmentId as string,
-                project: lease.projectId as string,
-                title: `[${tag}] ${slice.slug} a1 (${model.model} / Boat)`,
-                model,
-                runtimeMode: "full-access",
-                timeout: agentTimeout(budgets[index], WORKER_TURN_MINUTES),
-                returns: WorkerHandoff,
-                brief: [
-                  `You are a SWARM worker for slice \`${slice.slug}\` of [${tag}] in ${input.repo}. You run on an isolated Boat VM.`,
-                  "",
-                  "## Slice",
-                  `Title: ${slice.title}`,
-                  `Goal: ${slice.goal}`,
-                  "Acceptance criteria:",
-                  ...slice.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`),
-                  "",
-                  "## Steps",
-                  ...handoffs,
-                  "Report integration points and deviations in your summary for subsequent stages.",
-                  `1. Use a clean checkout in this isolated VM. Fetch origin ${stage === 1 ? trunk : candidateRefShort}, checkout detached ${stageStartSha}, confirm git rev-parse HEAD equals ${stageStartSha} and git status is clean. Stop as blocked on mismatch.`,
-                  `2. \`git switch -c ${branch}\`.`,
-                  "3. Implement the slice directly and simply; no speculative abstractions.",
-                  `4. Run scoped checks with the GitHub token removed: \`env -u GITHUB_TOKEN -u GH_TOKEN <cmd>\`. Pinned checks: ${info.affectedVerify ?? info.verify}.`,
-                  `5. Commit, then \`git push origin HEAD:refs/heads/${branch}\`. Never push to ${trunk} or any other branch.`,
-                  `6. Confirm \`git ls-remote origin refs/heads/${branch}\` equals \`git rev-parse HEAD\`, stop every background process (dev servers, watchers) you started, and return status "pushed", the branch and the exact 40-char headSha.`,
-                  "",
-                  ...sliceRulesText(slice, { topology: info.topology, labDirs: info.labDirs, allowProtectedPaths }),
-                  "",
-                  ...(mission ? [mission.context] : []),
-                  `Wave goal for context: ${input.goal}`,
-                  `Include this exact line in your final message before submitting: STATUS [${tag}] work: ${slice.slug} a1 pushed`,
-                ].join("\n"),
-              });
-              yield* step(`vm-park/${slice.slug}/a1`, { returns: VmStepResult }, parkVm(workerContext, slot(slice)));
-              if (res.outcome !== "done") {
-                const quota = /quota|usage limit|rate.?limit|credit/i.test(res.reason);
-                yield* snap(`work/${slice.slug}/a1/failed`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
-                return { slug: slice.slug, handoff: null, failure: `worker failed: ${res.reason}`, kind: quota ? "quota" : "worker-failed" } as WorkerOut;
+                ensureVm(workerContext, slot(slice), grants[i], { create: true, keepAlive: false }),
+              )),
+              { concurrency: info.maxWorkers },
+            );
+            const provisioned = [...first];
+            if (first.every((vm) => (vm.ok && vm.lease) || vm.kind === "transient-setup")) {
+              for (const [i, vm] of first.entries()) {
+                if (vm.kind !== "transient-setup") continue;
+                provisioned[i] = yield* step(
+                  `vm-retry/${slices[i].slug}`,
+                  { returns: VmStepResult },
+                  ensureVm(workerContext, slot(slices[i]), grants[i], { create: true, keepAlive: false }),
+                );
+                if (!provisioned[i].ok) break;
               }
-              const h = res.value;
-              if (h.status !== "pushed" || !SHA_RE.test(h.headSha)) {
-                yield* snap(`work/${slice.slug}/a1/blocked`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
-                return { slug: slice.slug, handoff: null, failure: `worker blocked: ${h.blockedReason ?? h.summary}`, kind: "worker-blocked" } as WorkerOut;
+            }
+            const failures = provisioned.flatMap((vm, i) => vm.ok && vm.lease ? [] : [{ slice: slices[i], vm }]);
+            if (failures.length) {
+              for (const { slice } of failures) {
+                yield* snap(`work/${slice.slug}/vm-failed`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
               }
-              yield* snap(`work/${slice.slug}/a1/pushed`, (s) => withSlice(s, slice.slug, { state: "parked" }));
-              return { slug: slice.slug, handoff: h, failure: null, kind: "ok" } as WorkerOut;
-            });
+              const ambiguous = failures.find(({ vm }) => vm.kind === "vm-recovery-ambiguous");
+              const reason = failures.map(({ slice, vm }) => `${slice.slug}: ${vm.message}`).join("; ");
+              return yield* stop(ambiguous ? `vm-recovery-ambiguous: ${reason}` : `blocked: ${failures[0].vm.kind}; ${reason}`);
+            }
+            // A VM that finished first spent part of its reservation waiting for the others.
+            // Journal one budget decision for the whole batch so replay cannot change it.
+            const budgets: ReadonlyArray<number> = yield* step(
+              `vm-gate/${batchKey}`,
+              { returns: Schema.Array(Schema.Number) },
+              Effect.map(readLedger(vctx), (ledger: VmLedger) => {
+                const now = Date.now();
+                return slices.map((slice, i) => {
+                  const lease = latestLease(ledger, slot(slice));
+                  return lease?.state === "ready" && lease.ownerRunId === vctx.runId && lease.sandboxId &&
+                    lease.sandboxId === provisioned[i].lease?.sandboxId
+                    ? Math.floor(leaseBudget(lease, now)) : 0;
+                });
+              }),
+            );
+            const exhausted = slices.find((_, i) => !(budgets[i] >= MIN_VM_USABLE_MINUTES));
+            if (exhausted) return yield* stop(`blocked: vm-budget; ${exhausted.slug} has no usable reservation after provisioning`);
 
-          const workerOuts: ReadonlyArray<WorkerOut> = yield* Effect.all(slices.map(workerFiber), { concurrency: info.maxWorkers });
+            const workerFiber = (slice: SliceT, index: number) =>
+              Effect.gen(function* () {
+                const lease = provisioned[index].lease!;
+                yield* snap(`work/${slice.slug}/a1/start`, (s) => withSlice(s, slice.slug, { state: "working", attempts: 1 }));
+                const branch = branchFor(slice.slug, 1);
+                const res = yield* agent.try(`work/${slice.slug}/a1`, {
+                  environment: lease.environmentId as string,
+                  project: lease.projectId as string,
+                  title: `[${tag}] ${slice.slug} a1 (${model.model} / Boat)`,
+                  model,
+                  runtimeMode: "full-access",
+                  timeout: agentTimeout(budgets[index], WORKER_TURN_MINUTES),
+                  returns: WorkerHandoff,
+                  brief: [
+                    `You are a SWARM worker for slice \`${slice.slug}\` of [${tag}] in ${input.repo}. You run on an isolated Boat VM.`,
+                    "",
+                    "## Slice",
+                    `Title: ${slice.title}`,
+                    `Goal: ${slice.goal}`,
+                    "Acceptance criteria:",
+                    ...slice.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`),
+                    "",
+                    "## Steps",
+                    ...handoffs,
+                    "Report integration points and deviations in your summary for subsequent stages.",
+                    `1. Use a clean checkout in this isolated VM. Fetch origin ${stage === 1 ? trunk : candidateRefShort}, checkout detached ${stageStartSha}, confirm git rev-parse HEAD equals ${stageStartSha} and git status is clean. Stop as blocked on mismatch.`,
+                    `2. \`git switch -c ${branch}\`.`,
+                    "3. Implement the slice directly and simply; no speculative abstractions.",
+                    `4. Run scoped checks with the GitHub token removed: \`env -u GITHUB_TOKEN -u GH_TOKEN <cmd>\`. Pinned checks: ${info.affectedVerify ?? info.verify}.`,
+                    `5. Commit, then \`git push origin HEAD:refs/heads/${branch}\`. Never push to ${trunk} or any other branch.`,
+                    `6. Confirm \`git ls-remote origin refs/heads/${branch}\` equals \`git rev-parse HEAD\`, stop every background process (dev servers, watchers) you started, and return status "pushed", the branch and the exact 40-char headSha.`,
+                    "",
+                    ...sliceRulesText(slice, { topology: info.topology, labDirs: info.labDirs, allowProtectedPaths }),
+                    "",
+                    ...(mission ? [mission.context] : []),
+                    `Wave goal for context: ${input.goal}`,
+                    `Include this exact line in your final message before submitting: STATUS [${tag}] work: ${slice.slug} a1 pushed`,
+                  ].join("\n"),
+                });
+                yield* step(`vm-park/${slice.slug}/a1`, { returns: VmStepResult }, parkVm(workerContext, slot(slice)));
+                if (res.outcome !== "done") {
+                  const quota = /quota|usage limit|rate.?limit|credit/i.test(res.reason);
+                  yield* snap(`work/${slice.slug}/a1/failed`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
+                  return { slug: slice.slug, handoff: null, failure: `worker failed: ${res.reason}`, kind: quota ? "quota" : "worker-failed" } as WorkerOut;
+                }
+                const h = res.value;
+                if (h.status !== "pushed" || !SHA_RE.test(h.headSha)) {
+                  yield* snap(`work/${slice.slug}/a1/blocked`, (s) => withSlice(s, slice.slug, { state: "bounced" }));
+                  return { slug: slice.slug, handoff: null, failure: `worker blocked: ${h.blockedReason ?? h.summary}`, kind: "worker-blocked" } as WorkerOut;
+                }
+                yield* snap(`work/${slice.slug}/a1/pushed`, (s) => withSlice(s, slice.slug, { state: "parked" }));
+                return { slug: slice.slug, handoff: h, failure: null, kind: "ok" } as WorkerOut;
+              });
+
+            return yield* Effect.all(slices.map(workerFiber), { concurrency: info.maxWorkers });
+          });
+
+          const workerOuts: WorkerOut[] = [];
+          for (let offset = 0; offset < slices.length;) {
+            const pending = slices.slice(offset);
+            const batchKey = mission ? `${stageKey}/from-${offset}` : stageKey;
+            // Journal batch boundaries so a replay uses the same workers and step names.
+            const plan = mission ? yield* step(
+              `vm-plan/${batchKey}`, { returns: MissionBatch },
+              missionBatch(workerContext, pending.map(slot), stage < stages.length),
+            ) : { grants: pending.map(() => WORKER_VM_MINUTES), error: "" };
+            if (!plan.grants.length) return yield* stop(`blocked: vm-budget; ${stageKey}: ${plan.error}`);
+            const batch = pending.slice(0, plan.grants.length);
+            const results: ReadonlyArray<WorkerOut> = yield* runBatch(batch, batchKey, plan.grants);
+            workerOuts.push(...results);
+            offset += batch.length;
+          }
           if (workerOuts.every((w) => w.handoff === null)) {
             const hard = workerOuts.find((w) => w.kind === "capacity" || w.kind === "quota" || w.kind === "setup");
             if (hard) return yield* stop(`blocked: ${hard.kind}; ${workerOuts.map((w) => `${w.slug}: ${w.failure}`).join("; ")}`);
@@ -3567,7 +3631,7 @@ async function missionSetup(c: Card) {
 // The child takes only a reservation reference. Its goal and limits come from
 // the approved parent's store, never a second, caller-controlled wave payload.
 const missionWave = workflow("mission-wave", {
-  version: 1, payload: MissionSlot, returns: RunSwarmResult, concurrency: 4,
+  version: 2, payload: MissionSlot, returns: RunSwarmResult, concurrency: 4,
   onEnd: (slot, end) => Effect.gen(function* () {
     if (!validMissionId(slot)) return;
     const key = missionKey(slot);

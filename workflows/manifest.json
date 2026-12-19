@@ -282,7 +282,7 @@
     },
     {
       "name": "mission-wave",
-      "version": 1,
+      "version": 2,
       "file": "workflows/run-swarm.ts",
       "minT3Version": "0.1.16",
       "description": "Internal child of run-mission. Only a reserved slot can start SWARM work. Never launch directly or include the private token in reports.",

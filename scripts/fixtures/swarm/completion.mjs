@@ -43,6 +43,7 @@ function* step(name, _opts, task) {
     const boat = { ...info, verifyLocation: "boat", nodeBin: "node", maxVmCreates: 3 };
     return { blocked: null, info: scenario === "batch-red" ? boat : info };
   }
+  if (name.startsWith("vm-plan/")) return yield* task;
   if (name.startsWith("vm-ensure/verifier/")) return { ok: true, budgetMinutes: 20 };
   if (name === "pin-start") return { startSha: sha(0), blocked: null };
   if (name === "baseline-cache") return true;
@@ -94,7 +95,7 @@ function* agent(name, options) {
 agent.try = agent;
 globalThis.Schema = new Proxy({}, { get: () => empty });
 globalThis.Schedule = { exponential: empty };
-globalThis.Effect = { gen: (fn) => fn(), fn: (fn) => fn, suspend: empty, map: empty,
+globalThis.Effect = { gen: (fn) => fn(), fn: (fn) => fn, suspend: empty, *map(task, fn) { return fn(yield* task); },
   *tryPromise(opts) { return yield opts.try(); },
   *all(tasks) {
     // Start all siblings before completing a suspended create.
@@ -127,8 +128,8 @@ try {
     assert(waveQueueProblem([{ ...receipt, ...bad }]));
   }
   const file = path.join(dir, "runtime.mts");
-  fs.writeFileSync(file, source + "\nexport { validatePlan, goalProblems, qaProblems, admitVm, resolveModels, persistentLaunchProblem }; export function mockRefinery(fn) { refinery = fn; }\n");
-  const { default: run, validatePlan, goalProblems, qaProblems, admitVm, resolveModels, persistentLaunchProblem, mockRefinery } = await import(pathToFileURL(file).href);
+  fs.writeFileSync(file, source + "\nexport { executeWave, validatePlan, goalProblems, qaProblems, admitVm, resolveModels, persistentLaunchProblem }; export function mockRefinery(fn) { refinery = fn; }\n");
+  const { default: run, executeWave, validatePlan, goalProblems, qaProblems, admitVm, resolveModels, persistentLaunchProblem, mockRefinery } = await import(pathToFileURL(file).href);
   const persistentModels = await resolveModels("gemini-4-neon", "persistent");
   assert.deepEqual(persistentModels.worker, {
     instanceId: "codex",
@@ -146,8 +147,9 @@ try {
   const defaultModels = await resolveModels(undefined, "default");
   assert.notEqual(defaultModels.worker.options[0]?.value, "persistent");
   async function execute(waveSlug) {
-    const task = run({ repo: "example/test", goal: "Export and read", maxStages: scenario === "cap" ? 2 : 4,
-      acceptanceCriteria: criteria, waveSlug }, { id: "fixture" });
+    const executeRun = scenario === "mission-split" ? executeWave : run;
+    const task = executeRun({ repo: "example/test", goal: "Export and read", maxStages: scenario === "cap" ? 2 : 4,
+      acceptanceCriteria: criteria, waveSlug }, { id: "fixture" }, { trunk: "main", tip: sha(0), deadline: Date.now() + 7200000 });
     let next = task.next();
     while (!next.done) next = task.next(await next.value);
     return next.value;
@@ -232,6 +234,28 @@ try {
   plan.slices[1].stage = 1;
   plan.slices[1].allowlist = ["web/"];
   assert.deepEqual(validatePlan(plan, opts), []);
+  // Replay the two parked Game Lab slots through actual stage scheduling.
+  scenario = "mission-split";
+  current = 0;
+  calls = [];
+  info.maxVmMinutes = 90;
+  info.maxVmCreates = 3;
+  const parked = { creates: 2, leases: [16.20, 4.58].map((activeMinutes, i) => ({
+    slotId: "worker-" + i, activeMinutes, activeSince: null, state: "parked",
+  })) };
+  globalThis.T3.store.entry = key => ({
+    get: value({ value: key.startsWith("mission-ttl/") ? (key.endsWith("worker-0") ? 50 : 40) : parked }),
+    update: empty,
+  });
+  await execute("split");
+  assert.deepEqual(calls.filter(k => /^(vm-plan|vm-create|vm-gate|work|vm-park)\//.test(k)), [
+    "vm-plan/stage-1/from-0", "vm-create/cli", "vm-gate/stage-1/from-0", "work/cli/a1", "vm-park/cli/a1",
+    "vm-plan/stage-1/from-1", "vm-create/web", "vm-gate/stage-1/from-1", "work/web/a1", "vm-park/web/a1",
+  ]);
+  assert(calls.includes("publish"));
+  globalThis.T3.store.entry = () => ({ update: empty });
+  delete info.maxVmMinutes;
+  delete info.maxVmCreates;
   for (scenario of ["batch-pass", "batch-red", "batch-bounce", "batch-setup", "batch-ambiguous", "batch-expired", "batch-retry-pass", "batch-retry-fail"]) {
     current = 0;
     calls = [];

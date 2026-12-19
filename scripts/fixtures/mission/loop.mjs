@@ -82,7 +82,7 @@ async function finish(generator){
 try {
   const source = fs.readFileSync(new URL("../../../workflows/run-swarm.ts",import.meta.url),"utf8");
   const file = path.join(dir,"mission.mts");
-  fs.writeFileSync(file,source+'\nexport {admitVm,recordWave,missionKey,missionEnrollment,missionModels,applyControl,claimMission,reserveWave,missionPermit,loadMission}; export function mock(setup,live){ missionSetup=setup;missionTip=live; }');
+  fs.writeFileSync(file,source+'\nexport {missionBatch,admitVm,recordWave,missionKey,missionEnrollment,missionModels,applyControl,claimMission,reserveWave,missionPermit,loadMission}; export function mock(setup,live){ missionSetup=setup;missionTip=live; }');
   helpers=await import(pathToFileURL(file).href);
   fs.mkdirSync(path.dirname(helpers.missionEnrollment),{recursive:true});fs.writeFileSync(helpers.missionEnrollment,"");
   helpers.mock(async()=>scenario==="invalid"?{error:"Invalid card"}:({project:"p",brief:"brief",tip,policy:"ok",isolation:""}),async()=>({tip,policy:"ok"}));
@@ -145,5 +145,29 @@ try {
   Object.assign(rows.get("vms").leases[0],{state:"parked",activeSince:null,reservedMinutes:0});
   ctx.deadline=Date.now()+20*60000;
   assert.match((await finish(helpers.admitVm(ctx,"worker",40,false))).message,/Resume refused/);
+  // Game Lab: the first two leases used 20.78 minutes of a 90-minute wave.
+  const wave={...ctx,runId:"hc1",ledgerKey:"hc1",deadline:Date.now()+120*60000,
+    limits:{maxVmCreates:3,maxVmMinutes:90}};
+  const slots=["worker-0","worker-1"];
+  const batch=(ids=slots,opts=wave)=>finish(helpers.missionBatch(opts,ids,true));
+  assert.deepEqual((await batch()).grants,[30,30]);
+  assert.deepEqual((await batch(slots,{...wave,reserveVerifier:true})).grants,[26,26]);
+  const park=(i,used)=>Object.assign(rows.get("hc1").leases[i],
+    {state:"parked",activeSince:null,reservedMinutes:0,activeMinutes:used});
+  for(const [i,cap] of [50,40].entries()){
+    assert.equal((await finish(helpers.admitVm(wave,slots[i],cap,true))).grant,cap);
+    park(i,[16.20,4.58][i]);
+  }
+  assert.deepEqual((await batch()).grants,[50]);
+  assert((await finish(helpers.admitVm(wave,slots[0],50,false))).ok);
+  assert.match((await finish(helpers.admitVm(wave,slots[1],40,false))).message,/Resume refused/);
+  park(0,24);
+  assert.deepEqual((await batch(slots.slice(1))).grants,[40]);
+  assert((await finish(helpers.admitVm(wave,slots[1],40,false))).ok);
+  park(1,20);
+  assert.match((await batch()).error,/needs 50 minutes, 46 available/);
+  assert.match((await batch(slots.slice(1),{...wave,deadline:Date.now()+20*60000})).error,/before deadline/);
+  rows.delete("mission-ttl/hc1/worker-1");
+  assert.match((await batch(slots.slice(1))).error,/invalid lifetime/);
   console.log("Mission loop, receipts, controls, replay, model routing and ownership passed");
 } finally { fs.rmSync(dir,{force:true,recursive:true}); }

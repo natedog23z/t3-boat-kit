@@ -1,7 +1,7 @@
 // The child takes only a reservation reference. Its goal and limits come from
 // the approved parent's store, never a second, caller-controlled wave payload.
 const missionWave = workflow("mission-wave", {
-  version: 1, payload: MissionSlot, returns: RunSwarmResult, concurrency: 4,
+  version: 2, payload: MissionSlot, returns: RunSwarmResult, concurrency: 4,
   onEnd: (slot, end) => Effect.gen(function* () {
     if (!validMissionId(slot)) return;
     const key = missionKey(slot);
