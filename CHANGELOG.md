@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- Updated the t3boat pin so Mission and SWARM can link Boat workers on T3 Code 0.1.16 without the retired Labs setting. Older hosts still require explicit opt-in. Offline workflow tests now ignore the host’s Mission enrollment.
+
 - Added [Mission v1](./MISSION-SETUP.md) alongside Director. Claude manager revision 17 hands a pinned goal to Astra Persistent. Neon plans each SWARM wave, Opus 5.5 High handles all coding, and fresh Astra reviewers verify each wave and the whole goal. Includes owner-confirmed controls, deadline reconciliation on enrolled hosts, and support for multiple workflow registrations per file in sync and manifest checks.
 
 - Added the [Mission v1 implementation plan](./docs/plans/2026-12-18-1024-feat-swarm-mission-mode-plan.md) for an opt-in SWARM pilot alongside Director.
