@@ -126,7 +126,7 @@ function recordWave(s: MissionState, result: typeof RunSwarmResult.Type) {
 }
 
 workflow("run-mission", {
-  version: 1, payload: MissionCard, concurrency: 4,
+  version: 2, payload: MissionCard, concurrency: 4,
   onEnd: (c, end) => closeMission(c, end.id),
 }, Effect.fn(function* (card: Card, run) {
   const key = missionKey(card);
@@ -138,12 +138,7 @@ workflow("run-mission", {
   const c = { ...card, project: info.project };
   yield* tags([c.repo, `mission:${c.missionId}`, `project:${c.project}`]);
   yield* title(`Mission ${c.missionId}`);
-  const approval = yield* T3.ask("confirm-mission", {
-    title: `Authorize ${c.missionId} on ${c.repo}/${c.trunk} for up to ${c.maxVmMinutes} VM minutes?`,
-    choices: ["reject","approve"], timeout: "30 minutes",
-    data: { card: c, tip: info.tip, brief: info.brief, models: missionModels(), parent: codex(ASTRA,"persistent") },
-  });
-  if (!Option.isSome(approval) || approval.value.choice !== "approve") return yield* stop("Mission not approved");
+  // Like standalone SWARM, trusted callers authorize work by starting the workflow.
   if (!(yield* step("claim", { returns: Schema.Boolean }, claimMission(c,run.id,info.policy,info.tip,info.brief))))
     return yield* stop("Duplicate, busy, disabled or expired Mission");
   const finish = (outcome: string, reason: string) => finishMission(c,outcome,reason);

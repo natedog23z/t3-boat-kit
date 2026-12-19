@@ -39,7 +39,7 @@ globalThis.T3 = {
     const w = {options,body}; registry.set(name,w); return w;
   },
   *step(name,_,eff){assert(!calls.has(name),"duplicate step "+name);calls.add(name);return yield* eff;},
-  *ask(){return option({choice:scenario==="denied"?"reject":"approve"});},
+  *ask(name){assert.equal(name,"confirm-control");return option({choice:"reject"});},
   *stop(reason){throw new Error(reason);},
   agent:{ *try(name,opts){
     if(name.startsWith("final-qa")){
@@ -85,7 +85,7 @@ try {
   fs.writeFileSync(file,source+'\nexport {admitVm,recordWave,missionKey,missionEnrollment,missionModels,applyControl,claimMission,reserveWave,missionPermit,loadMission}; export function mock(setup,live){ missionSetup=setup;missionTip=live; }');
   helpers=await import(pathToFileURL(file).href);
   fs.mkdirSync(path.dirname(helpers.missionEnrollment),{recursive:true});fs.writeFileSync(helpers.missionEnrollment,"");
-  helpers.mock(async()=>({project:"p",brief:"brief",tip,policy:"ok",isolation:""}),async()=>({tip,policy:"ok"}));
+  helpers.mock(async()=>scenario==="invalid"?{error:"Invalid card"}:({project:"p",brief:"brief",tip,policy:"ok",isolation:""}),async()=>({tip,policy:"ok"}));
   key=helpers.missionKey(card);
   const models=helpers.missionModels();
   for (const role of ["worker","workerEscalation"]) {
@@ -97,12 +97,12 @@ try {
   for (const [mode,outcome,count,qa] of [
     ["pass","complete",2,1],["repair","complete",3,2],["fail","incomplete",3,2],
     ["wrong","blocked",1,0],["dirty","blocked",1,0],["blocked","blocked",1,0],
-    ["bad-head","blocked",2,1],["moved","blocked",2,1],["pause","complete",2,1],["denied","denied",0,0],
+    ["bad-head","blocked",2,1],["moved","blocked",2,1],["pause","complete",2,1],["invalid","invalid",0,0],
   ]){
     tip=sha(0);scenario=mode;waves=reviews=decisions=0;calls=new Set();rows.clear();
     const parent=registry.get("run-mission");
     const run=finish(parent.body(card,{id:"parent"}));
-    if(mode==="denied")await assert.rejects(run,/not approved/);
+    if(mode==="invalid")await assert.rejects(run,/Invalid card/);
     else {
       const report=await run;
       assert.equal(report.outcome,outcome,mode);
@@ -114,6 +114,9 @@ try {
     }
     assert.equal(waves,count);assert.equal(reviews,qa);
   }
+  await assert.rejects(finish(registry.get("mission-control").body({
+    repo:card.repo,missionId:card.missionId,requestId:"control",expectedRevision:1,action:"pause",
+  })),/Control not approved/);
   rows.clear();
   const claim = (id,c=card)=>finish(helpers.claimMission(c,id,"ok",sha(0),"brief"));
   assert(await claim("a"));assert(await claim("a"));assert(!await claim("b"));

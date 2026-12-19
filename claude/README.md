@@ -6,7 +6,7 @@ The [manager skill](./skill/SKILL.md) governs launch, queue ownership, event dis
 
 ## Mission mode
 
-For an owner-requested SWARM Mission, follow [the Mission runbook](../MISSION-SETUP.md) and manager skill revision 17. The coordinator prepares the card, submits it to `run-mission` and reports the result. T3 manages each wave. Only the owner answers Mission approval and control prompts, even if the connector can answer pending requests. Director and queue rules still apply to their own runs.
+For an owner-requested SWARM Mission, follow [the Mission runbook](../MISSION-SETUP.md) and manager skill revision 18. The coordinator prepares the card, submits it to `run-mission` and reports the result. T3 manages each wave. The owner’s Launch in Claude authorizes the exact card. Only the owner answers T3 control prompts, even if the connector can answer pending requests. Director and queue rules still apply to their own runs.
 
 ## Topology
 
@@ -32,6 +32,6 @@ Record each result with the date and the 40-char head SHA involved ([SETUP.md](.
 - [ ] **YOLO end to end (`who: parent`):** `run-epic` plans, reviews, builds on Boat, runs QA, merges Epic 1 pinned to the exact SHA, and `workflow.run_ended` wakes Claude to update `t3-state` and launch Epic 2 unattended.
 - [ ] **SAFE end to end (`who: owner-only`):** `run-epic` ends `ready-for-owner`, Claude posts the PR card (zero merge attempt), the owner merges on GitHub, and Claude's next fire updates `t3-state` and launches Epic 2.
 - [ ] **SWARM end to end (`who: swarm`):** `run-swarm` lands a wave with one trunk push, `workflow.run_ended` (`landed`) wakes Claude to record `runId`, `qaSha`, `publishedSha`, `verifiedCriteria` and `compareUrl` and launch the next item; a stale `save-queue` write stops with `stale-queue-blob` and Claude rereads instead of resending.
-- [ ] **Mission (opt-in):** Check a supervised launch, confirm the owner sees the exact T3 approval, verify no Claude routine advances a wave and reopen the parent report through T3 Connect. Record each landed SHA and the final independent QA evidence.
+- [ ] **Mission (opt-in):** Check a supervised launch, verify the approved card starts without another T3 launch prompt, verify no Claude routine advances a wave and reopen the parent report through T3 Connect. Record each landed SHA and the final independent QA evidence.
 - [ ] **Watch-only:** while `manager` names another manager, Claude makes no `save-queue` call, workflow launch or GitHub comment.
 - [ ] **Quota:** over at least one real epic, record total routine fires and the share of the 5-hour and weekly Max quota used (routine pinned to Sonnet).
