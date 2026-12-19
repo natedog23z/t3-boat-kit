@@ -7,6 +7,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kit-completion-"));
+process.env.HOME = dir; // Keep local Mission enrollment out of offline workflow registration.
 const source = fs.readFileSync(new URL("../../../workflows/run-swarm.ts", import.meta.url), "utf8");
 const sha = (n) => String(n).padStart(40, "0");
 const criteria = [

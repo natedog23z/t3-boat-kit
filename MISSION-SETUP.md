@@ -20,6 +20,10 @@ Mission is an opt-in experiment for one trusted T3 host. Brainstorm in Claude Pr
 | Verify the candidate | Fresh Astra 6.3 High |
 | Test the original goal across waves | Fresh Astra 6.3 High |
 
+### Check peer links before renting a worker
+
+Run `~/t3boat-run/run-mcp.sh doctor` on the enrolled host. Confirm that `linkedEnvironments` passes. Zero linked environments is normal when idle. On T3 Code 0.1.16 and later, check `t3 policy show` and `t3 environment list --json` against the same T3 home. If doctor still asks for the old Labs flag, check which t3boat checkout the launcher uses and compare its revision with [versions.json](./versions.json). A successful doctor check verifies local readiness. Only a live worker can confirm remote pairing and model access.
+
 ### Host enrollment
 
 Only after the owner authorizes enabling Mission, create the empty marker on the designated Mac as its normal user.
