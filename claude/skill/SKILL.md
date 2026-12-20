@@ -11,7 +11,7 @@ description: >-
   run-epic, run-swarm, run-mission and sync-upstream T3 workflows.
 ---
 kit-version: 2026.12.10
-skill-rev: 20
+skill-rev: 21
 
 # T3 Claude manager
 
@@ -107,7 +107,7 @@ Only when the owner explicitly chooses thread-native, check the live project, qu
 
 Use `t3_thread_launch` once on the Mini with the Game Lab projectId, title `Mission · <id>`, clientRequestId `native-<id>`, modelSelection `{"instanceId":"codex","model":"gpt-6.3-astra","options":{"reasoningEffort":"persistent"}}` and message containing the approved JSON and "Use mission-coordinator for this supervised thread-native Mission. Claim before work." Inherit permissions. Return its link and ID. On a lost acknowledgment check `t3_thread_list` for that request and verify the exact card before any identical retry. If tools or settings are missing, hold. Never switch modes.
 
-For native- group events and related threads, stay watch-only. Read the authenticated parent for progress or decisions. Never treat a settled turn as completion, answer questions, restart, chain, or invoke mission-control. Use the parent conversation for owner steering.
+For native- group events and related threads, stay watch-only. Report stopped-with-progress once as a saved candidate with its SHA, review verdict and outstanding work. It does not authorize publication or a restart. Read the authenticated parent for progress or decisions. Never treat a settled turn as completion, answer questions, restart, chain, or invoke mission-control. Use the parent conversation for owner steering.
 
 ## Mission mode (opt-in SWARM, separate from Director)
 

@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- Thread-native Missions now distinguish stopped work with a saved integration from cancellation. Prepare partial clones at the pinned candidate, collect private evidence without sending full images through chat and prune temporary QA frames after verified collection. Manager revision 21 reports remaining checks. Update Board and Relay before syncing the kit.
+
 - Added an opt-in supervised Game Lab Mission command, coordinator and hill-climb skills, Claude manager revision 20, recovery tests and a private SQLite record with sanitized Board progress. Fresh workers share one approved budget. Existing workflows are unchanged.
 
 - Added the [thread-native Mission pilot plan](docs/plans/2026-12-19-thread-native-mission.md) for a Persistent Astra parent, Opus coding and focused hill-climbing children.

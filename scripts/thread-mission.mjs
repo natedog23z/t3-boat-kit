@@ -1,8 +1,10 @@
+import { collect, pruneCaptures } from "./lib/mission-evidence.mjs";
+import { prepareCheckout } from "./lib/mission-checkout.mjs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { Store, budget, check, claim, digest, live, transition } from "./lib/thread-mission.mjs";
+import { Store, budget, check, claim, digest, held, live, transition } from "./lib/thread-mission.mjs";
 import { listActiveWorkflowRuns, toolEnv } from "./lib/t3-activity.mjs";
 
 process.umask(0o077);
@@ -23,6 +25,15 @@ function command(bin, args) {
       maxBuffer: 8000000,
     }).trim();
   } catch (e) {
+    if (bin.endsWith("/run-mcp.sh")) {
+      const checkout = /clone\/checkout|could not fetch|commit guard/i.test(String(e.stderr));
+      throw new Error(
+        "Boat " +
+          args[0] +
+          (checkout ? " checkout failed" : " failed") +
+          " — inspect inventory and reconcile before retry",
+      );
+    }
     let verdict;
     try {
       verdict = JSON.parse(e.stdout).verdict;
@@ -229,6 +240,12 @@ function run() {
     const a = op === "reserve" ? s.attempts.at(-1) : attempt();
     if (!a.vm) return s;
     check(a.state === "allocating");
+    // A main checkout isn't a unique Mission identity after a lost create reply.
+    if (op === "recover" && a.vm.bootRef && !a.vm.sandbox)
+      check(
+        x.confirmedIdentity === true,
+        "confirm the exact sandbox from the create receipt before recovery",
+      );
     const b =
       op === "recover"
         ? boat("list").sandboxes.find((b) => b.sandboxId === x.sandbox)
@@ -237,9 +254,9 @@ function run() {
             "--repo",
             url,
             "--ref",
-            s.ref,
+            a.vm.bootRef,
             "--expected-sha",
-            a.base,
+            a.vm.bootSha,
             "--size",
             "small",
             "--ttl",
@@ -252,22 +269,38 @@ function run() {
     check(
       b &&
         b.repo === s.card.repo &&
-        b.ref === s.ref &&
-        b.expectedSha === a.base &&
+        b.ref === (a.vm.bootRef ?? s.ref) &&
+        b.expectedSha === (a.vm.bootSha ?? a.base) &&
+        b.ttlMinutes === a.vm.ttl &&
+        b.maxTtlMinutes === a.vm.ttl &&
+        !s.attempts.some((t) => t.id !== a.id && t.vm?.sandbox === b.sandboxId) &&
         Date.parse(b.createdAt) >= a.vm.started - 1000,
       "reconcile exact provider identity",
     );
     apply("identify", { id: a.id, sandbox: b.sandboxId, environment: b.environmentId });
     check(
       b.phase === "ready" &&
-        b.headSha === a.base &&
-        b.ttlMinutes === a.vm.ttl &&
-        b.maxTtlMinutes === a.vm.ttl &&
+        b.headSha === (a.vm.bootSha ?? a.base) &&
         Date.parse(b.expiresAt) <= Date.parse(s.card.deadline) &&
         connected(b.environmentId),
       "destroy or reconcile allocation",
     );
+    if (a.vm.bootRef) {
+      check(
+        !s.stop && s.candidate === a.base && Date.now() < Date.parse(s.card.deadline),
+        "stale allocation, destroy this VM",
+      );
+      prepareCheckout(
+        s,
+        s.attempts.find((t) => t.id === a.id),
+        boat,
+      );
+    }
     apply("linked", { id: a.id, sandbox: b.sandboxId, environment: b.environmentId, project: b.projectId });
+  } else if (op === "collect") {
+    const receipt = collect(dir, s, attempt(), x, boat);
+    apply("collected", { id: x.id, receipt });
+    return { receipt, revision: s.revision, generation: s.generation };
   } else if (op === "integrate" || op === "replay") {
     if (op === "integrate") apply(op);
     check(attempt().state === "integrating");
@@ -291,7 +324,7 @@ function run() {
   } else if (op === "retry-destroy") {
     const a = attempt();
     check(
-      boat("list").sandboxes.some((b) => b.sandboxId === a.vm.sandbox && b.ref === s.ref),
+      boat("list").sandboxes.some((b) => b.sandboxId === a.vm.sandbox && b.ref === (a.vm.bootRef ?? s.ref)),
       "verify destroy before retry",
     );
     apply(op);
@@ -327,16 +360,64 @@ function run() {
         );
       if (a.state === "allocating") {
         const list = boat("list");
-        check(!a.vm.sandbox && !list.untracked.length && !list.sandboxes.some((b) => b.ref === s.ref));
+        check(
+          !a.vm.sandbox &&
+            !list.untracked.length &&
+            !list.sandboxes.some(
+              (b) =>
+                b.ref === (a.vm.bootRef ?? s.ref) &&
+                b.repo === s.card.repo &&
+                Date.parse(b.createdAt) >= a.vm.started - 1000,
+            ),
+        );
       }
     }
     apply(op);
+    if (op === "return" || op === "fail") {
+      try {
+        pruneCaptures(dir, s, attempt());
+      } catch {
+        console.error("Handback recorded. Check private scratch cleanup before deleting anything.");
+      }
+    }
   }
   return s;
 }
 try {
   const s = run();
-  console.log(JSON.stringify({ ...s, budget: budget(s) }, null, 2));
+  if (op === "collect") console.log(JSON.stringify(s));
+  else if (process.argv[4] === "--compact") {
+    const attempts = s.attempts
+      .filter((t) => live(t) || held(t) || t === s.attempts.at(-1))
+      .map((t) => ({
+        id: t.id,
+        state: t.state,
+        role: t.role,
+        base: t.base,
+        branch: t.branch,
+        provider: t.provider,
+        model: t.model,
+        key: t.key,
+        effort: t.effort,
+        request: t.request,
+        task: t.task,
+        child: t.child,
+        vm: t.vm,
+        receipt: t.receipts?.at(-1),
+      }));
+    console.log(
+      JSON.stringify({
+        generation: s.generation,
+        revision: s.revision,
+        phase: s.phase,
+        ref: s.ref,
+        candidate: s.candidate,
+        budget: budget(s),
+        review: s.review,
+        attempts,
+      }),
+    );
+  } else console.log(JSON.stringify({ ...s, budget: budget(s) }, null, 2));
 } catch (e) {
   console.error(e.message);
   process.exitCode = 1;

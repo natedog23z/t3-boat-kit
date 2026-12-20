@@ -93,7 +93,9 @@ export function claim(card, parent, now) {
 export function finishStop(s) {
   if (!s.stop) return;
   const pending = s.attempts.some((a) => live(a) || held(a));
-  s.phase = pending ? "cleanup-pending" : s.stop;
+  // Preserve stop cause separately. A seed alone is not new progress.
+  const saved = s.attempts.some((a) => a.state === "integrated" && a.landed === s.candidate);
+  s.phase = pending ? "cleanup-pending" : saved ? "stopped-with-progress" : s.stop;
   s.terminal = !pending;
 }
 function evidence(a, x) {
@@ -191,7 +193,7 @@ function reserve(s, x, now) {
     a.retry = s.attempts.at(-1)?.state === "failed";
     a.paths = x.paths;
     a.branch = "t3-thread/" + c.id + "/" + id;
-    a.vm = { ttl, state: "creating", started: now };
+    a.vm = { ttl, state: "creating", started: now, bootRef: c.branch, bootSha: c.start };
     a.state = "allocating";
   } else check(!active.length && !x.from);
   s.attempts.push(a);
@@ -269,6 +271,10 @@ export function transition(s, op, x, now = Date.now()) {
           !s.attempts.some((t) => t.task === x.task || t.child === x.child),
       );
       Object.assign(a, { task: x.task, child: x.child, state: "working" });
+      break;
+    case "collected":
+      check(a.state === "working" && note(x.receipt));
+      (a.receipts ??= []).push(x.receipt);
       break;
     case "return":
       check(open && a.state === "working" && a.generation === s.generation);
@@ -409,7 +415,7 @@ export function snapshot(s) {
       b.used,
       b.reserved,
       reason,
-      s.attempts.some((t) => t.proof) ? 1 : 0,
+      s.attempts.some((t) => t.proof || t.receipts?.length) ? 1 : 0,
       s.attempts.filter(live).length,
     ].join("/"),
     workflowStatus: s.terminal

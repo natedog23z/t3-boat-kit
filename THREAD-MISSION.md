@@ -5,7 +5,7 @@ Choose **thread-native** explicitly in Claude. The existing workflow Mission, Di
 ## Before enabling
 
 - Use Node 24 or newer, a trusted clean checkout at `~/Projects/game-lab` with HTTPS origin, the pinned launcher at `~/t3boat-run/run-mcp.sh`, and a synced kit at `~/t3-workflow/repos/t3-boat-kit`. Check the T3 client, model catalog, permissions and project identity. Confirm the approved project has no concurrent writers. The command conservatively holds while writer workflows are active on the host.
-- Install the matching Board and relay revisions before enabling delivery. Refresh the [Claude bootstrap](claude/project-instructions.md) and [routine](claude/routine-prompt.md) with manager revision 20. Verify the connector can launch the requested model and look up the same request after an interrupted response. If unavailable, hold the pilot.
+- Install the matching Board and relay revisions before enabling delivery. Refresh the [Claude bootstrap](claude/project-instructions.md) and [routine](claude/routine-prompt.md) with manager revision 21. Verify the connector can launch the requested model and look up the same request after an interrupted response. If unavailable, hold the pilot.
 - Keep the pilot supervised. Same-user processes can reach provider and Git credentials outside the command. Only run trusted code. The command exposes candidate integration only. Worker and candidate branches may create previews. Main can deploy to Vercel, so publishing requires a separate decision.
 - For Jungle Swing, recheck the [saved candidate and original comparison](docs/plans/2026-12-19-thread-native-mission.md#pilot-and-rollout). Use a new ID. Regenerate missing Stage 3 evidence first. Include the reference, seed, viewport and all nine original scores in the review. Never assume a VM file survived.
 
@@ -20,13 +20,29 @@ node "$kit/scripts/thread-mission.mjs" report "$mission_id"
 
 Each mutation reads one JSON object from stdin with the latest revision and generation. Claim takes the card instead. The command checks the owner thread ID and binds task identities. The parent verifies actual provider receipts and proof. Baseline runs checks on the pinned input and creates a dedicated candidate ref only if absent. Refinery checks paths and the exact expected tip, tests in isolation and updates that ref conditionally. All attempts share one approved VM-minute pool. Destroy after each handback. Round elapsed time up to the next minute through confirmed cleanup. This is a conservative estimate, not a provider invoice. Use a fresh small VM for retries. There is no warm pool or separate retry allowance.
 
+## Checkpoints and evidence
+
+Install the matching Board and Relay changes first. A stop or deadline after a verified integration reports **Stopped with progress** after cleanup. The record keeps the original stop reason, QA verdict and remaining criteria. A seed alone does not qualify. Existing terminal records stay unchanged.
+
+New Boat allocations boot at approved main. The launcher records its sandbox ID before using the provider checkout to read the diff, materialize missing Git blobs and detach at the exact candidate. Verify the worker HEAD against the attempt base. Boat metadata still identifies the boot commit. If setup fails, inspect the reported stage and destroy or reconcile that same sandbox before replacing it. Never bypass origin, branch or SHA checks.
+
+Append `--compact` after the ID to limit output to active attempts, last attempt, checkpoint and budget. For screenshots use the [coordinator evidence protocol](skills/mission-coordinator/SKILL.md#evidence-protocol). Example stdin for `collect` during a working attempt follows.
+
+```json
+{"id":"a3","generation":1,"revision":12,"task":"<bound task ID>","keep":["before.png","best.png","checks.json","work.patch"]}
+```
+
+Select regular PNG, JPEG, JSON, Markdown, text or patch files up to 8 MiB each. The command copies the named files into private kept storage, verifies hashes and returns a receipt path and new revision. For a provider 413, collect from the settled VM before teardown and pass only receipt paths and the missing work to a fresh child. If a transfer fails, retry collection while the source still exists. No task result is inferred from files alone.
+
+Only the current attempt's disposable qa-temp PNG and JPEG files are eligible for automatic cleanup after a verified image receipt and handback. Cleanup records filenames, sizes and hashes. Subdirectories, links, historical captures, reports and retained originals stay untouched. If collection or archive verification fails, check the files manually.
+
 ## Recovery
 
 Start with report. Never repeat an uncertain side effect blindly.
 
 | Observed state | Action |
 | --- | --- |
-| Creating without a receipt | Check Boat inventory and creation time against the exact candidate and base. Use recover with id and sandbox. If there is no matching VM, first confirm no command is running and the provider shows no orphan. |
+| Creating without a receipt | Check Boat inventory, launch receipt, creation time, main SHA and TTL. Only after matching the exact sandbox, use recover with id, sandbox and confirmedIdentity=true. Never infer ownership from main alone. If there is no matching VM, first confirm no command is running and the provider shows no orphan. |
 | Dispatching | Look up the existing request. Bind its task and child. Never create a second task to check the first. |
 | Integrating | Use replay. Refinery recognizes an already landed commit by parent, run, slice and worker trailers. After a stop or deadline only a matching remote landing can be recorded. |
 | Confirmed absent effect | Only after checking live records and no in-flight command, use resolve with id, confirmedAbsent=true and reason. Uncertain creates retain the full time charge. |
