@@ -317,7 +317,7 @@ describe("MCP round trip against this repository's own checkout", () => {
       assert.deepEqual(data.t3Skills.map((s: { name: string }) => s.name).sort(), ["mac-browser-computer-use", "mission-coordinator", "mission-hill-climb"]);
       assert.deepEqual(data.prompts.map((p: { name: string }) => p.name).sort(), Object.keys(PROMPTS));
       const manager = data.claudeSkills.find((s: { name: string }) => s.name === "t3-claude-manager");
-      assert.equal(manager?.skillRev, "20");
+      assert.equal(manager?.skillRev, "21");
       const skill = textOf(await client.callTool({ name: "kit_get_skill", arguments: { name: manager.name } }), 1);
       assert.match(skill, /Launch Card proposal/);
       assert.match(skill, /Director mode/);

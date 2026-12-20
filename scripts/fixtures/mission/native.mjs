@@ -214,6 +214,7 @@ esac`,
 case "$1" in
 create) touch "$HOME/linked"
 node -e 'console.log(JSON.stringify({repo:"natedog23z/game-lab",ref:process.argv[1],expectedSha:process.argv[2],headSha:process.argv[2],phase:"ready",projectId:"p",environmentId:"env",sandboxId:"s",ttlMinutes:5,maxTtlMinutes:5,createdAt:new Date(),expiresAt:new Date(Date.now()+300000)}))' "$5" "$7";;
+exec) node -e 'console.log(JSON.stringify({exitCode:0,stdout:process.argv[1]}))' "$(git rev-parse HEAD)";;
 destroy) rm "$HOME/linked"; echo '{}';;
 list) echo '{"sandboxes":[],"untracked":[]}';;
 *) exit 1;;
@@ -257,10 +258,174 @@ esac`,
     cmd("destroy", { id: a.id });
     cmd("integrate", { id: a.id });
     cmd("report");
+    const summary = JSON.parse(
+      execFileSync(process.execPath, [script, "report", "pilot", "--compact"], {
+        env,
+        cwd: repo,
+        encoding: "utf8",
+      }),
+    );
+    assert.equal(summary.candidate, s.candidate);
+    assert.equal(summary.attempts[0].proof, undefined);
+    assert.equal(summary.card, undefined);
     assert.equal(git("show", s.candidate + ":games/x"), "two");
     assert.equal(git("ls-remote", "origin", "refs/heads/main").split(/\s/)[0], start);
     assert.equal(s.budget.reserved, 0);
   } finally {
     rmSync(home, { recursive: true });
+  }
+});
+
+test("a retained integration survives stop or expiry without falsely passing QA", () => {
+  for (const op of ["stop", "expire"]) {
+    const { s, start, act } = fixture();
+    const a = start("code");
+    act("return", { ...a, worker });
+    act("integrate", a);
+    act("landed", { ...a, sha: best });
+    act(op, {}, 7200000);
+    assert.equal(s.phase, "cleanup-pending");
+    act("destroy", a);
+    act("settle", a);
+    assert.equal(snapshot(s).outcome, "stopped-with-progress");
+    assert.equal(snapshot(s).workflowStatus, "stopped");
+    assert.equal(snapshot(s).missionSha, best);
+    assert.equal(s.terminal, true);
+  }
+});
+
+import { checkoutCommand, prepareCheckout } from "../../lib/mission-checkout.mjs";
+import { collect, pruneCaptures } from "../../lib/mission-evidence.mjs";
+import { existsSync, readFileSync, symlinkSync, utimesSync } from "node:fs";
+import { createHash } from "node:crypto";
+test("a real partial clone reads missing candidate blobs, pins the checkout and rejects ref drift", () => {
+  const root = mkdtempSync(join(tmpdir(), "mission-git-"));
+  try {
+    const source = join(root, "origin"),
+      clone = join(root, "clone");
+    const env = { HOME: root, PATH: process.env.PATH, GIT_ALLOW_PROTOCOL: "file", GIT_CONFIG_NOSYSTEM: "1" };
+    const run = (cwd, ...args) =>
+      execFileSync("git", args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const git = (...args) => run(source, ...args);
+    run(root, "init", "-b", "main", source);
+    git("config", "user.name", "Fixture");
+    git("config", "user.email", "test@example.com");
+    git("config", "uploadpack.allowFilter", "true");
+    git("config", "uploadpack.allowAnySHA1InWant", "true");
+    writeFileSync(join(source, "scene"), "baseline");
+    git("add", ".");
+    git("commit", "-m", "base");
+    const s = { ref: "t3-thread/pilot/candidate", card: { start: git("rev-parse", "HEAD") } };
+    git("switch", "-c", s.ref);
+    writeFileSync(join(source, "scene"), "checkpoint");
+    git("commit", "-am", "candidate");
+    const a = { base: git("rev-parse", "HEAD"), vm: { sandbox: "fixture" } };
+    const blob = git("rev-parse", "HEAD:scene");
+    git("switch", "main");
+    run(root, "clone", "--filter=blob:none", "file://" + source, clone);
+    assert.ok(run(clone, "rev-list", "--objects", "--missing=print", "--all").includes("?" + blob));
+    const boat = (_, id, cmd) => {
+      assert.equal(id, "fixture");
+      const local = cmd
+        .replace("cd /home/user/game-lab", ":")
+        .replaceAll("https://github.com/natedog23z/game-lab.git", '"file://' + source + '"');
+      return {
+        exitCode: 0,
+        stdout: execFileSync("sh", ["-c", local], {
+          cwd: clone,
+          env,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        }),
+      };
+    };
+    prepareCheckout(s, a, boat);
+    assert.equal(readFileSync(join(clone, "scene"), "utf8"), "checkpoint");
+    assert.equal(run(clone, "rev-parse", "main"), s.card.start);
+    prepareCheckout(s, a, boat);
+    run(clone, "update-ref", "refs/remotes/origin/" + s.ref, s.card.start);
+    assert.throws(() => prepareCheckout(s, a, boat));
+    assert.throws(() => checkoutCommand({ ...s, ref: "bad; exit" }, a));
+    assert.throws(
+      () => prepareCheckout(s, a, () => ({ exitCode: 0, stdout: s.card.start })),
+      /cannot verify/,
+    );
+  } finally {
+    rmSync(root, { recursive: true });
+  }
+});
+
+test("413 salvage transfers bounded chunks, rejects corruption and emits a receipt without payload", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mission-413-"));
+  try {
+    const { s, start, act } = fixture();
+    const x = start("hill", { objective: "camera", baseline: 1 });
+    const a = s.attempts[0];
+    const data = Buffer.alloc(350000, 17);
+    const sha = createHash("sha256").update(data).digest("hex");
+    const request = { ...x, keep: ["swing.png"] };
+    let chunks = 0;
+    function boat(cmd, id, line) {
+      assert.equal(cmd, "exec");
+      assert.equal(id, a.vm.sandbox);
+      if (line.includes("wc -c")) return { exitCode: 0, stdout: data.length + "\n" + sha + "  swing.png" };
+      const [, offset, n] = line.match(/skip=(\d+) count=(\d+)/);
+      assert.ok(Number(n) <= 192 * 1024);
+      chunks++;
+      return { exitCode: 0, stdout: data.subarray(+offset, +offset + +n).toString("base64") };
+    }
+    assert.throws(() => collect(dir, s, a, { ...x, keep: ["../file.png"] }, boat));
+    assert.throws(
+      () =>
+        collect(dir, s, a, request, (...args) => ({
+          exitCode: 0,
+          stdout: boat(...args).stdout.replace(sha, "f".repeat(64)),
+        })),
+      /changed/,
+    );
+    chunks = 0;
+    const receipt = collect(dir, s, a, request, boat);
+    assert.equal(chunks, 2);
+    const json = readFileSync(receipt, "utf8");
+    assert.ok(json.length < 1000);
+    assert.deepEqual(readFileSync(JSON.parse(json).files[0].file), data);
+    act("collected", { ...x, receipt });
+    act("fail", { ...x, settled: true, reason: "HTTP 413" });
+    assert.equal(s.attempts[0].receipts[0], receipt);
+    assert.equal(snapshot(s).native.split("/")[4], "1");
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("only reviewed, managed scratch images are pruned and selected originals survive", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mission-images-"));
+  try {
+    const { s, act, start } = fixture();
+    const x = start("qa");
+    const root = join(dir, s.card.id, x.id),
+      scratch = join(root, "qa-temp");
+    mkdirSync(scratch, { recursive: true });
+    for (const name of ["keep.png", "trial.png", "scores.json"]) writeFileSync(join(scratch, name), name);
+    const outside = join(root, "original.png");
+    writeFileSync(outside, "source");
+    symlinkSync(outside, join(scratch, "link.png"));
+    assert.throws(() => collect(dir, s, s.attempts[0], { ...x, keep: ["link.png"] }));
+    const receipt = collect(dir, s, s.attempts[0], { ...x, keep: ["keep.png", "scores.json"] });
+    act("collected", { ...x, receipt });
+    writeFileSync(join(scratch, "late.png"), "captured after receipt");
+    const later = new Date(Date.now() + 60000);
+    utimesSync(join(scratch, "late.png"), later, later);
+    pruneCaptures(dir, s, s.attempts[0]);
+    assert.ok(existsSync(join(scratch, "trial.png")));
+    act("return", { ...x, verdict: "fail", checks: ["gap"] });
+    pruneCaptures(dir, s, s.attempts[0]);
+    assert.ok(!existsSync(join(scratch, "trial.png")));
+    assert.ok(existsSync(join(scratch, "scores.json")));
+    assert.ok(existsSync(join(scratch, "link.png")));
+    assert.ok(existsSync(join(scratch, "late.png")));
+    assert.equal(readFileSync(JSON.parse(readFileSync(receipt)).files[0].file, "utf8"), "keep.png");
+  } finally {
+    rmSync(dir, { recursive: true });
   }
 });
