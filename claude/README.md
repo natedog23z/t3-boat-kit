@@ -36,4 +36,4 @@ Record each result with the date and the 40-char head SHA involved ([SETUP.md](.
 - [ ] **Watch-only:** while `manager` names another manager, Claude makes no `save-queue` call, workflow launch or GitHub comment.
 - [ ] **Quota:** over at least one real epic, record total routine fires and the share of the 5-hour and weekly Max quota used (routine pinned to Sonnet).
 
-For the optional supervised [Game Lab thread pilot](../THREAD-MISSION.md), use revision 21 and refresh the project bootstrap and routine together. Choose one execution mode per Launch.
+For the optional supervised [Game Lab thread pilot](../THREAD-MISSION.md), use revision 22 and refresh the project bootstrap and routine together. Launch approves a `full-access` parent without per-command prompts. Supervision limits work to a candidate within the budget and deadline. Human review is required before publication. Never push to main or production. Choose one execution mode per Launch.

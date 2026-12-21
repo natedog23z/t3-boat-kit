@@ -18,8 +18,8 @@
 //     --allowlist entries name files or directories (a directory covers everything under it);
 //     --exact-allowlist entries name single files only and never cover anything below them (for
 //     outside-lab seams). --allowlist may be [] when --exact-allowlist is given. Every
-//     --test-contract-changes entry must be an exact test file that exists at --start-sha.
-//     A modified pre-existing test is replayed (startSha version against the new code) with
+//     --test-contract-changes entry must be an exact test file that exists at --worker-base-sha.
+//     A modified pre-existing test is replayed (worker base version against the new code) with
 //     --base-test-cmd, or --verify-cmd when no --base-test-cmd is given; with neither the slice
 //     is rejected (base-test-replay-unavailable). With --expected-candidate-sha the candidate tip
 //     must be that SHA, or one squash commit on it carrying this slice's Swarm-Run, Swarm-Slice
@@ -827,21 +827,6 @@ async function cmdIntegrate(o) {
       if (landed) return alreadyIntegrated(landed);
     }
 
-    // testContractChanges may only name exact test files that exist at startSha: a directory or
-    // an unknown path would exempt tests nobody listed.
-    const startFiles = new Set(lsTree(repo, startSha));
-    const badContract = contract.filter((p) => p.endsWith("/") || hasGlobChars(p) || !startFiles.has(p));
-    if (badContract.length > 0) {
-      return reject(
-        "policy-reject",
-        badContract.map((p) => ({
-          code: "invalid-test-contract-change",
-          path: p,
-          message: `testContractChanges entry "${p}" is not an exact file that exists at startSha; name single test files, never directories`,
-        })),
-      );
-    }
-
     // Fetch and pin the worker's exact head.
     const remoteWorker = lsRemote(repo, remote, [workerRef])[workerRef];
     if (!remoteWorker) return reject("policy-reject", [{ code: "worker-ref-missing", message: `${workerRef} does not exist on ${remote}` }]);
@@ -858,6 +843,21 @@ async function cmdIntegrate(o) {
     if (diffBase !== workerBaseSha || !isAncestor(repo, startSha, workerBaseSha) || !isAncestor(repo, workerBaseSha, cand.sha)) {
       return reject("policy-reject", [{ code: "worker-base-mismatch", message: "worker must descend from its pinned base on the candidate history" }]);
     }
+    // The same pinned tree defines both inherited tests and eligible exact exemptions.
+    // For first-stage workers this is the startSha tree.
+    const guardFiles = new Set(lsTree(repo, workerBaseSha));
+    const badContract = contract.filter((p) => p.endsWith("/") || hasGlobChars(p) || !guardFiles.has(p));
+    if (badContract.length > 0) {
+      return reject(
+        "policy-reject",
+        badContract.map((p) => ({
+          code: "invalid-test-contract-change",
+          path: p,
+          message: `testContractChanges entry "${p}" is not an exact file that exists at workerBaseSha; name single test files, never directories`,
+        })),
+      );
+    }
+
     const entries = parseNameStatus(git(repo, ["diff", "--no-ext-diff", "--no-textconv", "--name-status", "-M", "-z", diffBase, workerSha]).stdout);
     if (entries.length === 0) return reject("policy-reject", [{ code: "empty-diff", message: "the slice changes nothing" }], { diffBase });
 
@@ -866,8 +866,6 @@ async function cmdIntegrate(o) {
     if (violations.length > 0) return reject("policy-reject", violations, { diffBase });
 
     // Stage 2a: pre-existing tests may not disappear unless the frozen plan names them exactly.
-    // Later stages inherit every test added by verified stages. Exemptions remain pinned to trunk.
-    const guardFiles = workerBaseSha === startSha ? startFiles : new Set(lsTree(repo, workerBaseSha));
     const guardedTest = (p) => guardFiles.has(p) && isTestPath(p) && !coveredByExact(p, contract, { caseInsensitive: false });
     const deletedTests = entries.flatMap((e) => (e.status === "D" ? [e.path] : e.status === "R" ? [e.oldPath] : [])).filter(guardedTest);
     if (deletedTests.length > 0) {

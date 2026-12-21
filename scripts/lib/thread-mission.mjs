@@ -304,6 +304,15 @@ export function transition(s, op, x, now = Date.now()) {
           a.generation === s.generation &&
           !s.attempts.some((b) => b.state === "integrating"),
       );
+      if (x.testContractChanges !== undefined) {
+        check(
+          Array.isArray(x.testContractChanges) &&
+            (x.testContractChanges.length === 0 ||
+              (paths(x.testContractChanges) && x.testContractChanges.every((p) => a.paths.some((q) => within(p, q))))),
+          "testContractChanges must name exact files within the attempt paths",
+        );
+        if (x.testContractChanges.length) a.testContractChanges = [...x.testContractChanges];
+      }
       a.expected = s.candidate;
       a.state = "integrating";
       break;

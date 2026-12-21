@@ -111,6 +111,21 @@ test("code, hill, independent review, repair and re-review", () => {
   act("complete");
   assert.equal(snapshot(s).outcome, "complete");
 });
+test("integration records only literal contract paths inside the attempt scope", () => {
+  const { act, start } = fixture();
+  const a = start("code");
+  act("return", { ...a, worker });
+  const invalid = [null, "games/x", [""], ["games/x/"], ["games/x/*.ts"], ["games/x/../other.test.ts"], ["games/xy/session.test.ts"]];
+  for (const testContractChanges of invalid) {
+    assert.throws(() => act("integrate", { id: a.id, testContractChanges }), /testContractChanges/);
+  }
+  const empty = fixture();
+  const b = empty.start("code");
+  empty.act("return", { ...b, worker });
+  assert.equal(empty.act("integrate", { id: b.id, testContractChanges: [] }).testContractChanges, undefined);
+  const testContractChanges = ["games/x/session.test.ts"];
+  assert.deepEqual(act("integrate", { id: a.id, testContractChanges }).testContractChanges, testContractChanges);
+});
 test("stalls persist across children and stop overrides late reports", () => {
   const { act, start, s } = fixture();
   const opts = { objective: "score", baseline: 5 };
@@ -159,10 +174,13 @@ test("quiet parent wakes once, pause and expiry prevent dispatch", () => {
   assert.equal(s.phase, "incomplete");
 });
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 
-test("CLI with disposable Git remote, stub T3 and Boat, real Refinery, no trunk writes", () => {
+test("CLI and Refinery reject undeclared changes to inherited tests, including on replay", () => runCli(false));
+test("CLI and Refinery integrate a declared test refinement without trunk writes", () => runCli(true));
+
+function runCli(declared) {
   const home = mkdtempSync(join(tmpdir(), "native-cli-"));
   const repo = join(home, "Projects/game-lab");
   const remote = join(home, "origin.git");
@@ -186,7 +204,7 @@ test("CLI with disposable Git remote, stub T3 and Boat, real Refinery, no trunk 
   function cmd(op, fields = {}) {
     const input = JSON.stringify({ revision: s?.revision, generation: s?.generation, ...fields });
     s = JSON.parse(
-      execFileSync(process.execPath, [script, op, "pilot"], { env, cwd: repo, input, encoding: "utf8" }),
+      execFileSync(process.execPath, [script, op, "pilot"], { env, cwd: repo, input, encoding: "utf8", stdio: "pipe" }),
     );
   }
   try {
@@ -213,8 +231,8 @@ esac`,
       `#!/bin/sh
 case "$1" in
 create) touch "$HOME/linked"
-node -e 'console.log(JSON.stringify({repo:"natedog23z/game-lab",ref:process.argv[1],expectedSha:process.argv[2],headSha:process.argv[2],phase:"ready",projectId:"p",environmentId:"env",sandboxId:"s",ttlMinutes:5,maxTtlMinutes:5,createdAt:new Date(),expiresAt:new Date(Date.now()+300000)}))' "$5" "$7";;
-exec) node -e 'console.log(JSON.stringify({exitCode:0,stdout:process.argv[1]}))' "$(git rev-parse HEAD)";;
+node -e 'console.log(JSON.stringify({repo:"natedog23z/game-lab",ref:process.argv[1],expectedSha:process.argv[2],headSha:process.argv[2],phase:"ready",projectId:"p",environmentId:"env",sandboxId:"s"+process.pid,ttlMinutes:5,maxTtlMinutes:5,createdAt:new Date(),expiresAt:new Date(Date.now()+300000)}))' "$5" "$7";;
+exec) node -e 'console.log(JSON.stringify({exitCode:0,stdout:process.argv[1]}))' "$(git ls-remote origin refs/heads/t3-thread/pilot/candidate | cut -f1)";;
 destroy) rm "$HOME/linked"; echo '{}';;
 list) echo '{"sandboxes":[],"untracked":[]}';;
 *) exit 1;;
@@ -227,37 +245,74 @@ esac`,
     writeFileSync(join(repo, "games/x"), "one");
     writeFileSync(
       join(repo, "package.json"),
-      JSON.stringify({ name: "fixture", version: "1.0.0", scripts: { check: "exit 0", build: "exit 0" } }),
+      JSON.stringify({ name: "fixture", version: "1.0.0", scripts: { check: "node --test", build: "exit 0" } }),
     );
     writeFileSync(join(repo, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: {} }));
     git("add", ".");
     git("commit", "-m", "initial");
-    git("push", "origin", "main");
+    const old = git("rev-parse", "HEAD");
+    git("commit", "--allow-empty", "-m", "start");
+    git("push", "-u", "origin", "main");
     const start = git("rev-parse", "HEAD");
-    cmd("claim", { card: { ...card, start, deadline: new Date(Date.now() + 3600000).toISOString() } });
-    cmd("baseline");
-    cmd("reserve", { role: "code", goal: "fix", paths: ["games/x"], ttl: 5 });
-    const a = s.attempts[0];
-    cmd("dispatch", { id: a.id });
-    cmd("bind", { id: a.id, task: "t", child: "c", request: a.request });
-    git("switch", "-c", a.branch);
-    writeFileSync(join(repo, "games/x"), "two");
-    git("commit", "-am", "worker");
-    git("push", "origin", a.branch);
-    const worker = git("rev-parse", "HEAD");
+    const launch = { card: { ...card, start, deadline: new Date(Date.now() + 3600000).toISOString() } };
+    const reserve = { role: "code", goal: "fix", paths: ["games"], ttl: 5 };
+    function rejectsCheckout(op, fields, branch, sha) {
+      assert.throws(() => cmd(op, fields), (e) => {
+        assert.ok(e.stderr.includes(`${branch} at ${sha}, expected main at ${start}`));
+        assert.ok(e.stderr.includes("git -C ~/Projects/game-lab switch main && git -C ~/Projects/game-lab pull --ff-only"));
+        return true;
+      });
+    }
+    git("switch", "-c", "feature");
+    rejectsCheckout("claim", launch, "feature", start);
     git("switch", "main");
-    cmd("return", {
-      id: a.id,
-      worker,
-      proof: "receipt",
-      task: "t",
-      model: a.model,
-      effort: a.effort,
-      base: start,
-    });
-    cmd("destroy", { id: a.id });
-    cmd("integrate", { id: a.id });
+    cmd("claim", launch);
+    git("reset", "--soft", old);
+    rejectsCheckout("baseline", {}, "main", old);
+    git("pull", "--ff-only");
+    cmd("baseline");
+    git("switch", "--detach", start);
+    rejectsCheckout("reserve", reserve, "detached HEAD", start);
+    git("switch", "main");
+
+    const file = "games/session.test.cjs";
+    function slice(value) {
+      cmd("reserve", reserve);
+      const a = s.attempts.at(-1);
+      const { id, request, base, model, effort } = a;
+      const task = "task" + id;
+      cmd("dispatch", { id });
+      cmd("bind", { id, task, child: "child" + id, request });
+      git("switch", "-c", a.branch, base);
+      writeFileSync(join(repo, "games/x"), value);
+      writeFileSync(join(repo, file), `require("node:assert/strict").equal(require("node:fs").readFileSync("games/x", "utf8"), "${value}");\n`);
+      git("add", "games");
+      git("commit", "-m", id);
+      git("push", "origin", a.branch);
+      const worker = git("rev-parse", "HEAD");
+      git("switch", "main");
+      cmd("return", { id, worker, proof: "receipt", task, model, effort, base });
+      cmd("destroy", { id });
+    }
+    slice("two");
+    cmd("integrate", { id: "a1" });
+    const first = s.candidate;
+    assert.equal(git("show", first + ":games/x"), "two");
+    slice("three");
+    const change = { id: "a2", testContractChanges: [file] };
+    assert.throws(() => cmd("integrate", { id: "a2", testContractChanges: ["games"] }), /exact files/);
+    if (!declared) {
+      assert.throws(() => cmd("integrate", { id: "a2" }), /test-integrity-reject/);
+      cmd("report");
+      assert.equal(s.candidate, first);
+      assert.throws(() => cmd("replay", change), /test-integrity-reject/);
+      assert.equal(git("ls-remote", "origin", "refs/heads/" + s.ref).split(/\s/)[0], first);
+      return;
+    }
+    cmd("integrate", change);
     cmd("report");
+    assert.deepEqual(s.attempts[1].testContractChanges, [file]);
+    assert.equal(s.attempts[1].state, "integrated");
     const summary = JSON.parse(
       execFileSync(process.execPath, [script, "report", "pilot", "--compact"], {
         env,
@@ -268,13 +323,13 @@ esac`,
     assert.equal(summary.candidate, s.candidate);
     assert.equal(summary.attempts[0].proof, undefined);
     assert.equal(summary.card, undefined);
-    assert.equal(git("show", s.candidate + ":games/x"), "two");
+    assert.equal(git("show", s.candidate + ":games/x"), "three");
     assert.equal(git("ls-remote", "origin", "refs/heads/main").split(/\s/)[0], start);
     assert.equal(s.budget.reserved, 0);
   } finally {
     rmSync(home, { recursive: true });
   }
-});
+}
 
 test("a retained integration survives stop or expiry without falsely passing QA", () => {
   for (const op of ["stop", "expire"]) {
@@ -298,7 +353,7 @@ import { checkoutCommand, prepareCheckout } from "../../lib/mission-checkout.mjs
 import { collect, pruneCaptures } from "../../lib/mission-evidence.mjs";
 import { existsSync, readFileSync, symlinkSync, utimesSync } from "node:fs";
 import { createHash } from "node:crypto";
-test("a real partial clone reads missing candidate blobs, pins the checkout and rejects ref drift", () => {
+test("partial clone checkout pins the candidate, provisions Chrome when available and rejects ref drift", () => {
   const root = mkdtempSync(join(tmpdir(), "mission-git-"));
   try {
     const source = join(root, "origin"),
@@ -324,22 +379,31 @@ test("a real partial clone reads missing candidate blobs, pins the checkout and 
     git("switch", "main");
     run(root, "clone", "--filter=blob:none", "file://" + source, clone);
     assert.ok(run(clone, "rev-list", "--objects", "--missing=print", "--all").includes("?" + blob));
+    const chrome = join(root, "google-chrome");
+    const wrapper = join(root, "egl/chrome");
     const boat = (_, id, cmd) => {
       assert.equal(id, "fixture");
       const local = cmd
         .replace("cd /home/user/game-lab", ":")
+        .replaceAll("/usr/bin/google-chrome", `"${chrome}"`)
+        .replaceAll("/tmp/egl", `"${root}/egl"`)
         .replaceAll("https://github.com/natedog23z/game-lab.git", '"file://' + source + '"');
-      return {
-        exitCode: 0,
-        stdout: execFileSync("sh", ["-c", local], {
-          cwd: clone,
-          env,
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "pipe"],
-        }),
-      };
+      const r = spawnSync("sh", ["-c", local], { cwd: clone, env, encoding: "utf8" });
+      if (r.status === 0) assert.equal(r.stdout, a.base + "\n");
+      return { exitCode: r.status, stdout: r.stdout };
     };
     prepareCheckout(s, a, boat);
+    assert.ok(!existsSync(wrapper));
+    writeFileSync(chrome, '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o700 });
+    writeFileSync(join(root, "egl"), "blocked");
+    assert.throws(() => prepareCheckout(s, a, boat), /Chrome EGL wrapper setup failed/);
+    rmSync(join(root, "egl"));
+    prepareCheckout(s, a, boat);
+    const args = ["--use-angle=swiftshader", "argument with spaces"];
+    assert.deepEqual(execFileSync(wrapper, args, { encoding: "utf8" }).trim().split("\n"), [
+      ...args, "--no-sandbox", "--disable-dev-shm-usage", "--ignore-gpu-blocklist",
+      "--use-gl=angle", "--use-angle=gl-egl", "--disable-gpu-compositing",
+    ]);
     assert.equal(readFileSync(join(clone, "scene"), "utf8"), "checkpoint");
     assert.equal(run(clone, "rev-parse", "main"), s.card.start);
     prepareCheckout(s, a, boat);

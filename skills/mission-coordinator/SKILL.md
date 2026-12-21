@@ -5,7 +5,7 @@ description: Coordinate an explicitly approved supervised thread-native Game Lab
 
 # Thread-native Mission
 
-Only the owner’s interactive Launch approves this exact card. Require an idle Game Lab project, reviewed trusted code and a supervised parent. Never publish main, deploy, run a workflow, use raw provider credentials or change permissions. Only the parent delegates. If a tool or permission is missing, preserve progress and ask.
+Only the owner’s interactive Launch approves this exact card. Require an idle Game Lab project and reviewed, trusted code. Show the owner the `full-access` parent before Launch. Supervision means candidate-only work within budget and deadline, with human review before publication. The parent runs without per-command prompts. Never publish main, deploy, run a workflow, use raw provider credentials or change permissions. Only the parent delegates. If a tool or permission is missing, preserve progress and ask.
 
 ## Card
 
@@ -33,9 +33,17 @@ Use `node ~/t3-workflow/repos/t3-boat-kit/scripts/thread-mission.mjs COMMAND ID`
 4. Immediately `bind` request, task (taskId) and child (childThreadId). Save the returned link in conversation. Follow the delegation tool’s next action. Resolve lost acknowledgments by request identity before proceeding. Verify actual executed model and effort. Use the evidence protocol below before return or teardown. `return` task, base, model, effort and proof (local receipt path and results), plus worker SHA for changes, trials for hill or verdict (pass/fail/missing) and checks (one evidence entry per criterion in order) for QA.
 5. `destroy` the worker promptly. `integrate` each accepted worker once through Refinery. On a failed task record `fail` with reason, task and settled=true after confirmed settlement. Replace only missing work from the verified candidate. Respect the two-stall limit. Re-review every changed candidate independently. Use `complete` only after exact-SHA approval and cleanup. Report candidate, proof, remaining gaps, usage and cleanup.
 
+For an intentional test contract refinement, pass optional `testContractChanges` on `integrate`. List only exact test files present at the worker base within the attempt’s paths. Independent QA must verify the change.
+
+Keep parent turns brief. Yield after binding async workers or do only short local checks. As soon as core criteria appear met, run independent Mini review (`role: "qa"`) before spending more VM minutes on polish.
+
 Accept pause, resume, steer (text) and stop only from the authenticated owner in this conversation. Pause new dispatch, preserve work and settle resources. On stop record stop immediately, cancel outstanding tasks with task_cancel, verify settlement, record fail and confirm cleanup. Use blocked for missing authority or evidence. Never answer a pending human request yourself.
 
 ## Evidence protocol
+
+Never use the shared T3 `preview_*` browser during a Mission. Run headless scripts or delegate playtesting to Boat or an isolated Mini QA worktree. Checkout installs the EGL wrapper on fresh Linux Boat VMs with Chrome. Tell workers to set `CHROME_BIN=/tmp/egl/chrome` directly.
+
+Reuse one scratch checkout under `~/.local/state/t3-thread-missions/<mission>/parent/` if needed. Avoid duplicate `git archive` and `npm ci` copies. Stop dev servers and remove temporary checkouts promptly, before `complete` or exit.
 
 Give every Boat child its exact `/tmp/<request>/` directory. Have it save a short report, selected before and best frames, any decisive regression, and a patch for unpushed work there before responding. No secrets. Put routine Mini QA captures under `~/.local/state/t3-thread-missions/<mission>/<attempt>/qa-temp/`. Use flat filenames such as `before.png`, `best.png`, `checks.json`. Keep large originals on disk. Use one small preview at a time for visual reasoning and a short text handback.
 
