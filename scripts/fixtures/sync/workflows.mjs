@@ -181,7 +181,7 @@ async function checkQueue(dir) {
 }
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kit-workflow-retries-"));
-process.env.HOME = dir; // Keep local Mission enrollment out of offline workflow registration.
+process.env.HOME = dir; // Keep host config such as local.json out of offline fixtures.
 try {
   for (const name of ["run-epic", "run-swarm", "sync-upstream"]) {
     const file = path.join(dir, name + ".mts");

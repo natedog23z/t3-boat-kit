@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- Retired workflow Mission. Removed `run-mission`, `mission-wave`, `mission-control`, `mission-reconcile`, their VM ledger hooks, fixtures and `MISSION-SETUP.md`. [Thread-native Mission](./THREAD-MISSION.md) is the only Mission mode. `run-swarm` v4, Director mode, YOLO and SAFE are unchanged. Claude manager revision 23 drops the workflow Mission rules. Finish or stop active workflow Missions before syncing, then refresh the project bootstrap and routine. The host file `~/.config/t3-workflow/mission.enabled` is no longer read and can be deleted.
+
 - Thread-native Missions keep a rejected integration repairable: the attempt returns with saved violations and can be retried with `testContractChanges` or fixed on the same live VM. Integrate before destroying the VM. Added operator `abandon` and `takeover` for a dead parent. Deadline ticks now finish expired Boat work, paused work can still return, VM charges stop at the TTL and unrelated untracked VMs no longer block cleanup. `sync.mjs` waits for unfinished Missions. See [THREAD-MISSION.md](./THREAD-MISSION.md#operator-recovery).
 
 - Thread-native Mission manager revision 22 requests explicit approval for a full-access parent. The pilot checks local main, supports exact test contract changes across slices and prepares Chrome on Boat. Coordinator guidance bounds scratch work and calls for independent QA before polish.

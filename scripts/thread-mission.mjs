@@ -65,10 +65,8 @@ function verifyParent(p, c) {
 function guard(s, replay = false) {
   for (const { runs } of listActiveWorkflowRuns({ command }))
     check(
-      !runs.some((r) =>
-        ["run-epic", "run-swarm", "run-mission", "mission-wave", "sync-upstream"].includes(r.workflow),
-      ),
-      "active legacy workflow",
+      !runs.some((r) => ["run-epic", "run-swarm", "sync-upstream"].includes(r.workflow)),
+      "active writer workflow",
     );
   const branch = git("branch", "--show-current"),
     head = git("rev-parse", "HEAD");
