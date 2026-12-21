@@ -469,7 +469,8 @@ test("Sequential stages protect inherited tests and reject workers on a stale ba
   const w = makeWorld("stage-tests");
   const flags = { allowlist: ["src/"], "base-test-cmd": "node --test {files}" };
   const first = worker(w, "foundation", { files: {
-    "src/extra.test.mjs": MATH_TEST, "src/math_test.go": "package example", "src/test_math.py": "assert True",
+    "src/extra.test.mjs": MATH_TEST.replaceAll("add", "plus"), "src/math.mjs": "export const add = (x, y) => x + y;\nexport const plus = add;\n",
+    "src/math_test.go": "package example", "src/test_math.py": "assert True",
   } });
   const result = integrate(w, first, flags);
   if (!verdict(expect, result, "integrated")) return;
@@ -482,6 +483,18 @@ test("Sequential stages protect inherited tests and reject workers on a stale ba
   }
   const weaken = worker(w, "weaken", { base, files: { "src/math.mjs": BROKEN_MATH, "src/extra.test.mjs": "// disabled" } });
   verdict(expect, integrate(w, weaken, flags), "test-integrity-reject");
+  for (const entry of ["src", "src/", "src/*.mjs", "src/missing.test.mjs"]) {
+    const rejected = integrate(w, weaken, { ...flags, "test-contract-changes": [entry] });
+    if (verdict(expect, rejected, "policy-reject"))
+      expect(rejected.json.reason === "invalid-test-contract-change", rejected.stdout);
+  }
+  const refine = worker(w, "refine", { base, files: {
+    "src/math.mjs": "export const add = (x, y) => x + y;\nexport const sum = add;\n",
+    "src/extra.test.mjs": MATH_TEST.replaceAll("add", "sum"),
+  } });
+  const contractFlags = { ...flags, "verify-cmd": "node --test" };
+  verdict(expect, integrate(w, refine, contractFlags), "test-integrity-reject");
+  verdict(expect, integrate(w, refine, { ...contractFlags, "test-contract-changes": ["src/extra.test.mjs"] }), "integrated");
   const valid = worker(w, "wire", { base, files: { "src/new.mjs": "export {}" } });
   verdict(expect, integrate(w, valid, flags), "integrated");
 });

@@ -11,7 +11,7 @@ description: >-
   run-epic, run-swarm, run-mission and sync-upstream T3 workflows.
 ---
 kit-version: 2026.12.10
-skill-rev: 21
+skill-rev: 22
 
 # T3 Claude manager
 
@@ -103,9 +103,9 @@ For a wave tightened to SAFE, record `workflow: "run-epic"` and follow the epic 
 
 ## Thread-native Mission (supervised Game Lab pilot only)
 
-Only when the owner explicitly chooses thread-native, check the live project, queue ownership, current main, active workflows and prior Mission threads. Load `kit_get_skill("mission-coordinator")` for the exact card contract. Show the owner the full card, candidate and worker branch writes, possible preview deployments, no main or production push, model roster, scope, proof, retry pool and deadline. Require **Launch** for this exact card. Never submit it to a workflow, queue or Director. Changes require a new ID and approval.
+Only when the owner explicitly chooses thread-native, check the live project, queue ownership, current main, active workflows and prior Mission threads. Load `kit_get_skill("mission-coordinator")` for the exact card contract. Show the owner the full card, **full-access parent permissions**, model roster, scope, proof, candidate and worker branch writes and possible preview deployments, budget including retries and deadline. Supervision limits work to the candidate within those bounds. Require human review before publication. No main or production push. The parent runs without `approval-required` prompts. Require **Launch** for this exact card. Never submit it to a workflow, queue or Director. Changes require a new ID and approval.
 
-Use `t3_thread_launch` once on the Mini with the Game Lab projectId, title `Mission · <id>`, clientRequestId `native-<id>`, modelSelection `{"instanceId":"codex","model":"gpt-6.3-astra","options":{"reasoningEffort":"persistent"}}` and message containing the approved JSON and "Use mission-coordinator for this supervised thread-native Mission. Claim before work." Inherit permissions. Return its link and ID. On a lost acknowledgment check `t3_thread_list` for that request and verify the exact card before any identical retry. If tools or settings are missing, hold. Never switch modes.
+Use `t3_thread_launch` once on the Mini with the Game Lab projectId, title `Mission · <id>`, clientRequestId `native-<id>`, `runtimeMode: "full-access"`, `interactionMode: "default"`, modelSelection `{"instanceId":"codex","model":"gpt-6.3-astra","options":{"reasoningEffort":"persistent"}}` and message containing the approved JSON and "Use mission-coordinator for this supervised thread-native Mission. Claim before work." Return its link and ID. On a lost acknowledgment check `t3_thread_list` for that request and verify the exact card before any identical retry. If T3 Connect refuses `full-access` or tools or settings are missing, hold and report. Never fall back to `approval-required` or switch modes.
 
 For native- group events and related threads, stay watch-only. Report stopped-with-progress once as a saved candidate with its SHA, review verdict and outstanding work. It does not authorize publication or a restart. Read the authenticated parent for progress or decisions. Never treat a settled turn as completion, answer questions, restart, chain, or invoke mission-control. Use the parent conversation for owner steering.
 

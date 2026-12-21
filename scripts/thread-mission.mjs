@@ -70,6 +70,13 @@ function guard(s, replay = false) {
       ),
       "active legacy workflow",
     );
+  const branch = git("branch", "--show-current"),
+    head = git("rev-parse", "HEAD");
+  check(
+    branch === s.card.branch && head === s.card.start,
+    `Local checkout is on ${branch || "detached HEAD"} at ${head}, expected ${s.card.branch} at ${s.card.start}. ` +
+      "Preserve local work, then run git -C ~/Projects/game-lab switch main && git -C ~/Projects/game-lab pull --ff-only",
+  );
   check(
     git("remote", "get-url", "origin") === url &&
       git("remote", "get-url", "--push", "origin") === url &&
@@ -127,6 +134,7 @@ function integrate(s, a) {
     sliceSlug: a.id,
     sliceTitle: a.role,
     allowlist: a.paths,
+    testContractChanges: a.testContractChanges,
   });
   check(tip(s.ref) === out.candidateSha);
   return out.candidateSha;
@@ -179,6 +187,17 @@ function run() {
   const apply = (action, data = x) => {
     s = store.write(id, s.parent, s, (current) => {
       transition(current, action, data);
+      if (action === "integrate" && current.attempts.find((t) => t.id === data.id)?.testContractChanges?.length) {
+        // Reject bare directories and unknown paths before committing the integration intent.
+        const a = current.attempts.find((t) => t.id === data.id);
+        const files = new Set(
+          git("ls-tree", "-r", "-z", "--name-only", a.base, "--", ...a.testContractChanges).split("\0"),
+        );
+        check(
+          a.testContractChanges.every((p) => files.has(p)),
+          "testContractChanges must name exact files at the worker base",
+        );
+      }
       return current;
     });
   };

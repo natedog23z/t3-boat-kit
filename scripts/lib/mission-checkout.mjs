@@ -20,6 +20,12 @@ git merge-base --is-ancestor ${s.card.start} ${a.base}
 git -c http.followRedirects=false diff --binary --no-ext-diff --no-textconv ${s.card.start} ${a.base} -- >/dev/null || exit 12
 git checkout --quiet --detach ${a.base} || exit 13
 test -z "$(git status --porcelain)"
+if [ -x /usr/bin/google-chrome ]; then
+  # Put EGL last to override capture scripts that request SwiftShader.
+  mkdir -p /tmp/egl && test ! -L /tmp/egl && test ! -L /tmp/egl/chrome &&
+    printf '%s\\n' '#!/bin/sh' 'exec /usr/bin/google-chrome "$@" --no-sandbox --disable-dev-shm-usage --ignore-gpu-blocklist --use-gl=angle --use-angle=gl-egl --disable-gpu-compositing' >/tmp/egl/chrome &&
+    chmod +x /tmp/egl/chrome || exit 14
+fi
 git rev-parse HEAD`;
 }
 
@@ -30,6 +36,7 @@ export function prepareCheckout(s, a, boat) {
     11: "candidate ref missing or moved",
     12: "partial clone object read failed",
     13: "checkout failed",
+    14: "Chrome EGL wrapper setup failed",
   };
   check(
     !r.exitCodeInvalid && r.exitCode === 0 && r.stdout.trim() === a.base,

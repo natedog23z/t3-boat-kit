@@ -4,9 +4,9 @@ Choose **thread-native** explicitly in Claude. The existing workflow Mission, Di
 
 ## Before enabling
 
-- Use Node 24 or newer, a trusted clean checkout at `~/Projects/game-lab` with HTTPS origin, the pinned launcher at `~/t3boat-run/run-mcp.sh`, and a synced kit at `~/t3-workflow/repos/t3-boat-kit`. Check the T3 client, model catalog, permissions and project identity. Confirm the approved project has no concurrent writers. The command conservatively holds while writer workflows are active on the host.
-- Install the matching Board and relay revisions before enabling delivery. Refresh the [Claude bootstrap](claude/project-instructions.md) and [routine](claude/routine-prompt.md) with manager revision 21. Verify the connector can launch the requested model and look up the same request after an interrupted response. If unavailable, hold the pilot.
-- Keep the pilot supervised. Same-user processes can reach provider and Git credentials outside the command. Only run trusted code. The command exposes candidate integration only. Worker and candidate branches may create previews. Main can deploy to Vercel, so publishing requires a separate decision.
+- Use Node 24 or newer, a trusted clean checkout at `~/Projects/game-lab` on `main` at the exact approved `start` SHA with HTTPS origin, the pinned launcher at `~/t3boat-run/run-mcp.sh`, and a synced kit at `~/t3-workflow/repos/t3-boat-kit`. Check the T3 client, model catalog, permissions and project identity. Confirm the approved project has no concurrent writers. The command conservatively holds while writer workflows are active on the host.
+- Install the matching Board and relay revisions before enabling delivery. Refresh the [Claude bootstrap](claude/project-instructions.md) and [routine](claude/routine-prompt.md) with manager revision 22. Verify the connector can launch the requested model with `runtimeMode: "full-access"` and `interactionMode: "default"` and look up the same request after an interrupted response. If unavailable, hold the pilot.
+- Launch approves a `full-access` parent without per-command prompts. Supervision means candidate-only work within budget and deadline, no main or production push and human review before publication. Same-user processes can reach provider and Git credentials outside the command. Only run trusted code. Worker and candidate branches may create previews. Main can deploy to Vercel.
 - For Jungle Swing, recheck the [saved candidate and original comparison](docs/plans/2026-12-19-thread-native-mission.md#pilot-and-rollout). Use a new ID. Regenerate missing Stage 3 evidence first. Include the reference, seed, viewport and all nine original scores in the review. Never assume a VM file survived.
 
 ## Operation
@@ -20,11 +20,17 @@ node "$kit/scripts/thread-mission.mjs" report "$mission_id"
 
 Each mutation reads one JSON object from stdin with the latest revision and generation. Claim takes the card instead. The command checks the owner thread ID and binds task identities. The parent verifies actual provider receipts and proof. Baseline runs checks on the pinned input and creates a dedicated candidate ref only if absent. Refinery checks paths and the exact expected tip, tests in isolation and updates that ref conditionally. All attempts share one approved VM-minute pool. Destroy after each handback. Round elapsed time up to the next minute through confirmed cleanup. This is a conservative estimate, not a provider invoice. Use a fresh small VM for retries. There is no warm pool or separate retry allowance.
 
+For intentional test contract changes, `integrate` accepts an optional `testContractChanges` array of exact files within the attempt’s paths at its base SHA, including tests added by earlier slices. Replay uses the saved list. Independent QA verifies the refinement.
+
+- Yield after binding async workers or keep parent checks brief. Once core criteria appear met, run independent Mini QA (`role: "qa"`) before spending VM minutes on speculative polish.
+- Never use T3’s shared `preview_*` browser during a Mission. Run headless scripts or delegate playtesting to Boat or isolated Mini QA worktrees.
+- Reuse one scratch checkout under `~/.local/state/t3-thread-missions/<mission>/parent/`. Avoid duplicate `git archive` and `npm ci` copies. Stop dev servers and remove temporary checkouts promptly, before `complete` or exit.
+
 ## Checkpoints and evidence
 
 Install the matching Board and Relay changes first. A stop or deadline after a verified integration reports **Stopped with progress** after cleanup. The record keeps the original stop reason, QA verdict and remaining criteria. A seed alone does not qualify. Existing terminal records stay unchanged.
 
-New Boat allocations boot at approved main. The launcher records its sandbox ID before using the provider checkout to read the diff, materialize missing Git blobs and detach at the exact candidate. Verify the worker HEAD against the attempt base. Boat metadata still identifies the boot commit. If setup fails, inspect the reported stage and destroy or reconcile that same sandbox before replacing it. Never bypass origin, branch or SHA checks.
+New Boat allocations boot at approved main. The launcher records its sandbox ID before using the provider checkout to read the diff, materialize missing Git blobs and detach at the exact candidate. Checkout installs the EGL wrapper on fresh Linux Boat VMs with Chrome. Set `CHROME_BIN=/tmp/egl/chrome` directly. Verify the worker HEAD against the attempt base. Boat metadata still identifies the boot commit. If setup fails, inspect the reported stage and destroy or reconcile that same sandbox before replacing it. Never bypass origin, branch or SHA checks.
 
 Append `--compact` after the ID to limit output to active attempts, last attempt, checkpoint and budget. For screenshots use the [coordinator evidence protocol](skills/mission-coordinator/SKILL.md#evidence-protocol). Example stdin for `collect` during a working attempt follows.
 
