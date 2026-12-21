@@ -203,7 +203,8 @@ function reserve(s, x, now) {
 export function transition(s, op, x, now = Date.now()) {
   const a = s.attempts.find((t) => t.id === x.id);
   const vm = a?.vm;
-  const open = !s.stop && now < Date.parse(s.card.deadline) && !["paused", "blocked"].includes(s.phase);
+  const timely = !s.stop && now < Date.parse(s.card.deadline);
+  const open = timely && !["paused", "blocked"].includes(s.phase);
   check(!s.terminal);
   switch (op) {
     case "baseline":
@@ -277,8 +278,14 @@ export function transition(s, op, x, now = Date.now()) {
       (a.receipts ??= []).push(x.receipt);
       break;
     case "return":
-      check(open && a.state === "working" && a.generation === s.generation);
+      // Finished work can settle while paused or blocked. A live VM can also replace a returned commit.
+      check(
+        timely &&
+          a.generation === s.generation &&
+          (a.state === "working" || (a.state === "returned" && held(a) && sha(x.worker))),
+      );
       evidence(a, x);
+      delete a.lastReject;
       if (a.role === "hill") score(s, a, x);
       if (a.role === "qa") {
         check(
@@ -311,28 +318,42 @@ export function transition(s, op, x, now = Date.now()) {
               (paths(x.testContractChanges) && x.testContractChanges.every((p) => a.paths.some((q) => within(p, q))))),
           "testContractChanges must name exact files within the attempt paths",
         );
-        if (x.testContractChanges.length) a.testContractChanges = [...x.testContractChanges];
       }
+      // Each integrate states its own exemptions. Replay uses this saved list.
+      delete a.testContractChanges;
+      if (x.testContractChanges?.length) a.testContractChanges = [...x.testContractChanges];
       a.expected = s.candidate;
       a.state = "integrating";
+      break;
+    case "reject":
+      check(a.state === "integrating" && a.expected === s.candidate && note(x.reject?.verdict));
+      a.state = "returned";
+      a.lastReject = x.reject;
       break;
     case "landed":
       check(a.state === "integrating" && a.expected === s.candidate && sha(x.sha));
       a.state = "integrated";
+      delete a.lastReject;
       s.candidate = a.landed = x.sha;
       if (a.score) s.scores[a.objective] = a.score;
       delete s.review;
       break;
-    case "fail":
+    case "fail": {
+      const settled = x.task === a.task && x.settled === true;
+      // After a stop, a Boat worker cannot act once its VM is gone. No parent has to confirm it.
+      const orphaned = s.stop && vm?.state === "gone";
       check(
         live(a) &&
           note(x.reason) &&
-          !["allocating", "integrating", "dispatching"].includes(a.state) &&
-          (a.state !== "working" || (x.task === a.task && x.settled === true)),
+          (["ready", "returned"].includes(a.state) ||
+            (a.state === "working" && settled) ||
+            (["dispatching", "working"].includes(a.state) && orphaned) ||
+            (s.abandoned && !held(a))),
       );
       a.state = "failed";
       a.reason = x.reason;
       break;
+    }
     case "retry-destroy":
       check(vm.state === "destroying" && x.confirmedIdle === true);
       break;
@@ -343,7 +364,8 @@ export function transition(s, op, x, now = Date.now()) {
     case "settle":
       check(vm.state === "destroying");
       vm.state = "gone";
-      vm.charged ??= Math.max(1, Math.ceil((now - vm.started) / 60000));
+      // The provider parks the VM at its TTL, however late cleanup is confirmed.
+      vm.charged ??= Math.min(vm.ttl, Math.max(1, Math.ceil((now - vm.started) / 60000)));
       if (["ready", "allocating"].includes(a.state)) a.state = "failed";
       break;
     case "pause":
@@ -366,6 +388,11 @@ export function transition(s, op, x, now = Date.now()) {
       check(now >= Date.parse(s.card.deadline));
       s.stop ??= "incomplete";
       break;
+    case "abandon":
+      check(x.confirmedOperator === true && note(x.reason));
+      s.abandoned ??= { reason: x.reason, at: now, stop: s.stop };
+      s.stop = "cancelled";
+      break;
     case "complete":
       check(
         open &&
@@ -381,7 +408,14 @@ export function transition(s, op, x, now = Date.now()) {
       s.wake = now;
       break;
     case "takeover":
-      check(!s.stop && label(x.parent) && !s.parents.includes(x.parent) && !s.attempts.some(live));
+      // An operator can replace a dead parent early. The new generation fences live attempts,
+      // so the new parent can only settle them, never dispatch, return or integrate them.
+      check(
+        !s.stop &&
+          label(x.parent) &&
+          !s.parents.includes(x.parent) &&
+          (x.confirmedOperator === true || !s.attempts.some(live)),
+      );
       s.generation++;
       s.parent = x.parent;
       s.parents.push(x.parent);

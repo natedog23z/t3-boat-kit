@@ -120,7 +120,7 @@ chmod 600 ~/.config/t3-workflow/local.json
 /opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs
 ```
 
-`sync.mjs` checks for active work first (Boat sandboxes and running, waiting or paused T3 workflow runs), copies all four [manifest workflows](./workflows/manifest.json) into `~/.t3/workflows/` (T3 hot-reloads that folder; your own workflows there are never touched), symlinks each `skills/<name>` into `~/.agents/skills`, `~/.claude/skills` and `~/.codex/skills` (an existing non-symlink is reported `skipped`, never replaced), and reports drift for `t3boat`, `t3-relay` and `t3-board` (all `missing` until Pillars 2, 4 and 5). Verify:
+`sync.mjs` checks for active work first (Boat sandboxes, running, waiting or paused T3 workflow runs and unfinished thread-native Missions), copies all four [manifest workflows](./workflows/manifest.json) into `~/.t3/workflows/` (T3 hot-reloads that folder; your own workflows there are never touched), symlinks each `skills/<name>` into `~/.agents/skills`, `~/.claude/skills` and `~/.codex/skills` (an existing non-symlink is reported `skipped`, never replaced), and reports drift for `t3boat`, `t3-relay` and `t3-board` (all `missing` until Pillars 2, 4 and 5). Verify:
 
 ```bash
 ls -l "${T3CODE_WORKFLOWS:-$HOME/.t3/workflows}"/{run-epic,run-swarm,sync-upstream,save-queue}.ts   # all four, mode 644

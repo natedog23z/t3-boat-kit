@@ -1,6 +1,6 @@
 # Update Runbook (`t3-boat-kit`)
 
-**The one command:** on the always-on Mac, with no active or paused workflow and no Boat VM:
+**The one command:** on the always-on Mac, with no active or paused workflow, no unfinished thread-native Mission and no Boat VM:
 
 ```bash
 /opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --channel stable --all
@@ -49,7 +49,7 @@ cd ~/t3-workflow/repos/t3-boat-kit
 ```
 
 What it does, in order:
-1. **Active-work gate (automatic).** It refuses (exit `1`) while any Boat sandbox exists (`~/t3boat-run/run-mcp.sh list`) or any T3 workflow run is `running`, `waiting` or `paused` (`t3 workflow list --status <s> --json`), and a check that errors fails closed. `--force` skips the gate: manual emergencies only.
+1. **Active-work gate (automatic).** It refuses (exit `1`) while any Boat sandbox exists (`~/t3boat-run/run-mcp.sh list`) or any T3 workflow run is `running`, `waiting` or `paused` (`t3 workflow list --status <s> --json`), or any [thread-native Mission](./THREAD-MISSION.md) is not terminal (read-only query of `~/.local/state/t3-thread-missions/missions.db`), and a check that errors fails closed. `--force` skips the gate: manual emergencies only.
 2. **Git.** Refuses a dirty checkout, fetches `origin`, and detaches at the given SHA or tag (or the latest numeric release tag / `origin/main` with `--channel`).
 3. **Workflows.** Copies `workflows/*.ts` into `~/.t3/workflows/` (atomic temp file + rename, mode `0644`). If T3 uses a custom directory, set `T3CODE_WORKFLOWS` to the same path for sync and `--check-only`. T3 Code hot-reloads that folder without a restart. Your own workflows there are never touched.
 4. **Skills.** Symlinks each `skills/<name>` into `~/.agents/skills`, `~/.claude/skills` and `~/.codex/skills`; an existing non-symlink is reported `skipped`, never replaced.
@@ -73,7 +73,7 @@ Preview #40 on the T3 host with `node scripts/prune-host.mjs --dry-run --json`. 
 - Under `~/t3-refinery/<owner>/<repo>/`, the script skips active run IDs and live locks. It skips any candidate containing symlinks. Use `--worktrees-dir` and `--refinery-dir` only for dedicated roots.
 - The script checks `t3 workflow list` and reads T3's local v2 SQLite state across projects. Unsettled or busy threads protect their paths. Any running, waiting or paused workflow holds all worktrees because the CLI omits their paths. Failed inspection stops cleanup. Only an explicit standalone `--include-caches` also removes old temporary files in `~/.npm/_cacache/tmp`.
 
-For daily cleanup, preview the plist with `scripts/install-sync-agent.sh --prune --dry-run`, then reinstall with `--prune` and your usual schedule and channel. Reinstall without `--prune` to disable cleanup. `sync.mjs --prune` requires both Boat and workflow checks to confirm idle before pruning, honors `--dry-run` and rejects `--force`. Workflow preflight never runs cleanup.
+For daily cleanup, preview the plist with `scripts/install-sync-agent.sh --prune --dry-run`, then reinstall with `--prune` and your usual schedule and channel. Reinstall without `--prune` to disable cleanup. `sync.mjs --prune` requires the Boat, workflow and native Mission checks to confirm idle before pruning, honors `--dry-run` and rejects `--force`. Workflow preflight never runs cleanup.
 
 ## 3. Verify
 

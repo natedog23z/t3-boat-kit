@@ -10,9 +10,12 @@
 //   1. Active-work gate (skipped only with --force). Boat sandboxes: `<home>/t3boat-run/run-mcp.sh list`
 //      (JSON `sandboxes`), when that file exists. T3 workflows: `t3 workflow list --status
 //      running|waiting|paused --json`, when a t3 binary is found (a paused run resumes on the version it
-//      started with, so it blocks a reload too). Any non-empty list blocks. A check that errors fails closed.
-//      Test overrides: T3_KIT_SYNC_BOAT_CHECK_CMD (run as-is) and T3_KIT_SYNC_WORKFLOW_CHECK_CMD
-//      (run with `--status <running|waiting|paused> --json` appended), both through `sh -c`.
+//      started with, so it blocks a reload too). Thread-native Missions: non-terminal records in
+//      <home>/.local/state/t3-thread-missions/missions.db, read-only, when that file exists.
+//      Any non-empty list blocks. A check that errors fails closed.
+//      Test overrides: T3_KIT_SYNC_BOAT_CHECK_CMD (run as-is), T3_KIT_SYNC_WORKFLOW_CHECK_CMD
+//      (run with `--status <running|waiting|paused> --json` appended) and
+//      T3_KIT_SYNC_NATIVE_MISSION_CHECK_CMD (prints a JSON array of Mission IDs), all through `sh -c`.
 //   2. Git (only with --channel or --ref): refuses a dirty checkout, fetches origin, and detaches at the
 //      latest numeric v* release tag (stable), origin/main (main) or the given tag / SHA. --skip-git (the default) syncs
 //      the checkout as it is.
@@ -34,7 +37,8 @@
 //      replaces launchctl (args <label> <plist>).
 //
 // --check-only skips all of the above and changes nothing (no gate, no fetch, no writes): it reports the
-// kit's SHA, exact tag and release, each workflow's installed state and version, and companion repo drift.
+// kit's SHA, exact tag and release, each workflow's installed state and version, companion repo drift and
+// active thread-native Missions (informational there).
 // --json includes kitCheckUpdates, ready to pass to the kit_check_updates MCP tool.
 //
 // Exit codes: 0 synced (or --dry-run, --check-only, or --if-idle with active work), 1 active work or a
@@ -70,9 +74,10 @@ const COMPANION_NEXT_ACTIONS = {
 const USAGE = `Usage: node scripts/sync.mjs [options]
 
   --dry-run              print planned actions; change nothing
-  --if-idle              exit 0 (not 1) when active T3 workflows or Boat sandboxes block the sync
+  --if-idle              exit 0 (not 1) when active T3 workflows, Boat sandboxes or thread-native
+                         Missions block the sync
   --force                skip the active-work gate (manual or emergency use only)
-  --prune                prune finished worktrees and Refinery runs only after both checks confirm idle
+  --prune                prune finished worktrees and Refinery runs only after all checks confirm idle
   --all                  also move drifted companion repos (t3boat, t3-relay, t3-board) to their
                          versions.json pins: install, test, roll back on failure, restart t3-relay
   --no-restart           with --all: do not restart the t3-relay LaunchAgent
@@ -225,6 +230,39 @@ function checkWorkflows(home) {
     return { status: "error", detail, active: [] };
   }
   return { status: active.length ? "active" : "idle", detail: `${active.length} run(s)`, active };
+}
+
+// Missions run this checkout's command and skill, so an update must wait until they are terminal.
+function checkNativeMissions(home) {
+  const override = process.env.T3_KIT_SYNC_NATIVE_MISSION_CHECK_CMD;
+  try {
+    let active;
+    if (override) {
+      const r = run("sh", ["-c", override]);
+      if (!r.ok) throw new Error(failText(r));
+      active = parseJsonLoose(r.stdout);
+      if (!Array.isArray(active)) throw new Error("expected a JSON array");
+      active = active.map(String);
+    } else {
+      const file = path.join(home, ".local/state/t3-thread-missions/missions.db");
+      // Absent is idle. Any other stat error throws and fails closed.
+      if (!fs.statSync(file, { throwIfNoEntry: false })) return { status: "idle", detail: "no Mission database", active: [] };
+      const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+      const db = new DatabaseSync(file, { readOnly: true });
+      try {
+        db.exec("PRAGMA busy_timeout=5000");
+        active = db
+          .prepare("SELECT id FROM missions WHERE coalesce(json_extract(record,'$.terminal'),0)=0 ORDER BY id")
+          .all()
+          .map((row) => row.id);
+      } finally {
+        db.close();
+      }
+    }
+    return { status: active.length ? "active" : "idle", detail: `${active.length} Mission(s)`, active };
+  } catch (err) {
+    return { status: "error", detail: `native Mission check failed: ${err.message}`, active: [] };
+  }
 }
 
 function pruneHost(opts) {
@@ -668,6 +706,8 @@ function printText(summary) {
       const tail = d.status === "needs-update" ? ` installed ${d.installed}, versions.json ${d.pinned}` : "";
       out.push(`drift ${d.repo}: ${d.status}${tail}`);
     }
+    const n = summary.nativeMissions;
+    if (n) out.push(`native Missions: ${n.status} (${n.detail})${n.active.length ? ` ${n.active.join(", ")}` : ""}`);
     for (const w of summary.warnings) out.push(`warning: ${w}`);
     if (summary.message) out.push(summary.message);
     out.push(`result: ${summary.result}`);
@@ -677,8 +717,8 @@ function printText(summary) {
   out.push(`t3-boat-kit sync${summary.dryRun ? " (dry run)" : ""}: kit ${summary.kitDir} -> home ${summary.home}`);
   const g = summary.gate;
   if (g.forced) out.push("gate: skipped (--force)");
-  else out.push(`gate: boat ${g.boat.status} (${g.boat.detail}); workflows ${g.workflows.status} (${g.workflows.detail})`);
-  for (const a of [...(g.boat?.active ?? []), ...(g.workflows?.active ?? [])]) out.push(`  active: ${a}`);
+  else out.push(`gate: boat ${g.boat.status} (${g.boat.detail}); workflows ${g.workflows.status} (${g.workflows.detail}); native Missions ${g.nativeMissions.status} (${g.nativeMissions.detail})`);
+  for (const a of [g.boat, g.workflows, g.nativeMissions].flatMap((c) => c?.active ?? [])) out.push(`  active: ${a}`);
   if (summary.message) out.push(summary.message);
   if (summary.prune) {
     const p = summary.prune;
@@ -721,7 +761,7 @@ function main() {
     home: opts.home,
     dryRun: opts.dryRun,
     blocked: false,
-    gate: { forced: opts.force, boat: null, workflows: null },
+    gate: { forced: opts.force, boat: null, workflows: null, nativeMissions: null },
     git: null,
     workflows: [],
     skills: [],
@@ -745,6 +785,7 @@ function main() {
     try {
       Object.assign(report, checkOnly(opts, report.warnings));
       report.drift = driftReport(opts, report.warnings);
+      report.nativeMissions = checkNativeMissions(opts.home);
       if (opts.json) report.kitCheckUpdates = kitCheckUpdates(report);
     } catch (err) {
       Object.assign(report, { message: `check failed: ${err.message}`, result: "error", exitCode: 2 });
@@ -757,7 +798,8 @@ function main() {
   if (!opts.force) {
     summary.gate.boat = checkBoat(opts.home);
     summary.gate.workflows = checkWorkflows(opts.home);
-    const checks = [summary.gate.boat, summary.gate.workflows];
+    summary.gate.nativeMissions = checkNativeMissions(opts.home);
+    const checks = [summary.gate.boat, summary.gate.workflows, summary.gate.nativeMissions];
     const errored = checks.filter((c) => c.status === "error" || (opts.prune && c.status === "skipped"));
     const active = checks.some((c) => c.status === "active");
     if (errored.length > 0) {
@@ -768,8 +810,8 @@ function main() {
     } else if (active) {
       summary.blocked = true;
       summary.message = opts.dryRun
-        ? "active T3 workflows or Boat sandboxes found: a real run would not sync now."
-        : "active T3 workflows or Boat sandboxes found; not syncing. Rerun when idle (or --force).";
+        ? "active T3 workflows, Boat sandboxes or thread-native Missions found: a real run would not sync now."
+        : "active T3 workflows, Boat sandboxes or thread-native Missions found; not syncing. Rerun when idle (or --force).";
       if (!opts.dryRun) return opts.ifIdle ? finish(0, "skipped-active-work") : finish(1, "blocked-active-work");
     }
   }

@@ -89,12 +89,41 @@ function guard(s, replay = false) {
 function refinery(action, opts) {
   const path = join(dir, id + "-refinery.json");
   writeFileSync(path, JSON.stringify({ repoDir: repo, verifyCmd, ...opts }));
-  const out = JSON.parse(
+  return JSON.parse(
     command(process.execPath, [join(import.meta.dirname, "refinery-land.mjs"), action, "--input", path]),
   );
-  check(out.ok, out.verdict);
-  return out;
 }
+// Bounded private diagnostics, enough to repair or retry without rerunning Refinery.
+function rejection(out) {
+  const text = (v, n) => (v ? String(v).trim().slice(-n) : undefined);
+  const violations = out.violations ?? [];
+  const files = out.files ?? out.conflictedFiles;
+  return {
+    verdict: out.verdict,
+    reason: text(out.reason, 200),
+    violations: violations.slice(0, 8).map((v) => ({
+      code: v.code,
+      path: text(v.path, 300),
+      message: text(v.message, 300),
+      detail: text(v.detail, 600),
+    })),
+    omitted: violations.length > 8 ? violations.length - 8 : undefined,
+    files: files?.slice(0, 20),
+    failingCommand: text(out.failingCommand, 300),
+    detail: text(out.detail || out.stderrTail || out.stdoutTail, 1500),
+  };
+}
+const describe = (r) =>
+  [
+    r.verdict + (r.reason && r.reason !== r.verdict ? ` (${r.reason})` : ""),
+    ...r.violations.map((v) => [v.message ?? v.code, v.detail].filter(Boolean).join("\n")),
+    r.omitted && `${r.omitted} more violations`,
+    r.files?.length && "files: " + r.files.join(", "),
+    r.failingCommand && "failing command: " + r.failingCommand,
+    r.detail,
+  ]
+    .filter(Boolean)
+    .join("\n");
 function baseline(s) {
   const c = s.card,
     sha = c.seed?.sha ?? c.start;
@@ -112,7 +141,8 @@ function baseline(s) {
         "seed outside scope",
       );
   }
-  refinery("verify-baseline", { sha });
+  const out = refinery("verify-baseline", { sha });
+  check(out.ok, out.verdict);
   guard(s, true);
   check(Date.now() < Date.parse(c.deadline));
   const ref = "refs/heads/" + s.ref;
@@ -136,8 +166,22 @@ function integrate(s, a) {
     allowlist: a.paths,
     testContractChanges: a.testContractChanges,
   });
-  check(tip(s.ref) === out.candidateSha);
-  return out.candidateSha;
+  if (out.ok) check(tip(s.ref) === out.candidateSha);
+  return out;
+}
+// The remote candidate only when it is exactly this attempt's landing.
+function landing(s, a) {
+  if (!tip(s.ref)) return;
+  git("fetch", "--no-tags", "origin", "refs/heads/" + s.ref);
+  const sha = git("rev-parse", "FETCH_HEAD");
+  const lines = git("log", "-1", "--format=%B", sha).split("\n");
+  if (
+    git("show", "-s", "--format=%P", sha) === a.expected &&
+    ["Swarm-Run: " + id, "Swarm-Slice: " + a.id, "Swarm-Worker-Sha: " + a.worker].every((line) =>
+      lines.includes(line),
+    )
+  )
+    return sha;
 }
 function connected(env) {
   return t3("environment", "list").some((e) => (e.environmentId ?? e.id) === env);
@@ -146,9 +190,30 @@ function confirmGone(vm) {
   const list = boat("list");
   check(
     !list.sandboxes.some((b) => b.sandboxId === vm.sandbox) &&
-      !list.untracked.length &&
+      // Other machines own unrelated entries. Match the ID anywhere, whatever shape an entry has.
+      Array.isArray(list.untracked) &&
+      !JSON.stringify(list.untracked).includes(vm.sandbox) &&
       !connected(vm.environment),
     "cleanup pending",
+  );
+}
+// A create without a receipt. Any untracked VM could be ours until its TTL has parked it,
+// allowing 15 minutes for a slow create command.
+function confirmNeverCreated(s, a) {
+  const list = boat("list");
+  const matches = list.sandboxes.filter(
+    (b) =>
+      b.ref === (a.vm.bootRef ?? s.ref) &&
+      b.repo === s.card.repo &&
+      Date.parse(b.createdAt) >= a.vm.started - 1000 &&
+      !s.attempts.some((t) => t.vm?.sandbox === b.sandboxId),
+  );
+  check(
+    !a.vm.sandbox &&
+      !matches.length &&
+      (!list.untracked.length || Date.now() >= a.vm.started + (a.vm.ttl + 15) * 60000),
+    "possible orphan VM, inspect and destroy it first: " +
+      JSON.stringify([...matches.map((b) => b.sandboxId), ...list.untracked]),
   );
 }
 function idle(t) {
@@ -179,7 +244,10 @@ function run() {
     });
   }
   check(s, "unknown mission");
-  if (op !== "tick")
+  // The owner's exit when the parent thread is dead. Never a shortcut for a live parent or a child.
+  const operator = ["abandon", "takeover"].includes(op) && x.confirmedOperator === true;
+  check(op !== "abandon" || operator, "abandon needs confirmedOperator=true and a reason");
+  if (op !== "tick" && !operator)
     check(
       parent === s.parent && x.generation === s.generation && x.revision === s.revision,
       "stale owner or revision",
@@ -201,7 +269,7 @@ function run() {
       return current;
     });
   };
-  const attempt = () => s.attempts.find((t) => t.id === x.id);
+  const attempt = (which = x.id) => s.attempts.find((t) => t.id === which);
   function destroy(a, confirmed = false) {
     if (!confirmed) {
       apply("destroy", { id: a.id });
@@ -209,6 +277,40 @@ function run() {
     }
     confirmGone(a.vm);
     apply("settle", { id: a.id });
+  }
+  // Operator only. Safe to repeat after any interruption.
+  function retire(a) {
+    if (held(a) && !a.vm.sandbox) {
+      confirmNeverCreated(s, a);
+      apply("resolve", { id: a.id, confirmedAbsent: true, reason: x.reason });
+    } else if (held(a)) {
+      if (a.vm.state !== "destroying") apply("destroy", { id: a.id });
+      try {
+        confirmGone(a.vm);
+      } catch {
+        boat("destroy", a.vm.sandbox);
+        confirmGone(a.vm);
+      }
+      apply("settle", { id: a.id });
+    }
+    if (attempt(a.id).state === "integrating") {
+      const sha = landing(s, a);
+      if (sha) apply("landed", { id: a.id, sha });
+    }
+    if (live(attempt(a.id))) apply("fail", { id: a.id, reason: x.reason });
+  }
+  if (op === "abandon") {
+    if (s.terminal) return s;
+    apply(op);
+    for (const a of s.attempts.filter((t) => live(t) || held(t))) {
+      try {
+        retire(a);
+      } catch (e) {
+        console.error("cleanup unresolved", a.id, e.message);
+      }
+    }
+    check(s.terminal, "stop recorded, cleanup pending. Resolve the attempts above, then repeat abandon");
+    return s;
   }
   if (op === "tick" || op === "stop") {
     if (s.terminal) return s;
@@ -223,7 +325,11 @@ function run() {
             console.error("cleanup unresolved", a.id);
           }
         }
-        if (["ready", "returned"].includes(store.get(id).attempts.find((b) => b.id === a.id).state))
+        const { state, vm } = attempt(a.id);
+        if (
+          ["ready", "returned"].includes(state) ||
+          (["dispatching", "working"].includes(state) && vm?.state === "gone")
+        )
           apply("fail", { id: a.id, reason: "stopped" });
       }
     } else if (
@@ -322,24 +428,29 @@ function run() {
     return { receipt, revision: s.revision, generation: s.generation };
   } else if (op === "integrate" || op === "replay") {
     if (op === "integrate") apply(op);
-    check(attempt().state === "integrating");
+    const a = attempt();
+    check(
+      a.state === "integrating",
+      `${a.id} is ${a.state}, nothing to replay` + (a.lastReject ? ". Last rejection: " + describe(a.lastReject) : ""),
+    );
     if (s.stop || ["paused", "blocked"].includes(s.phase) || Date.now() >= Date.parse(s.card.deadline)) {
-      const a = attempt();
-      const ref = "refs/heads/" + s.ref;
-      git("fetch", "--no-tags", "origin", ref);
-      const sha = git("rev-parse", "FETCH_HEAD");
-      const lines = git("log", "-1", "--format=%B", sha).split("\n");
-      check(
-        git("show", "-s", "--format=%P", sha) === a.expected &&
-          ["Swarm-Run: " + id, "Swarm-Slice: " + a.id, "Swarm-Worker-Sha: " + a.worker].every((line) =>
-            lines.includes(line),
-          ),
-        "no matching remote landing",
-      );
+      const sha = landing(s, a);
+      check(sha, "no matching remote landing");
       apply("landed", { id: a.id, sha });
       return s;
     }
-    apply("landed", { id: x.id, sha: integrate(s, attempt()) });
+    const out = integrate(s, a);
+    if (!out.ok) {
+      const reject = rejection(out);
+      check(tip(s.ref) === a.expected, describe(reject) + "\nCandidate moved. Reconcile before retry.");
+      apply("reject", { id: a.id, reject });
+      throw new Error(
+        describe(reject) +
+          `\n${a.id} is returned and the candidate is unchanged. Read report for the new revision, then retry integrate, ` +
+          "return a fixed commit from the live VM, or fail it.",
+      );
+    }
+    apply("landed", { id: a.id, sha: out.candidateSha });
   } else if (op === "retry-destroy") {
     const a = attempt();
     check(
@@ -377,19 +488,14 @@ function run() {
               .split("\n")
               .some((l) => l.endsWith(" refs/heads/" + s.ref) && !l.startsWith(a.expected)),
         );
-      if (a.state === "allocating") {
-        const list = boat("list");
-        check(
-          !a.vm.sandbox &&
-            !list.untracked.length &&
-            !list.sandboxes.some(
-              (b) =>
-                b.ref === (a.vm.bootRef ?? s.ref) &&
-                b.repo === s.card.repo &&
-                Date.parse(b.createdAt) >= a.vm.started - 1000,
-            ),
-        );
-      }
+      if (a.state === "allocating") confirmNeverCreated(s, a);
+    }
+    if (op === "return" && x.worker && attempt()?.branch) {
+      const pushed = tip(attempt().branch);
+      check(
+        pushed === x.worker,
+        `${attempt().branch} is at ${pushed || "no commit"} on origin, not ${x.worker}. Push it, then return again`,
+      );
     }
     apply(op);
     if (op === "return" || op === "fail") {
@@ -423,6 +529,7 @@ try {
         child: t.child,
         vm: t.vm,
         receipt: t.receipts?.at(-1),
+        lastReject: t.lastReject,
       }));
     console.log(
       JSON.stringify({
