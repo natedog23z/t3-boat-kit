@@ -177,10 +177,9 @@ test("quiet parent wakes once, pause and expiry prevent dispatch", () => {
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 
-test("CLI and Refinery reject undeclared changes to inherited tests, including on replay", () => runCli(false));
-test("CLI and Refinery integrate a declared test refinement without trunk writes", () => runCli(true));
-
-function runCli(declared) {
+// A real local bare origin, the real CLI and Refinery, and fake t3 and Boat commands.
+// Boat inventory comes from inventory.json. Presence of the linked file is a connected environment.
+function cliFixture(t) {
   const home = mkdtempSync(join(tmpdir(), "native-cli-"));
   const repo = join(home, "Projects/game-lab");
   const remote = join(home, "origin.git");
@@ -201,135 +200,390 @@ function runCli(declared) {
   const git = (...args) =>
     execFileSync("git", args, { env, cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   let s;
-  function cmd(op, fields = {}) {
+  function cmd(op, fields = {}, extra = {}, id = "pilot") {
     const input = JSON.stringify({ revision: s?.revision, generation: s?.generation, ...fields });
     s = JSON.parse(
-      execFileSync(process.execPath, [script, op, "pilot"], { env, cwd: repo, input, encoding: "utf8", stdio: "pipe" }),
+      execFileSync(process.execPath, [script, op, id], {
+        env: { ...env, ...extra }, cwd: repo, input, encoding: "utf8", stdio: "pipe",
+      }),
     );
+    return s;
   }
-  try {
-    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
-    write(
-      "git",
-      `#!/bin/sh
+  t.after(() => rmSync(home, { recursive: true }));
+  const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  write(
+    "git",
+    `#!/bin/sh
 if [ "$3 $4" = "remote get-url" ]; then echo https://github.com/natedog23z/game-lab.git; exit; fi
 exec "${realGit}" "$@"
 `,
-    );
-    write(
-      "t3",
-      `#!/bin/sh
+  );
+  write(
+    "t3",
+    `#!/bin/sh
 case "$1 $2" in
 "thread show") echo '{"thread":{"projectId":"game"}}';;
 "thread configure") echo '{"instanceId":"codex","model":"gpt-6.3-astra","options":{"reasoningEffort":"persistent"}}';;
 "environment list") if test -f "$HOME/linked"; then echo '[{"environmentId":"env"}]'; else echo '[]'; fi;;
 *) echo '[]';;
 esac`,
-    );
-    write(
-      "t3boat-run/run-mcp.sh",
-      `#!/bin/sh
+  );
+  write(
+    "t3boat-run/run-mcp.sh",
+    `#!/bin/sh
 case "$1" in
 create) touch "$HOME/linked"
 node -e 'console.log(JSON.stringify({repo:"natedog23z/game-lab",ref:process.argv[1],expectedSha:process.argv[2],headSha:process.argv[2],phase:"ready",projectId:"p",environmentId:"env",sandboxId:"s"+process.pid,ttlMinutes:5,maxTtlMinutes:5,createdAt:new Date(),expiresAt:new Date(Date.now()+300000)}))' "$5" "$7";;
 exec) node -e 'console.log(JSON.stringify({exitCode:0,stdout:process.argv[1]}))' "$(git ls-remote origin refs/heads/t3-thread/pilot/candidate | cut -f1)";;
-destroy) rm "$HOME/linked"; echo '{}';;
-list) echo '{"sandboxes":[],"untracked":[]}';;
+destroy) echo "$2" >> "$HOME/destroyed"; rm "$HOME/linked"; echo '{}';;
+list) if test -f "$HOME/inventory.json"; then cat "$HOME/inventory.json"; else echo '{"sandboxes":[],"untracked":[]}'; fi;;
 *) exit 1;;
 esac`,
-    );
-    git("init", "-b", "main");
-    git("init", "--bare", remote);
-    git("remote", "add", "origin", remote);
-    mkdirSync(join(repo, "games"));
-    writeFileSync(join(repo, "games/x"), "one");
-    writeFileSync(
-      join(repo, "package.json"),
-      JSON.stringify({ name: "fixture", version: "1.0.0", scripts: { check: "node --test", build: "exit 0" } }),
-    );
-    writeFileSync(join(repo, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: {} }));
-    git("add", ".");
-    git("commit", "-m", "initial");
-    const old = git("rev-parse", "HEAD");
-    git("commit", "--allow-empty", "-m", "start");
-    git("push", "-u", "origin", "main");
-    const start = git("rev-parse", "HEAD");
-    const launch = { card: { ...card, start, deadline: new Date(Date.now() + 3600000).toISOString() } };
-    const reserve = { role: "code", goal: "fix", paths: ["games"], ttl: 5 };
-    function rejectsCheckout(op, fields, branch, sha) {
-      assert.throws(() => cmd(op, fields), (e) => {
-        assert.ok(e.stderr.includes(`${branch} at ${sha}, expected main at ${start}`));
-        assert.ok(e.stderr.includes("git -C ~/Projects/game-lab switch main && git -C ~/Projects/game-lab pull --ff-only"));
-        return true;
-      });
-    }
-    git("switch", "-c", "feature");
-    rejectsCheckout("claim", launch, "feature", start);
-    git("switch", "main");
-    cmd("claim", launch);
-    git("reset", "--soft", old);
-    rejectsCheckout("baseline", {}, "main", old);
-    git("pull", "--ff-only");
-    cmd("baseline");
-    git("switch", "--detach", start);
-    rejectsCheckout("reserve", reserve, "detached HEAD", start);
-    git("switch", "main");
-
-    const file = "games/session.test.cjs";
-    function slice(value) {
-      cmd("reserve", reserve);
-      const a = s.attempts.at(-1);
-      const { id, request, base, model, effort } = a;
-      const task = "task" + id;
-      cmd("dispatch", { id });
-      cmd("bind", { id, task, child: "child" + id, request });
-      git("switch", "-c", a.branch, base);
-      writeFileSync(join(repo, "games/x"), value);
-      writeFileSync(join(repo, file), `require("node:assert/strict").equal(require("node:fs").readFileSync("games/x", "utf8"), "${value}");\n`);
-      git("add", "games");
-      git("commit", "-m", id);
-      git("push", "origin", a.branch);
-      const worker = git("rev-parse", "HEAD");
-      git("switch", "main");
-      cmd("return", { id, worker, proof: "receipt", task, model, effort, base });
-      cmd("destroy", { id });
-    }
-    slice("two");
-    cmd("integrate", { id: "a1" });
-    const first = s.candidate;
-    assert.equal(git("show", first + ":games/x"), "two");
-    slice("three");
-    const change = { id: "a2", testContractChanges: [file] };
-    assert.throws(() => cmd("integrate", { id: "a2", testContractChanges: ["games"] }), /exact files/);
-    if (!declared) {
-      assert.throws(() => cmd("integrate", { id: "a2" }), /test-integrity-reject/);
-      cmd("report");
-      assert.equal(s.candidate, first);
-      assert.throws(() => cmd("replay", change), /test-integrity-reject/);
-      assert.equal(git("ls-remote", "origin", "refs/heads/" + s.ref).split(/\s/)[0], first);
-      return;
-    }
-    cmd("integrate", change);
-    cmd("report");
-    assert.deepEqual(s.attempts[1].testContractChanges, [file]);
-    assert.equal(s.attempts[1].state, "integrated");
-    const summary = JSON.parse(
-      execFileSync(process.execPath, [script, "report", "pilot", "--compact"], {
-        env,
-        cwd: repo,
-        encoding: "utf8",
-      }),
-    );
-    assert.equal(summary.candidate, s.candidate);
-    assert.equal(summary.attempts[0].proof, undefined);
-    assert.equal(summary.card, undefined);
-    assert.equal(git("show", s.candidate + ":games/x"), "three");
-    assert.equal(git("ls-remote", "origin", "refs/heads/main").split(/\s/)[0], start);
-    assert.equal(s.budget.reserved, 0);
-  } finally {
-    rmSync(home, { recursive: true });
+  );
+  git("init", "-b", "main");
+  git("init", "--bare", remote);
+  git("remote", "add", "origin", remote);
+  mkdirSync(join(repo, "games"));
+  writeFileSync(join(repo, "games/x"), "one");
+  writeFileSync(
+    join(repo, "package.json"),
+    JSON.stringify({ name: "fixture", version: "1.0.0", scripts: { check: "node --test", build: "exit 0" } }),
+  );
+  writeFileSync(join(repo, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: {} }));
+  git("add", ".");
+  git("commit", "-m", "initial");
+  git("commit", "--allow-empty", "-m", "start");
+  git("push", "-u", "origin", "main");
+  const start = git("rev-parse", "HEAD");
+  const launch = { card: { ...card, start, deadline: new Date(Date.now() + 3600000).toISOString() } };
+  const reserve = { role: "code", goal: "fix", paths: ["games"], ttl: 5 };
+  // Reserve and bind one worker, leaving it working on a live VM.
+  function work(fields = reserve) {
+    cmd("reserve", fields);
+    const { id, request, vm } = s.attempts.at(-1);
+    cmd("dispatch", { id });
+    cmd("bind", { id, task: "task" + id, child: "child" + id, request });
+    return { id, sandbox: vm?.sandbox };
   }
+  // Commit files on the worker branch and hand the exact commit back.
+  function handback(id, files, { push = true } = {}) {
+    const { branch, base, task, model, effort } = s.attempts.find((a) => a.id === id);
+    const exists = git("branch", "--list", branch);
+    git("switch", ...(exists ? [branch] : ["-c", branch, base]));
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(repo, name), text);
+    git("add", "games");
+    git("commit", "--allow-empty", "-m", id);
+    if (push) git("push", "origin", branch);
+    const worker = git("rev-parse", "HEAD");
+    git("switch", "main");
+    cmd("return", { id, worker, proof: "receipt", task, model, effort, base });
+    return worker;
+  }
+  // Rewrite the stored record to simulate elapsed time without waiting for it.
+  function rewind(fn) {
+    const db = new Store(join(home, ".local/state/t3-thread-missions/missions.db"));
+    const record = db.get("pilot");
+    fn(record);
+    db.db.prepare("UPDATE missions SET record=? WHERE id='pilot'").run(JSON.stringify(record));
+    db.db.close();
+  }
+  const inventory = (list) => writeFileSync(join(home, "inventory.json"), JSON.stringify(list));
+  const failure = (fn) => {
+    try {
+      fn();
+    } catch (e) {
+      return e.stderr;
+    }
+    assert.fail("command should fail");
+  };
+  return {
+    home, env, repo, script, git, start, launch, reserve, cmd, work, handback, rewind, inventory, failure,
+    get s() { return s; },
+    originTip: (ref) => git("ls-remote", "origin", "refs/heads/" + ref).split(/\s/)[0],
+  };
 }
+
+test("CLI rejects a wrong checkout, unpushed work and undeclared test changes, then lands a declared refinement", (t) => {
+  const f = cliFixture(t);
+  const { env, repo, script, git, start, launch, reserve, cmd, failure } = f;
+  const old = git("rev-parse", "HEAD^");
+  function rejectsCheckout(op, fields, branch, sha) {
+    assert.throws(() => cmd(op, fields), (e) => {
+      assert.ok(e.stderr.includes(`${branch} at ${sha}, expected main at ${start}`));
+      assert.ok(e.stderr.includes("git -C ~/Projects/game-lab switch main && git -C ~/Projects/game-lab pull --ff-only"));
+      return true;
+    });
+  }
+  git("switch", "-c", "feature");
+  rejectsCheckout("claim", launch, "feature", start);
+  git("switch", "main");
+  cmd("claim", launch);
+  git("reset", "--soft", old);
+  rejectsCheckout("baseline", {}, "main", old);
+  git("pull", "--ff-only");
+  cmd("baseline");
+  git("switch", "--detach", start);
+  rejectsCheckout("reserve", reserve, "detached HEAD", start);
+  git("switch", "main");
+
+  const file = "games/session.test.cjs";
+  const slice = (value) => ({
+    "games/x": value,
+    [file]: `require("node:assert/strict").equal(require("node:fs").readFileSync("games/x", "utf8"), "${value}");\n`,
+  });
+  const a1 = f.work().id;
+  assert.match(failure(() => f.handback(a1, slice("two"), { push: false })), /no commit on origin.*Push it/);
+  cmd("report");
+  assert.equal(f.s.attempts[0].state, "working");
+  f.handback(a1, slice("two"));
+  // Integrate first, then destroy.
+  cmd("integrate", { id: a1 });
+  cmd("destroy", { id: a1 });
+  const first = f.s.candidate;
+  assert.equal(git("show", first + ":games/x"), "two");
+
+  const a2 = f.work().id;
+  f.handback(a2, slice("three"));
+  assert.throws(() => cmd("integrate", { id: a2, testContractChanges: ["games"] }), /exact files/);
+  const error = failure(() => cmd("integrate", { id: a2 }));
+  assert.match(error, /test-integrity-reject \(base-test-replay-failed\)/);
+  assert.ok(error.includes("files: " + file) && error.includes("failing command: npm ci"), error);
+  cmd("report");
+  const rejected = f.s.attempts[1];
+  assert.equal(rejected.state, "returned");
+  assert.equal(rejected.lastReject.violations[0].code, "base-test-replay-failed");
+  assert.deepEqual(rejected.lastReject.files, [file]);
+  assert.ok(JSON.stringify(rejected.lastReject).length < 10000);
+  assert.equal(f.s.candidate, first);
+  assert.equal(f.originTip(f.s.ref), first);
+  // Replay is only for an unresolved integration, and never adds an exemption.
+  const change = { id: a2, testContractChanges: [file] };
+  assert.match(failure(() => cmd("replay", change)), /nothing to replay.*test-integrity-reject/);
+  cmd("integrate", change);
+  assert.deepEqual(f.s.attempts[1].testContractChanges, [file]);
+  assert.equal(f.s.attempts[1].state, "integrated");
+  assert.equal(f.s.attempts[1].lastReject, undefined);
+  cmd("destroy", { id: a2 });
+  const summary = JSON.parse(
+    execFileSync(process.execPath, [script, "report", "pilot", "--compact"], { env, cwd: repo, encoding: "utf8" }),
+  );
+  assert.equal(summary.candidate, f.s.candidate);
+  assert.equal(summary.attempts[0].proof, undefined);
+  assert.equal(summary.card, undefined);
+  assert.equal(git("show", f.s.candidate + ":games/x"), "three");
+  assert.equal(f.originTip("main"), start);
+  assert.equal(f.s.budget.reserved, 0);
+});
+
+test("a policy rejection is repaired by the same worker on its live VM", (t) => {
+  const f = cliFixture(t);
+  f.cmd("claim", f.launch);
+  f.cmd("baseline");
+  const { id } = f.work();
+  f.handback(id, { "games/x": "two  \n" });
+  const error = f.failure(() => f.cmd("integrate", { id }));
+  assert.match(error, /policy-reject \(diff-check\)[\s\S]*games\/x:1: trailing whitespace/);
+  f.cmd("report");
+  assert.equal(f.s.attempts[0].state, "returned");
+  assert.equal(f.s.attempts[0].lastReject.verdict, "policy-reject");
+  assert.match(f.s.attempts[0].lastReject.violations[0].detail, /trailing whitespace/);
+  const fixed = f.handback(id, { "games/x": "two\n" });
+  assert.equal(f.s.attempts[0].worker, fixed);
+  assert.equal(f.s.attempts[0].lastReject, undefined);
+  f.cmd("integrate", { id });
+  assert.equal(f.git("show", f.s.candidate + ":games/x"), "two");
+  f.cmd("destroy", { id });
+  assert.equal(f.s.budget.creates, 1);
+});
+
+test("operator abandon exits a dead parent's Mission, keeps the verified candidate and frees the pilot", (t) => {
+  const f = cliFixture(t);
+  f.cmd("claim", f.launch);
+  f.cmd("baseline");
+  const { id } = f.work();
+  f.handback(id, { "games/x": "two\n" });
+  f.cmd("integrate", { id });
+  f.cmd("destroy", { id });
+  const saved = f.s.candidate;
+  const { sandbox } = f.work();
+  const other = { T3CODE_THREAD_ID: "" };
+  const confirm = { confirmedOperator: true, reason: "parent thread deleted" };
+  assert.match(f.failure(() => f.cmd("abandon", { reason: "no confirmation" }, other)), /confirmedOperator/);
+  assert.match(f.failure(() => f.cmd("abandon", { confirmedOperator: true }, other)), /invalid input/);
+  assert.match(f.failure(() => f.cmd("pause", confirm, other)), /stale owner/);
+  assert.equal(f.cmd("report").phase, "running");
+  // The provider still lists this VM, so cleanup stays pending and a repeat finishes it.
+  f.inventory({ sandboxes: [{ sandboxId: sandbox }], untracked: [] });
+  assert.match(f.failure(() => f.cmd("abandon", confirm, other)), /cleanup unresolved a2[\s\S]*repeat abandon/);
+  assert.equal(f.cmd("report").phase, "cleanup-pending");
+  f.inventory({ sandboxes: [], untracked: ["unrelated-machine"] });
+  f.cmd("abandon", { ...confirm, revision: 0, generation: 0 }, other);
+  assert.ok(readFileSync(join(f.home, "destroyed"), "utf8").includes(sandbox));
+  assert.deepEqual([f.s.phase, f.s.terminal, f.s.candidate], ["stopped-with-progress", true, saved]);
+  assert.deepEqual(f.s.attempts.map((a) => a.state), ["integrated", "failed"]);
+  assert.equal(f.s.budget.reserved, 0);
+  assert.equal(f.cmd("abandon", confirm, other).terminal, true);
+  f.cmd("claim", { card: { ...f.launch.card, id: "next" } }, { T3CODE_THREAD_ID: "fresh" }, "next");
+  assert.equal(f.s.phase, "deciding");
+});
+
+test("operator abandon records a landing left mid-integration and resolves a create without a receipt", (t) => {
+  const f = cliFixture(t);
+  f.cmd("claim", f.launch);
+  f.cmd("baseline");
+  const { id } = f.work();
+  f.handback(id, { "games/x": "two\n" });
+  f.cmd("integrate", { id });
+  const saved = f.s.candidate;
+  // The parent died after the push but before recording it, with another create unacknowledged.
+  const started = Date.now();
+  f.rewind((r) => {
+    const a = r.attempts[0];
+    Object.assign(a, { state: "integrating", landed: undefined });
+    r.candidate = a.expected;
+    r.attempts.push({ ...a, id: "a2", state: "allocating", vm: { ttl: 5, state: "creating", started, bootRef: "main" } });
+  });
+  const confirm = { confirmedOperator: true, reason: "parent died" };
+  const orphan = { sandboxId: "orphan", repo: card.repo, ref: "main", createdAt: new Date(started + 1000) };
+  f.inventory({ sandboxes: [orphan], untracked: [] });
+  assert.match(f.failure(() => f.cmd("abandon", confirm)), /possible orphan VM.*orphan/);
+  f.inventory({ sandboxes: [], untracked: ["unknown"] });
+  assert.match(f.failure(() => f.cmd("abandon", confirm)), /possible orphan VM.*unknown/);
+  // Past the TTL and create timeout an untracked VM cannot be this one still running.
+  f.rewind((r) => (r.attempts[1].vm.started -= 21 * 60000));
+  f.cmd("abandon", confirm);
+  assert.deepEqual([f.s.phase, f.s.candidate], ["stopped-with-progress", saved]);
+  assert.deepEqual(f.s.attempts.map((a) => a.state), ["integrated", "failed"]);
+  assert.equal(f.s.attempts[1].vm.charged, 5);
+});
+
+test("operator takeover replaces a dead parent and leaves live work only settleable", (t) => {
+  const f = cliFixture(t);
+  f.cmd("claim", f.launch);
+  f.cmd("baseline");
+  const { id } = f.work();
+  const next = { T3CODE_THREAD_ID: "second" };
+  assert.throws(() => f.cmd("takeover", { parent: "second" }, next), /stale owner/);
+  assert.throws(() => f.cmd("takeover", { parent: "second" }), /invalid input/);
+  f.cmd("takeover", { parent: "second", confirmedOperator: true }, next);
+  assert.deepEqual([f.s.parent, f.s.generation], ["second", 2]);
+  assert.throws(() => f.cmd("pause"), /stale owner/);
+  f.cmd("fail", { id, task: "task" + id, settled: true, reason: "old parent died" }, next);
+  f.cmd("destroy", { id }, next);
+  f.cmd("reserve", f.reserve, next);
+  assert.equal(f.s.attempts.at(-1).generation, 2);
+});
+
+test("tick after the deadline ends a dead parent's working Boat attempt once its own VM is gone", (t) => {
+  const f = cliFixture(t);
+  f.cmd("claim", f.launch);
+  f.cmd("baseline");
+  const { sandbox } = f.work();
+  f.rewind((r) => (r.card.deadline = new Date(Date.now() - 1000).toISOString()));
+  const dead = { T3CODE_THREAD_ID: "" };
+  // Tracked or untracked, this VM must be absent. Unrelated inventory does not matter.
+  for (const list of [
+    { sandboxes: [{ sandboxId: sandbox }], untracked: [] },
+    { sandboxes: [], untracked: [sandbox] },
+    { sandboxes: [], untracked: [{ id: sandbox }] },
+  ]) {
+    f.inventory(list);
+    f.cmd("tick", {}, dead);
+    assert.deepEqual([f.s.phase, f.s.attempts[0].state], ["cleanup-pending", "working"]);
+  }
+  f.inventory({ sandboxes: [{ sandboxId: "other" }], untracked: ["elsewhere"] });
+  f.cmd("tick", {}, dead);
+  assert.deepEqual([f.s.phase, f.s.terminal, f.s.attempts[0].state], ["incomplete", true, "failed"]);
+});
+
+test("a rejected integration returns to the worker, and each integrate restates its exemptions", () => {
+  const { act, start } = fixture();
+  const a = start("code");
+  const reject = { verdict: "policy-reject", violations: [{ code: "diff-check" }] };
+  act("return", { ...a, worker });
+  assert.throws(() => act("reject", { ...a, reject }));
+  act("integrate", { ...a, testContractChanges: ["games/x/old.test.ts"] });
+  assert.deepEqual(act("reject", { ...a, reject }).lastReject, reject);
+  assert.throws(() => act("return", { ...a, worker: undefined }));
+  const fixed = act("return", { ...a, worker: best, proof: "fixed" });
+  assert.deepEqual([fixed.state, fixed.worker, fixed.proof, fixed.lastReject], ["returned", best, "fixed", undefined]);
+  assert.equal(act("integrate", a).testContractChanges, undefined);
+  act("reject", { ...a, reject });
+  act("destroy", a);
+  act("settle", a);
+  // Without the VM the same commit can be retried, but not replaced.
+  assert.throws(() => act("return", { ...a, worker }));
+  act("integrate", a);
+  assert.equal(act("landed", { ...a, sha: worker }).lastReject, undefined);
+});
+
+test("a hill repair rescores the fixed commit without counting the rejected one", () => {
+  const { act, start, s } = fixture();
+  const a = start("hill", { objective: "camera", baseline: 1 });
+  const trial = (sha) => [{ score: 2, protectedPass: true, proof: "capture", sha }];
+  act("return", { ...a, worker, trials: trial(worker) });
+  act("integrate", a);
+  act("reject", { ...a, reject: { verdict: "policy-reject" } });
+  assert.throws(() => act("return", { ...a, worker: best, trials: trial(worker) }), /best protected/);
+  act("return", { ...a, worker: best, trials: trial(best) });
+  act("integrate", a);
+  act("landed", { ...a, sha: worker });
+  assert.deepEqual(s.scores.camera, { best: 2, stalls: 0 });
+});
+
+test("paused or blocked work can return and settle while new effects stay blocked", () => {
+  for (const hold of ["pause", "blocked"]) {
+    const { act, start, s } = fixture();
+    const a = start("code");
+    act(hold);
+    act("return", { ...a, worker });
+    assert.equal(s.attempts[0].state, "returned");
+    act("destroy", a);
+    act("settle", a);
+    assert.throws(() => act("reserve", { role: "code", goal: "more", paths: ["games/y"], ttl: 5 }));
+    assert.throws(() => act("integrate", a));
+    assert.throws(() => act("complete"));
+    act("resume");
+    act("integrate", a);
+  }
+  const { act, start } = fixture();
+  const a = start("code");
+  act("pause");
+  assert.throws(() => act("return", { ...a, worker }, 7200000));
+});
+
+test("a VM confirmed gone long after expiry is charged at most its TTL", () => {
+  const { act, start, s } = fixture();
+  const a = start("code");
+  act("fail", { ...a, settled: true, reason: "done" });
+  act("destroy", a);
+  act("settle", a, 6000000);
+  assert.equal(s.attempts[0].vm.charged, 5);
+  assert.equal(budget(s).used, 5);
+});
+
+test("after a stop, live work fails without a parent only once its VM is gone or an operator abandons", () => {
+  const { act, start, s } = fixture();
+  const a = start("code");
+  const reason = "parent died";
+  assert.throws(() => act("fail", { id: a.id, reason }));
+  act("stop");
+  assert.throws(() => act("fail", { id: a.id, reason }));
+  act("destroy", a);
+  act("settle", a);
+  act("fail", { id: a.id, reason });
+  assert.equal(s.phase, "cancelled");
+
+  const mini = fixture();
+  const q = mini.start("qa");
+  mini.act("expire", {}, 7200000);
+  assert.throws(() => mini.act("fail", { id: q.id, reason }));
+  assert.throws(() => mini.act("abandon", { reason }));
+  mini.act("abandon", { confirmedOperator: true, reason });
+  mini.act("fail", { id: q.id, reason });
+  assert.equal(mini.s.phase, "cancelled");
+  assert.equal(mini.s.abandoned.stop, "incomplete");
+});
 
 test("a retained integration survives stop or expiry without falsely passing QA", () => {
   for (const op of ["stop", "expire"]) {

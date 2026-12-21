@@ -3,8 +3,8 @@
 //
 //   node scripts/fixtures/sync/run.mjs
 //
-// Every case runs sync.mjs against a fresh temp --home, with the gate's check commands replaced by
-// mock-check.mjs (T3_KIT_SYNC_*_CHECK_CMD), so your real home, T3 server and Boat account are never
+// Every case runs sync.mjs against a fresh temp --home, with the gate's Boat and workflow commands
+// replaced by mock-check.mjs (T3_KIT_SYNC_*_CHECK_CMD), so your real home, T3 server and Boat account are never
 // touched. The runner also calls the same hygiene script as CI. Exits 1 on any failure.
 
 import assert from "node:assert/strict";
@@ -14,6 +14,7 @@ import fs from "node:fs";
 import { isBuiltin, stripTypeScriptTypes } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { workflowVersions } from "../../lib/workflow-registrations.mjs";
 
@@ -46,6 +47,7 @@ function sync(home, args = [], env = {}, kitDir = repo) {
       T3CODE_WORKFLOWS: "",
       T3_KIT_SYNC_BOAT_CHECK_CMD: `"${process.execPath}" "${mock}" boat`,
       T3_KIT_SYNC_WORKFLOW_CHECK_CMD: `"${process.execPath}" "${mock}" workflows`,
+      T3_KIT_SYNC_NATIVE_MISSION_CHECK_CMD: "",
       MOCK_BOAT_JSON: "",
       ...env,
     },
@@ -237,6 +239,52 @@ test("5. --if-idle with an active workflow exits 0 and writes nothing", (expect)
   expect(r.code === 0, `exit ${r.code}, expected 0`);
   expect(r.json?.result === "skipped-active-work", `result ${r.json?.result}`);
   expect(Object.keys(snapshot(home)).length === 0, "--if-idle run wrote files");
+});
+
+// A private Mission database like the one scripts/thread-mission.mjs keeps.
+function missionDb(home, ...records) {
+  const file = path.join(home, ".local/state/t3-thread-missions/missions.db");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec("CREATE TABLE IF NOT EXISTS missions(id TEXT PRIMARY KEY, record TEXT NOT NULL)");
+  for (const [id, record] of records) db.prepare("INSERT OR REPLACE INTO missions VALUES(?,?)").run(id, JSON.stringify(record));
+  db.close();
+  return file;
+}
+
+test("5b. an active thread-native Mission blocks sync, --if-idle skips it, and a terminal one allows it", (expect) => {
+  const home = newHome();
+  missionDb(home, ["old", { terminal: true, phase: "complete" }], ["pilot", { phase: "running" }]);
+  const before = JSON.stringify(snapshot(home));
+  const blocked = sync(home);
+  expect(blocked.code === 1 && blocked.json?.result === "blocked-active-work", `exit ${blocked.code}, ${blocked.json?.result}`);
+  expect(JSON.stringify(blocked.json?.gate.nativeMissions?.active) === '["pilot"]', JSON.stringify(blocked.json?.gate.nativeMissions));
+  const idle = sync(home, ["--if-idle"]);
+  expect(idle.code === 0 && idle.json?.result === "skipped-active-work", `--if-idle exit ${idle.code}, ${idle.json?.result}`);
+  expect(sync(home, ["--prune", "--if-idle"]).json?.result === "skipped-active-work", "--prune ran with an active Mission");
+  const check = sync(home, ["--check-only"]);
+  expect(check.code === 0 && check.json?.nativeMissions?.status === "active", `check-only ${JSON.stringify(check.json?.nativeMissions)}`);
+  expect(JSON.stringify(snapshot(home)) === before, "a blocked, skipped or check-only run wrote files");
+  // terminal: false is still active.
+  missionDb(home, ["pilot", { phase: "cleanup-pending", terminal: false }]);
+  expect(sync(home).code === 1, "a Mission pending cleanup did not block");
+  missionDb(home, ["pilot", { phase: "stopped-with-progress", terminal: true }]);
+  const done = sync(home);
+  expect(done.code === 0 && done.json?.gate.nativeMissions.status === "idle", `terminal exit ${done.code}`);
+  expectInstalled(expect, home);
+});
+
+test("5c. an unreadable Mission database fails closed, and the check command can be overridden", (expect) => {
+  const home = newHome();
+  const file = missionDb(home);
+  fs.writeFileSync(file, "not a database");
+  const broken = sync(home, ["--if-idle"]);
+  expect(broken.code === 1 && broken.json?.result === "check-failed", `exit ${broken.code}, ${broken.json?.result}`);
+  expect(broken.json?.message.includes("native Mission check failed"), broken.json?.message);
+  const override = (cmd) => sync(newHome(), [], { T3_KIT_SYNC_NATIVE_MISSION_CHECK_CMD: cmd });
+  expect(override("echo '[\"pilot\"]'").json?.result === "blocked-active-work", "override with an active Mission");
+  expect(override("echo '[]'").code === 0, "override with no Missions");
+  for (const bad of ["exit 7", "echo '{}'"]) expect(override(bad).json?.result === "check-failed", `${bad} did not fail closed`);
 });
 
 test("6. existing non-symlink skill directory is preserved and reported", (expect) => {
