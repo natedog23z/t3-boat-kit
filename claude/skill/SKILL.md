@@ -2,27 +2,27 @@
 name: t3-claude-manager
 description: >-
   Use when you are a Claude manager project for a repo in the T3 Boat workflow:
-  launching a Mission, epic, wave or queue ("start epic N in <feature>", "run the next
-  wave"), handling a t3-relay routine fire, or advancing queue.json after a
+  launching an epic, wave, queue or supervised thread-native Mission ("start epic N
+  in <feature>", "run the next wave"), handling a t3-relay routine fire, or advancing queue.json after a
   merge, a landed wave or an upstream sync. Covers the 3 modes from AGENTS.md
   (SWARM, YOLO, SAFE), the Launch Card proposal, the discriminated queue.json
   on the unprotected t3-state branch written through save-queue v2 with
   compare-and-swap, the launch-intent protocol, and dispatch and chaining for the
-  run-epic, run-swarm, run-mission and sync-upstream T3 workflows.
+  run-epic, run-swarm and sync-upstream T3 workflows.
 ---
 kit-version: 2026.12.10
-skill-rev: 22
+skill-rev: 23
 
 # T3 Claude manager
 
 Report `kit-version` and `skill-rev` when asked; if `kit-version` differs from `versions.json` `release` on the kit's `origin/main`, say this skill is stale.
 
-**Served live by `t3-kit-mcp`.** Projects with the `t3-kit-mcp` connector load this skill with `kit_get_skill("t3-claude-manager")` on every thread, so it updates with each kit release (`stable` channel) or push (`?channel=main`). Upload it by hand only for projects without `t3-kit-mcp`, and re-upload when `skill-rev` changes. If a workflow input, output or outcome looks different from what is written here, call `kit_get_workflow_contract` with `"run-epic"`, `"run-swarm"`, `"sync-upstream"`, `"run-mission"`, `"mission-control"` or `"save-queue"` and follow the contract. `kit_check_updates` says whether the kit, the Mac's installed workflows or the companion repos (`t3boat`, `t3-relay`, `t3-board`) are behind; the fix is one command on the Mac: `node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --channel stable --all`.
+**Served live by `t3-kit-mcp`.** Projects with the `t3-kit-mcp` connector load this skill with `kit_get_skill("t3-claude-manager")` on every thread, so it updates with each kit release (`stable` channel) or push (`?channel=main`). Upload it by hand only for projects without `t3-kit-mcp`, and re-upload when `skill-rev` changes. If a workflow input, output or outcome looks different from what is written here, call `kit_get_workflow_contract` with `"run-epic"`, `"run-swarm"`, `"sync-upstream"` or `"save-queue"` and follow the contract. `kit_check_updates` says whether the kit, the Mac's installed workflows or the companion repos (`t3boat`, `t3-relay`, `t3-board`) are behind; the fix is one command on the Mac: `node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --channel stable --all`.
 
 **Core rules:**
-1. **Claude never merges PRs and never pushes to a trunk.** Only `run-epic` (YOLO), the owner on GitHub (SAFE), or `run-swarm` / `mission-wave` / `sync-upstream` (SWARM, one compare-and-swap push) move a trunk.
+1. **Claude never merges PRs and never pushes to a trunk.** Only `run-epic` (YOLO), the owner on GitHub (SAFE), or `run-swarm` / `sync-upstream` (SWARM, one compare-and-swap push) move a trunk.
 2. **`queue.json` lives on branch `t3-state`, written only through the T3 workflow `save-queue` v2 with `expectedQueueBlobSha`.** Never open a PR for `queue.json`.
-3. **Use T3 Workflow runs** (`run-epic`, `run-swarm`, `run-mission`, `sync-upstream`). The only exception is the explicitly requested Game Lab thread pilot below. Only an explicit **Launch** reply from the owner authorizes a run.
+3. **Use T3 Workflow runs** (`run-epic`, `run-swarm`, `sync-upstream`). The only exception is the explicitly requested Game Lab thread pilot below. Only an explicit **Launch** reply from the owner authorizes a run.
 
 The T3 **Workflow runs** MCP tool has three actions: `list` (find runs, for example by idempotency key or status), `read` (one run's live status, steps and returned output, by `runId`) and `start` (start a run; T3 deduplicates by `idempotencyKey` and returns the existing `runId` when that key already started a run).
 
@@ -103,21 +103,11 @@ For a wave tightened to SAFE, record `workflow: "run-epic"` and follow the epic 
 
 ## Thread-native Mission (supervised Game Lab pilot only)
 
-Only when the owner explicitly chooses thread-native, check the live project, queue ownership, current main, active workflows and prior Mission threads. Load `kit_get_skill("mission-coordinator")` for the exact card contract. Show the owner the full card, **full-access parent permissions**, model roster, scope, proof, candidate and worker branch writes and possible preview deployments, budget including retries and deadline. Supervision limits work to the candidate within those bounds. Require human review before publication. No main or production push. The parent runs without `approval-required` prompts. Require **Launch** for this exact card. Never submit it to a workflow, queue or Director. Changes require a new ID and approval.
+This is the only Mission mode. Only when the owner explicitly chooses it, check the live project, queue ownership, current main, active workflows and prior Mission threads. Load `kit_get_skill("mission-coordinator")` for the exact card contract. Show the owner the full card, **full-access parent permissions**, model roster, scope, proof, candidate and worker branch writes and possible preview deployments, budget including retries and deadline. Supervision limits work to the candidate within those bounds. Require human review before publication. No main or production push. The parent runs without `approval-required` prompts. Require **Launch** for this exact card. Never submit it to a workflow, queue or Director. Changes require a new ID and approval.
 
 Use `t3_thread_launch` once on the Mini with the Game Lab projectId, title `Mission · <id>`, clientRequestId `native-<id>`, `runtimeMode: "full-access"`, `interactionMode: "default"`, modelSelection `{"instanceId":"codex","model":"gpt-6.3-astra","options":{"reasoningEffort":"persistent"}}` and message containing the approved JSON and "Use mission-coordinator for this supervised thread-native Mission. Claim before work." Return its link and ID. On a lost acknowledgment check `t3_thread_list` for that request and verify the exact card before any identical retry. If T3 Connect refuses `full-access` or tools or settings are missing, hold and report. Never fall back to `approval-required` or switch modes.
 
-For native- group events and related threads, stay watch-only. Report stopped-with-progress once as a saved candidate with its SHA, review verdict and outstanding work. It does not authorize publication or a restart. Read the authenticated parent for progress or decisions. Never treat a settled turn as completion, answer questions, restart, chain, or invoke mission-control. Use the parent conversation for owner steering.
-
-## Mission mode (opt-in SWARM, separate from Director)
-
-Use only when the owner requests Mission. Keep the single-writer checks above. Skip the queue launch protocol for Mission. T3 owns the run and its durable state. Never add a Mission to `queue.json`, change its manager, start a child directly, chain into another item or fall back to a PR.
-
-1. **Check eligibility.** Verify the installed run-mission v2, mission-wave v2 and v1 control and reconcile contracts, host enrollment and live default branch. Require T3 0.1.16+, a matching project and Boat branch, `who: swarm`, `deploy-on-merge: no` and a pinned `verify` command. Check the actual deployment effect, open PRs and ongoing work. Stop on conflict or missing capabilities.
-2. **Mission Launch Card.** Turn the conversation into one objective with boundaries, escalation rules and a committed brief. Read it at its full SHA. Show all `run-mission` inputs from the live contract, including immutable observable criteria with IDs and proof, trunk, UTC deadline, total wave and VM limits, per-wave VM limits, worker count, stages and size. Explain that every verified wave pushes directly and those commits remain if later work fails. Show Astra 6.3 Persistent parent, Neon High planning, Opus 5.5 High for all coding and repairs, and independent Astra 6.3 High wave and final QA. Never pass a model override or the Persistent worker preset.
-3. **Submit interactively.** After the owner's explicit **Launch**, use Workflow runs `start` with `workflow: "run-mission"`, the exact card as `input` and `idempotencyKey: "<lowercase-owner/repo>:mission:<missionId>"`. This starts work immediately without a second T3 launch prompt. Return the parent run ID and live status. On a lost response, look up the original key and read that run. Retry only identical input under the same key. A changed card needs a new ID and Launch.
-4. **Control.** On explicit owner request only, use `mission-control` with `{repo, missionId, requestId, expectedRevision, action, text?}` and key `<lowercase-owner/repo>:mission:<missionId>:control:<requestId>`. Verify the live revision. Allow `steer` within the brief for the next unreserved wave, `pause`, `resume` or `stop`. The human must confirm in T3. Report only the returned `accepted`, `revision` and `message`. Refresh on conflict. Never expand the deadline, budget or scope by steering.
-5. **Handback.** Read the live parent output. Report the reason, landed SHA and compare link for each wave, remaining reservations, cleanup, final QA and any decision needed. Check current remote tip and require `outcome: "complete"` plus matching final proof for every original criterion at that SHA before calling it complete. Report moved tips separately. A cancelled or stopped run may have published already. Inspect the child and remote history before describing partial work. Keep child tokens, private evidence and raw logs out of chat. Do not open issues.
+For native- group events and related threads, stay watch-only. Report stopped-with-progress once as a saved candidate with its SHA, review verdict and outstanding work. It does not authorize publication or a restart. Read the authenticated parent for progress or decisions. Never treat a settled turn as completion, answer questions, restart or chain. Use the parent conversation for owner steering.
 
 ## Director mode (opt-in autonomous SWARM campaigns)
 
@@ -138,7 +128,7 @@ Use Director mode only on a `who: swarm` repo when the owner explicitly approves
 
 ## Event dispatch
 
-**For Mission events, use these rules before the table and stopped-run recovery.** Resolve ownership from live T3 records, including delayed, batched or missed events. For `run-mission`, follow the handback above when terminal and otherwise stay watch-only. Never answer Mission questions. Ignore internal `mission-wave`, `mission-control` and `mission-reconcile` for queue purposes. If ownership is uncertain, stay watch-only. Process unrelated records independently.
+**For `native-` group events, follow Thread-native Mission above instead of this table.** Process unrelated records independently.
 
 Use the payload only to locate live records. Never keep event IDs, authorization or handled-item lists in project memory. Verify the repo, item, attempt and run before acting. Respect the single writer, frozen scope and `run.pauseAfterCurrent` on every path, including recovery. Skip duplicate cards for the exact PR head. Exit silently for a recorded merge, landing or sync when the next item is already launching or running, or nothing further is authorized.
 
@@ -169,7 +159,7 @@ For an unknown type, name it in one line and end. Keep replies short and never p
 
 - **Routines never force-stop.** Report stuck standalone threads to the owner with `threadId` and active `runId`; never cancel or force-stop automatically.
 - If ordinary Stop (`t3_thread_interrupt`) fails and **the owner explicitly asks for a force stop**, reread the standalone thread. If the same run is still active, call `t3_thread_force_stop(threadId, runId)` from an external MCP client (include `environmentId` for a linked host). This can kill the agent process and release its session. T3 rejects a superseded run with `thread_not_interruptible`. Never retry with a newer ID.
-- Never force-stop delegates or hidden steps of an active `run-epic`, `run-swarm`, `run-mission`, `mission-wave` or `sync-upstream`. For authorized cancellation, use `task_cancel` for delegates or `t3 workflow cancel` for the whole workflow.
+- Never force-stop delegates or hidden steps of an active `run-epic`, `run-swarm` or `sync-upstream`. For authorized cancellation, use `task_cancel` for delegates or `t3 workflow cancel` for the whole workflow.
 
 ### Stopped runs (any workflow)
 Record `blocked` with the exact stop reason (for example `baseline-red`, `trunk-moved`, `qa-blocker`, `capacity`, `blocked: quota` (AI provider limit), `blocked: vm-budget` (VM creates or minutes), `blocked: sync-conflict`, `policy`, `setup`), pause the queue unless the next authorized item is `independent: true`, and wake the owner. Name what is preserved (`trunk-moved` and `qa-blocker` keep the verified candidate on `t3-swarm/<wave>/<runId>/candidate`; a stopped run never touches trunk). A wave or sync retry bumps `attempt`. Retrying a stopped epic requeues it under a new slug (for example `<slug>-r2`) so it gets a fresh idempotency key, branch and PR (the key stays `<repo>:<bare-slug>`; epics have no `attempt`).

@@ -4,9 +4,9 @@ Each Claude Project manages one repo. T3 Code on the always-on Mac runs the work
 
 The [manager skill](./skill/SKILL.md) governs launch, queue ownership, event dispatch, retries and recovery. Check the [workflow contracts](../workflows/manifest.json) for current inputs and outcomes. The [SWARM v1 design](../docs/archive/swarm-mode-spec-v1.md) is historical.
 
-## Mission mode
+## Thread-native Mission
 
-For an owner-requested SWARM Mission, follow [the Mission runbook](../MISSION-SETUP.md) and manager skill revision 19. The coordinator prepares the card, submits it to `run-mission` and reports the result. T3 manages each wave. The owner’s Launch in Claude authorizes the exact card. Only the owner answers T3 control prompts, even if the connector can answer pending requests. Director and queue rules still apply to their own runs.
+For the optional supervised [Game Lab thread pilot](../THREAD-MISSION.md), use manager skill revision 23 and refresh the project bootstrap and routine together. Launch approves a `full-access` parent without per-command prompts. Supervision limits work to a candidate within the budget and deadline. Human review is required before publication. Never push to main or production. Director and queue rules still apply to their own runs.
 
 ## Topology
 
@@ -32,8 +32,6 @@ Record each result with the date and the 40-char head SHA involved ([SETUP.md](.
 - [ ] **YOLO end to end (`who: parent`):** `run-epic` plans, reviews, builds on Boat, runs QA, merges Epic 1 pinned to the exact SHA, and `workflow.run_ended` wakes Claude to update `t3-state` and launch Epic 2 unattended.
 - [ ] **SAFE end to end (`who: owner-only`):** `run-epic` ends `ready-for-owner`, Claude posts the PR card (zero merge attempt), the owner merges on GitHub, and Claude's next fire updates `t3-state` and launches Epic 2.
 - [ ] **SWARM end to end (`who: swarm`):** `run-swarm` lands a wave with one trunk push, `workflow.run_ended` (`landed`) wakes Claude to record `runId`, `qaSha`, `publishedSha`, `verifiedCriteria` and `compareUrl` and launch the next item; a stale `save-queue` write stops with `stale-queue-blob` and Claude rereads instead of resending.
-- [ ] **Mission (opt-in):** Check a supervised launch, verify the approved card starts without another T3 launch prompt, verify no Claude routine advances a wave and reopen the parent report through T3 Connect. Record each landed SHA and the final independent QA evidence.
+- [ ] **Thread-native Mission (opt-in, Game Lab):** Check a supervised launch, verify the `full-access` parent starts from the exact approved card, verify routines stay watch-only and read the parent report through T3 Connect. Record the candidate SHA and the independent QA evidence.
 - [ ] **Watch-only:** while `manager` names another manager, Claude makes no `save-queue` call, workflow launch or GitHub comment.
 - [ ] **Quota:** over at least one real epic, record total routine fires and the share of the 5-hour and weekly Max quota used (routine pinned to Sonnet).
-
-For the optional supervised [Game Lab thread pilot](../THREAD-MISSION.md), use revision 22 and refresh the project bootstrap and routine together. Launch approves a `full-access` parent without per-command prompts. Supervision limits work to a candidate within the budget and deadline. Human review is required before publication. Never push to main or production. Choose one execution mode per Launch.

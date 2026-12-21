@@ -457,9 +457,11 @@ test("10. workflows/manifest.json matches workflows/*.ts and has a valid schema"
   expect(Array.isArray(save?.safety) && save.safety.length > 0, "save-queue safety notes");
 });
 
-test("10b. hygiene rejects duplicate keys and undiscoverable registration headers", () => {
+test("10b. hygiene reads several registrations per file and rejects duplicate keys and undiscoverable registration headers", () => {
   const parse = (src) => workflowVersions(src, { validateFile: "bundle.ts" });
   const child = 'const child = workflow("child", { version: 1 });';
+  const bundle = parse(`export default workflow("parent", { version: 2 });\n${child}\nworkflow("parent", { version: 1 });`);
+  assert.deepEqual([...bundle], [["parent", 2], ["child", 1]]);
   assert.throws(() => parse(child + '\nworkflow("child", { version: 1 });'), /duplicate/);
   assert.throws(() => parse(child + '\nworkflow("parent", { version: dynamic });'), /literal/);
 });

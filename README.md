@@ -1,12 +1,10 @@
 # t3-boat-kit
 
-Single source of truth for the **Claude Projects → T3 Code Workflows → Boat.dev** coding workflow, watched from **Vercel Board (`t3-board`)** and kept current by **`t3-kit-mcp`**. The kit holds the canonical T3 workflows (including `run-epic`, `run-swarm`, `sync-upstream`, `save-queue` and the opt-in `run-mission`), the Claude manager templates and skill, the shared T3 agent skills, setup and update runbooks, and SHA-pinned versions of [`t3boat`](https://github.com/natedog23z/t3boat), [`t3-relay`](https://github.com/natedog23z/t3-relay) and [`t3-board`](https://github.com/natedog23z/t3-board).
+Single source of truth for the **Claude Projects → T3 Code Workflows → Boat.dev** coding workflow, watched from **Vercel Board (`t3-board`)** and kept current by **`t3-kit-mcp`**. The kit holds the canonical T3 workflows (`run-epic`, `run-swarm`, `sync-upstream` and `save-queue`), the Claude manager templates and skill, the shared T3 agent skills, setup and update runbooks, and SHA-pinned versions of [`t3boat`](https://github.com/natedog23z/t3boat), [`t3-relay`](https://github.com/natedog23z/t3-relay) and [`t3-board`](https://github.com/natedog23z/t3-board).
 
-## Mission mode (experimental)
+## Thread-native Mission (supervised pilot)
 
-[Mission v1](./MISSION-SETUP.md) lets you brainstorm in Claude Projects and hand one approved brief to T3. Astra 6.3 Persistent chooses each SWARM wave, Neon High plans, and Opus 5.5 High codes both initial changes and repairs. Fresh Astra High reviewers check each wave and the complete product. The first blocked wave ends the mission. Earlier verified pushes stay on the default branch.
-
-Mission requires an enrolled, trusted T3 host and a SWARM repository. It has its own T3 state and leaves the Claude-led Director flow and standalone model defaults intact. Start with a supervised pilot on a non-deploying default branch.
+The [thread-native Mission pilot](./THREAD-MISSION.md) is an optional supervised Game Lab path with a Persistent Astra parent, Opus coding and independent QA. It produces a candidate for human review and never pushes to main. SWARM, Director mode, YOLO and SAFE are separate and unchanged.
 
 ## How the queue works
 
@@ -54,7 +52,7 @@ Each target repository declares its merge policy in one `## Merge rules` section
 
 - `who: owner-only` selects **SAFE**. You merge on GitHub.
 - `who: parent` allows **YOLO**. `run-epic` can merge after CI and QA.
-- `who: swarm` allows **SWARM**. `run-swarm`, Mission waves and `sync-upstream` publish directly to trunk and require `deploy-on-merge: no` and a pinned `verify` command.
+- `who: swarm` allows **SWARM**. `run-swarm` and `sync-upstream` publish directly to trunk and require `deploy-on-merge: no` and a pinned `verify` command.
 
 A missing or malformed section defaults to `owner-only`. This includes fenced or duplicate headings, unknown keys and repeated keys. The manager may tighten the repo's policy for a run and can never loosen it.
 
@@ -72,7 +70,7 @@ This repository is canonical for `workflows/`, `claude/`, `skills/` and `mcp/`. 
 
 - [workflows/](./workflows/) — T3 workflows and their [versioned contracts](./workflows/manifest.json).
 - [claude/](./claude/README.md) — Project setup, routine templates and the [manager rulebook](./claude/skill/SKILL.md).
-- [MISSION-SETUP.md](./MISSION-SETUP.md) — Enroll a trusted host, launch a Mission, steer a run and verify cleanup.
+- [THREAD-MISSION.md](./THREAD-MISSION.md) — Set up, operate and recover the supervised thread-native Mission pilot.
 - [DIRECTOR-SETUP.md](./DIRECTOR-SETUP.md) — Agent-runnable runbook for enrolling a repo in Director Mode + Persistent SWARM (`run-swarm` v4, `skill-rev: 16`).
 - [mcp/](./mcp/README.md) — Read-only kit server for Claude and T3 agents.
 - [skills/](./skills/) — Shared T3 skills, including [Mac browser and computer use](./skills/mac-browser-computer-use/SKILL.md).
@@ -90,5 +88,3 @@ Copy everything from the `## Merge rules` line below to the end of this file int
 - who: owner-only | parent | swarm
 - conditions: green required CI + QA PASS on exact 40-char head SHA, pinned squash merge
 - deploy-on-merge: yes | no
-
-The [thread-native Mission pilot](THREAD-MISSION.md) is an optional supervised Game Lab path with an Astra parent, Opus coding and independent QA. Existing workflows remain available.
