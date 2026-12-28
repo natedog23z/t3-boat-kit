@@ -7,7 +7,7 @@
       "name": "run-epic",
       "version": 6,
       "file": "workflows/run-epic.ts",
-      "description": "Runs one epic end to end: Plan v1 (planner) -> plan review (reviewer) -> plan-v2 only if review returns findings -> build on a Boat VM or local worktree with a Draft PR (builder) -> independent QA (max 3 rounds, prior-findings checklist, browser QA when touchesUi) -> automatic follow-up GitHub issues -> mark ready -> CI wait -> SAFE owner handoff or YOLO check-behind, update-branch and pinned squash-merge. Everything after preflight holds the per-repo+trunk lock shared with run-swarm and sync-upstream. onEnd retries incomplete Boat VM cleanup.",
+      "description": "Runs one epic end to end: Plan v1 (planner) -> plan review (reviewer) -> plan-v2 only if review returns findings -> build on a Boat VM or local worktree with a Draft PR (builder) -> independent QA (max 3 rounds, prior-findings checklist, browser QA when touchesUi) -> automatic follow-up GitHub issues -> mark ready -> CI wait -> SAFE owner handoff or YOLO check-behind, update-branch and pinned squash-merge. Everything after preflight holds the per-repo+trunk lock shared with run-swarm. onEnd retries incomplete Boat VM cleanup.",
       "concurrency": 4,
       "input": {
         "project": { "type": "string", "required": true, "description": "T3 project id, absolute repo path, project title, or repo slug; resolved in preflight against registered T3 projects and the git origin remote of input.repo." },
@@ -44,9 +44,9 @@
         "defaultProfile": "multi-model",
         "keys": {
           "modelProfile": "One of the modelProfiles names.",
-          "models": "Either a profile name, or an object with optional role entries ({ instanceId, model, options?: [{ id, value }] }) that override the profile. run-epic reads planner, builder and qa (the reviewer always uses the builder model). run-swarm and sync-upstream also read worker (pass-1 SWARM workers; falls back to builder, default claude-sonnet-5-5 effort high), workerEscalation (bounced-slice repairs and the wave stabilization fixer; default claude-opus-5-5 effort high) and upstreamSync (the sync-upstream resolver; default gpt-6.3-astra reasoningEffort high)."
+          "models": "Either a profile name, or an object with optional role entries ({ instanceId, model, options?: [{ id, value }] }) that override the profile. run-epic reads planner, builder and qa (the reviewer always uses the builder model). run-swarm also reads worker (pass-1 SWARM workers; falls back to builder, default claude-sonnet-5-5 effort high) and workerEscalation (bounced-slice repairs and the wave stabilization fixer; default claude-opus-5-5 effort high)."
         },
-        "precedence": ["input.qaModel (QA only) / input.workerPreset (first-pass worker only)", "local.json models.<role>", "local.json modelProfile", "multi-model"]
+        "precedence": ["input.qaModel (QA only)", "local.json models.<role>", "local.json modelProfile", "multi-model"]
       },
       "modelProfiles": {
         "multi-model": {
@@ -79,33 +79,32 @@
         "followUps": "Check up to 200 tagged issues across all states. Reuse exact titles, return existing and new URLs and skip creation if lookup fails.",
         "pinnedMerge": "Squash with --match-head-commit. Stop on conflicts or a changed post-QA head. A clean BEHIND update reruns CI only.",
         "vmCleanup": "onEnd deletes sandboxes, keeps unresolved IDs in T3.store run-epic/vms/<runId> and fails for retry until all are gone.",
-        "repoTrunkLock": "After preflight, serialize all three runners in repo-trunk:<lowercase owner/repo>:<trunk> (limit 1). Pause releases capacity. Recheck trunk and policy inside the lock on resume.",
+        "repoTrunkLock": "After preflight, serialize both runners in repo-trunk:<lowercase owner/repo>:<trunk> (limit 1). Pause releases capacity. Recheck trunk and policy inside the lock on resume.",
         "pinBase": "Pin origin/<base> and reread AGENTS.md inside the lock. Mode can only tighten to SAFE.",
         "recheckMergePolicy": "Immediately before merge, require who: parent on the live base. Missing, duplicate or invalid policy fails closed."
       }
     },
     {
       "name": "run-swarm",
-      "version": 4,
+      "version": 5,
       "file": "workflows/run-swarm.ts",
-      "description": "One approved goal runs as sequential stages of parallel workers (or a single Persistent Astra worker via workerPreset) under one trunk lock and VM budget. Verify each stage, check original outcomes independently, return a non-blocking QA playtest debrief and publish once after exact-candidate QA. Incomplete runs stop without publication.",
+      "description": "One approved goal runs as sequential stages of parallel workers under one trunk lock and VM budget. Verify each stage, check original outcomes independently and publish once after exact-candidate QA. Incomplete runs stop without publication.",
       "concurrency": 4,
       "input": {
         "project": { "type": "string", "required": true, "description": "T3 project id, absolute repo path, project title, or repo slug; resolved like run-epic." },
         "repo": { "type": "string", "required": true, "description": "GitHub owner/repo whose AGENTS.md ## Merge rules says who: swarm." },
         "itemId": { "type": "string", "required": true, "description": "queue.json item id; idempotency key \"<owner/repo>:wave:<itemId>:a<attempt>\"." },
         "attempt": { "type": "number", "required": true, "description": "1, 2, ...; a retry bumps it so the new idempotency key launches a new run." },
-        "waveSlug": { "type": "string", "required": true, "description": "Bare wave slug for refs t3-swarm/<waveSlug>/<runId>/... and tags; a leading \"wave-\" is stripped. A letter or digit then up to 63 of [A-Za-z0-9._-], no \"..\", not ending in \".\" or \".lock\", never \"sync\"; every generated ref must also pass git check-ref-format." },
+        "waveSlug": { "type": "string", "required": true, "description": "Bare wave slug for refs t3-swarm/<waveSlug>/<runId>/... and tags; a leading \"wave-\" is stripped. A letter or digit then up to 63 of [A-Za-z0-9._-], no \"..\", not ending in \".\" or \".lock\"; every generated ref must also pass git check-ref-format." },
         "title": { "type": "string", "required": true, "description": "Human-readable wave title; the run title is \"[wave-<slug>] <title>\"." },
         "goal": { "type": "string", "required": true, "description": "Concrete wave goal, scope and acceptance criteria for the planner." },
         "acceptanceCriteria": { "type": "array", "required": true, "items": "{ id: unique [A-Za-z0-9_-]{1,64}, text: observable outcome, proof: browser | runtime | check | inspection }", "description": "Nonempty frozen checklist from the original request. Browser and runtime require actual behavior." },
         "maxStages": { "type": "number", "required": false, "default": 4, "description": "Total sequential stages including corrective work, integer 1-16." },
         "maxWorkers": { "type": "number", "required": false, "default": 3, "description": "Parallel workers and the per-stage slice cap (1-6)." },
-        "vmSize": { "type": "string", "required": false, "enum": ["small", "medium"], "default": null, "description": "Boat VM size; default small for greenfield, medium for oss-fork. Must fit T3BOAT_MAX_SIZE." },
+        "vmSize": { "type": "string", "required": false, "enum": ["small", "medium"], "default": "small", "description": "Boat VM size. Must fit T3BOAT_MAX_SIZE." },
         "maxVmCreates": { "type": "number", "required": false, "default": 6, "description": "Spend guardrail: VM creates this run, including the verifier VM. Below 1 stops in preflight (setup:); above 50 is capped." },
         "maxVmMinutes": { "type": "number", "required": false, "default": 180, "description": "Spend guardrail: VM minutes this run, counted from each lease's acquisition across all creating and ready leases. Below 10 stops in preflight (setup:), never raised; above 1440 is capped. Every worker and verifier timeout is capped by the minutes left." },
         "qaModel": { "type": "string", "required": false, "default": null, "description": "Wave QA model id override (\"gemini-\" -> antigravity, \"claude-\" -> claudeAgent high, else codex high)." },
-        "workerPreset": { "type": "string", "enum": ["default", "persistent"], "required": false, "default": "default", "description": "First-pass worker preset: \"default\" uses the profile/local.json worker; \"persistent\" uses Codex gpt-6.3-astra with reasoningEffort \"persistent\". Preflight enforces explicit maxWorkers: 1 and an explicit non-Codex qaModel (for example \"gemini-4-neon\") before renting any VM." },
         "allowProtectedPaths": { "type": "boolean", "required": false, "default": false, "description": "Owner-explicit: slices may touch protected paths for this run only (never ## Merge rules)." },
         "baseTestCmd": { "type": "string", "required": false, "default": null, "description": "Base-Test Replay command template; \"{files}\" becomes the replayed pre-existing test files." }
       },
@@ -128,13 +127,12 @@
         "qaSha": { "type": "string", "nullable": true },
         "qaPassed": { "type": "boolean" },
         "qaRounds": { "type": "number" },
-        "playtest": { "type": "string", "description": "Non-blocking user/player-perspective QA debrief (Changed / Worked / Friction / Next) from the final passing wave QA round for outer-loop Director decisions." },
         "followUpIssues": { "type": "array", "items": "string" },
         "cleanupOk": { "type": "boolean" }
       },
       "outcomes": {
         "landed": "Every planned slice landed; the wave candidate passed full verify and wave QA and was published to trunk with one compare-and-swap push (publishedSha, compareUrl set).",
-        "stopped": "T3.stop() reasons include incomplete-goal (stage failure or stage limit), \"policy: ...\", \"setup: ...\", \"capacity: ...\", \"baseline-red: ...\", \"blocked: capacity|quota|setup|qa-isolation|vm-budget; ...\", \"vm-recovery-ambiguous: ...\" (an interrupted VM create left no sandboxId; the unclaimed sandboxes are named, never guessed), \"candidate-moved: ...\" (the candidate ref was not at the expected SHA), \"all slices bounced: ...\", \"qa-failed: ...\" (QA never passed the exact candidate) or \"trunk-moved: ...\" (the verified candidate stays on t3-swarm/<wave>/<runId>/candidate). Trunk is never touched by a stopped run."
+        "stopped": "T3.stop() reasons include incomplete-goal (stage failure or stage limit), \"policy: ...\", \"setup: ...\", \"capacity: ...\", \"baseline-red: ...\", \"blocked: capacity|quota|setup|vm-budget; ...\", \"vm-recovery-ambiguous: ...\" (an interrupted VM create left no sandboxId; the unclaimed sandboxes are named, never guessed), \"candidate-moved: ...\" (the candidate ref was not at the expected SHA), \"all slices bounced: ...\", \"qa-failed: ...\" (QA never passed the exact candidate) or \"trunk-moved: ...\" (the verified candidate stays on t3-swarm/<wave>/<runId>/candidate). Trunk is never touched by a stopped run."
       },
       "modelConfig": {
         "file": "~/.config/t3-workflow/local.json",
@@ -142,9 +140,9 @@
         "defaultProfile": "multi-model",
         "keys": {
           "modelProfile": "One of the modelProfiles names (same names as run-epic).",
-          "models": "Optional role overrides ({ instanceId, model, options?: [{ id, value }] }): planner, worker (falls back to builder), workerEscalation, qa (wave QA for every wave), upstreamSync."
+          "models": "Optional role overrides ({ instanceId, model, options?: [{ id, value }] }): planner, worker (falls back to builder), workerEscalation, qa (wave QA for every wave)."
         },
-        "precedence": ["input.qaModel (QA only) / input.workerPreset (first-pass worker only)", "local.json models.<role>", "local.json modelProfile", "multi-model"]
+        "precedence": ["input.qaModel (QA only)", "local.json models.<role>", "local.json modelProfile", "multi-model"]
       },
       "modelProfiles": {
         "multi-model": {
@@ -152,37 +150,34 @@
           "worker": { "instanceId": "claudeAgent", "model": "claude-sonnet-5-5", "options": [{ "id": "effort", "value": "high" }] },
           "workerEscalation": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "high" }] },
           "qaUi": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "medium" }] },
-          "qaSystems": { "instanceId": "codex", "model": "gpt-6.3-astra", "options": [{ "id": "reasoningEffort", "value": "high" }] },
-          "upstreamSync": { "instanceId": "codex", "model": "gpt-6.3-astra", "options": [{ "id": "reasoningEffort", "value": "high" }] }
+          "qaSystems": { "instanceId": "codex", "model": "gpt-6.3-astra", "options": [{ "id": "reasoningEffort", "value": "high" }] }
         },
         "claude-codex": {
           "planner": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "medium" }] },
           "worker": { "instanceId": "claudeAgent", "model": "claude-sonnet-5-5", "options": [{ "id": "effort", "value": "high" }] },
           "workerEscalation": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "high" }] },
           "qaUi": { "instanceId": "codex", "model": "gpt-6.3-astra", "options": [{ "id": "reasoningEffort", "value": "high" }] },
-          "qaSystems": { "instanceId": "codex", "model": "gpt-6.3-astra", "options": [{ "id": "reasoningEffort", "value": "high" }] },
-          "upstreamSync": { "instanceId": "codex", "model": "gpt-6.3-astra", "options": [{ "id": "reasoningEffort", "value": "high" }] }
+          "qaSystems": { "instanceId": "codex", "model": "gpt-6.3-astra", "options": [{ "id": "reasoningEffort", "value": "high" }] }
         },
         "claude-only": {
           "planner": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "medium" }] },
           "worker": { "instanceId": "claudeAgent", "model": "claude-sonnet-5-5", "options": [{ "id": "effort", "value": "high" }] },
           "workerEscalation": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "high" }] },
           "qaUi": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "high" }] },
-          "qaSystems": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "high" }] },
-          "upstreamSync": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "high" }] }
+          "qaSystems": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "high" }] }
         }
       },
       "behavior": {
-        "policyCeiling": "Require one valid AGENTS.md merge policy at origin/<default>, who: swarm, deploy-on-merge: no and verify. Forks and dependency changes require Boat verification.",
-        "repoTrunkLock": "After preflight, serialize all three runners in repo-trunk:<lowercase owner/repo>:<trunk> (limit 1). Repin startSha and stop on changed policy.",
+        "policyCeiling": "Require one valid AGENTS.md merge policy at origin/<default>, who: swarm, deploy-on-merge: no and verify. Dependency changes require Boat verification.",
+        "repoTrunkLock": "After preflight, serialize both runners in repo-trunk:<lowercase owner/repo>:<trunk> (limit 1). Repin startSha and stop on changed policy.",
         "baseline": "Reuse green verification by repo and startSha or run verify-baseline. Stop on baseline-red.",
-        "planValidation": "Require full coverage, unique safe slugs, 1..maxWorkers disjoint case-folded allowlists per stage and no globs. Limit migrations and dependency slices to one each. Enforce protected paths, fork lab-dirs and exact existing testContractChanges files. Allow one plan repair.",
+        "planValidation": "Require full coverage, unique safe slugs, 1..maxWorkers disjoint case-folded allowlists per stage and no globs. Limit migrations and dependency slices to one each. Enforce protected paths and exact existing testContractChanges files. Allow one plan repair.",
         "vmLeases": "Reserve creates and minutes atomically before VM use. Persist IDs under run-swarm/vms/<runId>. Recover only from exact receipts. Unknown ownership stops with vm-recovery-ambiguous. Keep the 45-minute pending-create guard.",
         "workers": "Provision in parallel before starting workers. Retry transient setup once after confirmed deletion within budget. Reuse parked slots and start each stage from the verified candidate.",
         "refinery": "Integrate sequentially with the hash-pinned Refinery and expectedCandidateSha. Verify the exact commit locally or on the prepared Boat verifier. Distinguish infrastructure errors from red checks. Allow one escalated repair for verify or test-integrity failures. Bounce conflicts, policy violations and repeat failures.",
         "fullVerify": "Run verify-baseline with the uncached full command on each stage’s candidateSha. On failure, stop with incomplete-goal and keep the candidate ref for recovery.",
         "followUps": "Check up to 200 tagged issues across all states. Reuse exact titles, return existing and new URLs and skip creation if lookup fails.",
-        "waveQa": "Up to three independent rounds on the exact candidate. Require evidence for every frozen criterion and zero blockers or majors. Retry missing evidence without edits. Replan fixes within the stage budget. For user-facing waves, run an unscripted first-impression pass before scripted checks and return the final passing player-perspective summary as playtest.",
+        "waveQa": "Up to three independent rounds on the exact candidate. Require evidence for every frozen criterion and zero blockers or majors. Retry missing evidence without edits. Replan fixes within the stage budget.",
         "publish": "Push once with a lease on startSha. Preserve the candidate on trunk-moved and clean worker refs after publication.",
         "snapshot": "Update the v2 WaveSnapshot at T3.store run-swarm/wave/<runId> on each phase change.",
         "cleanup": "Destroy VMs and remove the run clone. onEnd repeats cleanup and retains unresolved leases for retry.",
@@ -230,67 +225,6 @@
         "Every commit message ends with \"[save-queue-op:<operationId>]\" (operationId defaults to the run id, stable across the step's retries).",
         "Transient errors (network, gh timeouts, 5xx) still retry twice; each retry compares against the caller's expectedQueueBlobSha. A retry (or a 409 / 422) succeeds idempotently only when the branch tip commit carries this run's [save-queue-op:<operationId>] tag AND queue.json read at that same commit is byte-identical to ours; an identical blob written by another operation is stale-queue-blob."
       ]
-    },
-    {
-      "name": "sync-upstream",
-      "version": 1,
-      "file": "workflows/sync-upstream.ts",
-      "description": "Merges a green upstream commit into a SWARM oss-fork lab as one two-parent merge: preflight (who: swarm, deploy-on-merge no, verify, upstream-repo, upstream-branch, mirror-branch; newest green upstream commit; mirror must be an ancestor; read-only Boat env branch check; t3-swarm/ ref namespace check) -> per-repo+trunk lock -> Boat VM resolver turn -> deterministic validation (parents, merge rules, seam invariant, remerge-diff) + full uncached verify -> one regression QA pass -> compare-and-swap push of the lab, then mirror fast-forward -> destroy the VM.",
-      "concurrency": 2,
-      "input": {
-        "project": { "type": "string", "required": true, "description": "T3 project id, absolute repo path, project title, or repo slug; resolved like run-epic." },
-        "repo": { "type": "string", "required": true, "description": "GitHub owner/repo of the lab fork (its default branch is the lab trunk)." },
-        "itemId": { "type": "string", "required": true, "description": "queue.json item id; idempotency key \"<owner/repo>:upstream-sync:<itemId>:a<attempt>\"." },
-        "attempt": { "type": "number", "required": true, "description": "1, 2, ...; a retry bumps it so the new idempotency key launches a new run." },
-        "slug": { "type": "string", "required": true, "description": "Bare slug for the run title \"[sync-<slug>] ...\" and tags." },
-        "upstreamSha": { "type": "string", "required": false, "default": null, "description": "40-char upstream commit to merge; it must pass the same strict CI check as automatic selection. Default: the newest of the last 30 first-parent commits on upstream-branch with strictly green CI (every page of check runs and statuses, at least one success, nothing failing, pending or cancelled)." },
-        "vmSize": { "type": "string", "required": false, "enum": ["small", "medium"], "default": "medium", "description": "Boat VM size; must fit T3BOAT_MAX_SIZE." },
-        "qaModel": { "type": "string", "required": false, "default": null, "description": "Regression QA model id override." }
-      },
-      "output": {
-        "outcome": { "type": "string", "enum": ["synced", "already-up-to-date"] },
-        "runId": { "type": "string" },
-        "itemId": { "type": "string" },
-        "attempt": { "type": "number" },
-        "repo": { "type": "string" },
-        "trunk": { "type": "string" },
-        "mirrorBranch": { "type": "string" },
-        "upstreamRepo": { "type": "string" },
-        "upstreamSha": { "type": "string" },
-        "oldLabSha": { "type": "string" },
-        "publishedLabSha": { "type": "string", "nullable": true },
-        "mirrorUpdated": { "type": "boolean" },
-        "remergeDiffSummary": { "type": "string" },
-        "qaPassed": { "type": "boolean" },
-        "cleanupOk": { "type": "boolean" }
-      },
-      "outcomes": {
-        "synced": "The two-parent merge [oldLabSha, upstreamSha] passed validation, full verify and regression QA and was pushed to the lab trunk with a lease on oldLabSha (publishedLabSha set). mirrorUpdated false means only the mirror fast-forward failed; the lab is never rolled back.",
-        "already-up-to-date": "upstreamSha is already in the lab trunk; the mirror was fast-forwarded if needed (publishedLabSha null).",
-        "stopped": "T3.stop() reasons: \"policy: ...\", \"setup: ...\", \"capacity: ...\", \"blocked: qa-isolation|upstream-ci|sync-conflict|capacity|quota|vm-budget|...; ...\" (the resolver wrote BLOCKED: for a hard conflict), \"vm-recovery-ambiguous: ...\", \"qa-failed: ...\" (QA did not pass the exact merge SHA) or \"trunk-moved: ...\". The candidate stays on t3-swarm/sync/<runId>/candidate."
-      },
-      "modelConfig": {
-        "file": "~/.config/t3-workflow/local.json",
-        "failOpen": true,
-        "defaultProfile": "multi-model",
-        "keys": {
-          "models": "upstreamSync overrides the resolver (default gpt-6.3-astra reasoningEffort high); qa overrides regression QA (default: the profile's systems QA model, Astra 6.3 high in multi-model)."
-        },
-        "precedence": ["input.qaModel (QA only)", "local.json models.<role>", "local.json modelProfile", "multi-model"]
-      },
-      "behavior": {
-        "repoTrunkLock": "After preflight, serialize all three runners in repo-trunk:<lowercase owner/repo>:<trunk> (limit 1).",
-        "validation": "Require parents [oldLabSha, upstreamSha], unchanged normalized merge rules and lab changes confined to lab-dirs or existing lab files. Capture remerge-diff and run uncached Boat verification.",
-        "qaIsolation": "T3 Code and Electron forks require qa-isolation. When declared, require browserQaRan.",
-        "mergeRules": "Use strict SWARM merge rules and pass prepare to the verifier.",
-        "qaGate": "Require pass at the exact merge SHA with zero blockers and majors. Otherwise stop with qa-failed.",
-        "publishOrder": "Lease the lab push on oldLabSha, then fast-forward the mirror with its own lease. Mirror failure sets mirrorUpdated false without reverting the lab.",
-        "vmCleanup": "Reserve up to 240 minutes and two creates for one VM. Bound resolution and verify by reservation. Recover interrupted creates by exact receipt. Destroy after verify. onEnd retains unresolved leases and fails for retry.",
-        "boatEnv": "Before renting VMs, check the repo and exact baseBranch against trunk in T3_SWARM_BOAT_ENV (default base). Unknown responses or mismatches stop with setup. Never modify the environment.",
-        "refNamespace": "Validate candidate and probe refs and reject origin collisions under or above t3-swarm/sync/<runId>/. Keep mirror-branch outside t3-swarm/.",
-        "boatErrors": "Treat uncertain creates and timeouts as ambiguous. Destroy any returned sandbox ID. Only a sandbox-specific not-found without transport errors confirms absence.",
-        "diskGate": "Stop with capacity below 20 GB free on the home volume. Report usage and leave other runs intact."
-      }
     }
   ]
 }

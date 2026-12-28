@@ -5,7 +5,7 @@
 // browser QA when the plan touches UI (qa) -> follow-up GitHub issues -> mark ready -> CI wait ->
 // SAFE handoff, or YOLO check-behind / update-branch / pinned squash-merge. onEnd retains failed
 // Boat VM deletions for retry. v4: everything after preflight runs inside the per-repo+trunk `within`
-// lock (`repo-trunk:<owner/repo>:<base>`, limit 1) shared with run-swarm and sync-upstream. v5: QA
+// lock (`repo-trunk:<owner/repo>:<base>`, limit 1) shared with run-swarm. v5: QA
 // passes only with zero blockers/majors and no protocol gap (exact head SHA, required browser QA),
 // and YOLO stops if the PR head moved after QA.
 //
@@ -264,11 +264,6 @@ const MERGE_RULE_KEYS = [
   "affected-verify",
   "verify-location",
   "prepare",
-  "upstream-repo",
-  "upstream-branch",
-  "mirror-branch",
-  "lab-dirs",
-  "qa-isolation",
 ];
 const MERGE_RULE_REQUIRED = ["who", "conditions", "deploy-on-merge"];
 
@@ -716,7 +711,7 @@ export default workflow(
     }
     const project = pre.project;
 
-    // v4: everything after preflight holds the repo+trunk lock shared with run-swarm and sync-upstream,
+    // v4: everything after preflight holds the repo+trunk lock shared with run-swarm,
     // so an epic and a SWARM wave never race on the same repo/trunk.
     return yield* within(
       `repo-trunk:${input.repo.toLowerCase()}:${pre.baseBranch}`,

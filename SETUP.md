@@ -120,14 +120,14 @@ chmod 600 ~/.config/t3-workflow/local.json
 /opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs
 ```
 
-`sync.mjs` checks for active work first (Boat sandboxes, running, waiting or paused T3 workflow runs and unfinished thread-native Missions), copies all four [manifest workflows](./workflows/manifest.json) into `~/.t3/workflows/` (T3 hot-reloads that folder; your own workflows there are never touched), symlinks each `skills/<name>` into `~/.agents/skills`, `~/.claude/skills` and `~/.codex/skills` (an existing non-symlink is reported `skipped`, never replaced), and reports drift for `t3boat`, `t3-relay` and `t3-board` (all `missing` until Pillars 2, 4 and 5). Verify:
+`sync.mjs` checks for active work first (Boat sandboxes, running, waiting or paused T3 workflow runs and unfinished thread-native Missions), copies all three [manifest workflows](./workflows/manifest.json) into `~/.t3/workflows/` (T3 hot-reloads that folder; your own workflows there are never touched), symlinks each `skills/<name>` into `~/.agents/skills`, `~/.claude/skills` and `~/.codex/skills` (an existing non-symlink is reported `skipped`, never replaced), and reports drift for `t3boat`, `t3-relay` and `t3-board` (all `missing` until Pillars 2, 4 and 5). Verify:
 
 ```bash
-ls -l "${T3CODE_WORKFLOWS:-$HOME/.t3/workflows}"/{run-epic,run-swarm,sync-upstream,save-queue}.ts   # all four, mode 644
+ls -l "${T3CODE_WORKFLOWS:-$HOME/.t3/workflows}"/{run-epic,run-swarm,save-queue}.ts   # all three, mode 644
 "$T3_BIN" workflow list --status running --json                     # lists RUNS (not definitions); expect none yet
 ```
 
-`t3 workflow list` lists workflow **runs**, so it stays empty until the first run. The dry run exercises `save-queue` in Rung 2 and `run-epic` in Rung 4. It checks installation only for `run-swarm` and `sync-upstream`.
+`t3 workflow list` lists workflow **runs**, so it stays empty until the first run. The dry run exercises `save-queue` in Rung 2 and `run-epic` in Rung 4. It checks installation only for `run-swarm`.
 
 **1h. Stay in sync automatically:**
 
@@ -471,7 +471,7 @@ Climb in order; stop and fix at the first failing rung.
 
 ```bash
 ~/t3boat-run/run-mcp.sh doctor                                     # all ok except the expected aiProxy: unknown
-ls -l "${T3CODE_WORKFLOWS:-$HOME/.t3/workflows}"/{run-epic,run-swarm,sync-upstream,save-queue}.ts   # all four installed
+ls -l "${T3CODE_WORKFLOWS:-$HOME/.t3/workflows}"/{run-epic,run-swarm,save-queue}.ts   # all three installed
 /opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --dry-run   # drift: t3boat, t3-relay, t3-board all ok
 launchctl print "gui/$(id -u)/com.t3workflow.t3-relay" | grep -E "state ="        # state = running
 curl -s https://<your-board-domain>/api/health                     # "ok":true
@@ -536,7 +536,7 @@ In a repo's Claude manager project, say for example *"start the queue in `<featu
 
 ### Final Checklist (Agent Fills In Honestly)
 
-- [ ] **Pillar 1:** Xcode CLT, Homebrew, `/opt/homebrew/bin/node` ≥ 23.6, `gh` (one active account), `git`, `bun` ≥ 1.1.0; `t3-boat-kit` at the recorded 40-char SHA; `local.json` (`0600`) with `modelProfile`; T3 Code ≥ 0.1.15 with Labs → Workflows ON (and Labs → Linked environments ON if still on `0.1.15`; built-in on `0.1.16+`), Claude/Codex/Antigravity signed in as the profile needs, T3 Connect ON with per-device approval; `sync.mjs` linked the skills and installed all four [manifest workflows](./workflows/manifest.json) (`run-epic`, `run-swarm`, `sync-upstream`, `save-queue`). Verify each reports `current` with `node scripts/sync.mjs --check-only` from the kit checkout.
+- [ ] **Pillar 1:** Xcode CLT, Homebrew, `/opt/homebrew/bin/node` ≥ 23.6, `gh` (one active account), `git`, `bun` ≥ 1.1.0; `t3-boat-kit` at the recorded 40-char SHA; `local.json` (`0600`) with `modelProfile`; T3 Code ≥ 0.1.15 with Labs → Workflows ON (and Labs → Linked environments ON if still on `0.1.15`; built-in on `0.1.16+`), Claude/Codex/Antigravity signed in as the profile needs, T3 Connect ON with per-device approval; `sync.mjs` linked the skills and installed all three [manifest workflows](./workflows/manifest.json) (`run-epic`, `run-swarm`, `save-queue`). Verify each reports `current` with `node scripts/sync.mjs --check-only` from the kit checkout.
 - [ ] **Pillar 2:** Boat account, `boat onboard` (CLI login works: `boat env list`), GitHub App connected, AI login (proxy or spending-capped key); Boat CI key in Keychain (`boatKeychainService`, never shown), `boatKeyIssuedAt` recorded; `t3boat` at pinned SHA with `npm test` passing; `run-mcp.sh doctor` OK; `t3boat` registered centrally; test repo attached with `boat env add-repo`.
 - [ ] **Pillar 3:** topology chosen; one T3 Connect connector per always-on T3 host with Interrupt and Force stop (0.1.16+) on **Needs approval** and `Merge pull request` on **Needs approval** or blocked, `t3ConnectGrantedAt` recorded; `t3-kit-mcp` connector on `stable` (or `main`) with all 5 `kit_*` tools on Always allow.
 - [ ] **Pillar 4:** `t3-relay` at pinned SHA with `bun test` passing, `.env` (`0600`) has `T3_MCP_TOKEN`, `t3TokenIssuedAt` recorded; Chief of Staff project + Sonnet health-check routine; per-repo manager project (Slim MCP Bootstrap or Standalone + skill), connectors on, Project Coordinator ON; API-triggered Sonnet routine wired as `claude-<repo-slug>` with `filter: "workflow"` and its project route; LaunchAgent `com.t3workflow.t3-relay` running; test repo passes the readiness checklist.

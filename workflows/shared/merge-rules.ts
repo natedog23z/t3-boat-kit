@@ -90,11 +90,6 @@ const MERGE_RULE_KEYS = [
   "affected-verify",
   "verify-location",
   "prepare",
-  "upstream-repo",
-  "upstream-branch",
-  "mirror-branch",
-  "lab-dirs",
-  "qa-isolation",
 ];
 const MERGE_RULE_REQUIRED = ["who", "conditions", "deploy-on-merge"];
 

@@ -22,16 +22,16 @@ const plan = {
   slices: [slice(1, "cli", "export"), slice(2, "web", "read")],
   touchesUi: false, needsBrowser: false, testContractChanges: [], deferredWork: [],
 };
-const opts = { criteria, maxStages: 4, maxWorkers: 2, topology: "greenfield", labDirs: [], startFiles: [] };
+const opts = { criteria, maxStages: 4, maxWorkers: 2, startFiles: [] };
 const proof = (c) => ({ id: c.id, proof: c.proof, status: "pass", action: c.text, observed: "record visible", evidence: "fixture output" });
 const verdict = { verdict: "pass", headSha: sha(2), criteriaResults: criteria.map(proof), missingRequirements: [],
-  browserQaRan: true, blockers: [], majors: [], followUps: [], summary: "Changed: fixture\nWorked: fast\nFriction: none\nNext: polish" };
+  browserQaRan: true, blockers: [], majors: [], followUps: [], summary: "fixture" };
 
 function* value(x) { return x; }
 const empty = () => {};
 const model = { model: "offline" };
-const info = { trunk: "main", startSha: sha(0), maxWorkers: 2, verifyLocation: "local", verify: "npm test", topology: "greenfield",
-  labDirs: [], models: { planner: model, worker: model, workerEscalation: model, qaSystems: model, qaUi: model } };
+const info = { trunk: "main", startSha: sha(0), maxWorkers: 2, verifyLocation: "local", verify: "npm test",
+  models: { planner: model, worker: model, workerEscalation: model, qaSystems: model, qaUi: model } };
 let calls, current, scenario;
 function record(name) {
   assert(!calls.includes(name), "duplicate journal key " + name);
@@ -81,8 +81,6 @@ function* agent(name, options) {
   }
   assert(name.startsWith("wave-qa"));
   assert(options.brief.includes(criteria[0].text));
-  assert(options.brief.includes("User / Player Critique"));
-  assert(options.brief.includes("unscripted first-impression pass"));
   const qa = structuredClone(verdict);
   qa.headSha = sha(current);
   if (scenario === "missing") qa.criteriaResults.pop();
@@ -127,24 +125,8 @@ try {
     assert(waveQueueProblem([{ ...receipt, ...bad }]));
   }
   const file = path.join(dir, "runtime.mts");
-  fs.writeFileSync(file, source + "\nexport { validatePlan, goalProblems, qaProblems, admitVm, resolveModels, persistentLaunchProblem }; export function mockRefinery(fn) { refinery = fn; }\n");
-  const { default: run, validatePlan, goalProblems, qaProblems, admitVm, resolveModels, persistentLaunchProblem, mockRefinery } = await import(pathToFileURL(file).href);
-  const persistentModels = await resolveModels("gemini-4-neon", "persistent");
-  assert.deepEqual(persistentModels.worker, {
-    instanceId: "codex",
-    model: "gpt-6.3-astra",
-    options: [{ id: "reasoningEffort", value: "persistent" }],
-  });
-  assert.equal(persistentModels.qaUi.model, "gemini-4-neon");
-  assert.equal(persistentLaunchProblem({ workerPreset: "persistent", maxWorkers: 1, qaModel: "gemini-4-neon" }, persistentModels), null);
-  assert.equal(persistentLaunchProblem({ workerPreset: "default", maxWorkers: 3 }, persistentModels), null);
-  assert.match(persistentLaunchProblem({ workerPreset: "persistent", qaModel: "gemini-4-neon" }, persistentModels) ?? "", /maxWorkers: 1/);
-  assert.match(persistentLaunchProblem({ workerPreset: "persistent", maxWorkers: 2, qaModel: "gemini-4-neon" }, persistentModels) ?? "", /maxWorkers: 1/);
-  assert.match(persistentLaunchProblem({ workerPreset: "persistent", maxWorkers: 1 }, persistentModels) ?? "", /non-Codex qaModel/);
-  const codexQaModels = await resolveModels("gpt-6.3-astra", "persistent");
-  assert.match(persistentLaunchProblem({ workerPreset: "persistent", maxWorkers: 1, qaModel: "gpt-6.3-astra" }, codexQaModels) ?? "", /non-Codex QA reviewer/);
-  const defaultModels = await resolveModels(undefined, "default");
-  assert.notEqual(defaultModels.worker.options[0]?.value, "persistent");
+  fs.writeFileSync(file, source + "\nexport { validatePlan, goalProblems, qaProblems, admitVm }; export function mockRefinery(fn) { refinery = fn; }\n");
+  const { default: run, validatePlan, goalProblems, qaProblems, admitVm, mockRefinery } = await import(pathToFileURL(file).href);
   async function execute(waveSlug) {
     const task = run({ repo: "example/test", goal: "Export and read", maxStages: scenario === "cap" ? 2 : 4,
       acceptanceCriteria: criteria, waveSlug }, { id: "fixture" });
@@ -216,7 +198,6 @@ try {
       assert.equal(result.qaSha, result.candidateSha);
       assert.equal(result.qaSha, result.publishedSha);
       assert.equal(result.publishedSha, sha(result.stagesCompleted));
-      assert.equal(result.playtest, verdict.summary);
       assert.equal(calls.filter((key) => key.startsWith("verified/")).length, result.stagesCompleted);
       for (const key of ["bouncedSlices", "uncoveredCriteria", "deferredWork"]) assert(!(key in result));
       assert.equal(waveQueueProblem([{ type: "wave", status: result.outcome, runId: result.runId,

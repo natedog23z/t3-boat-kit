@@ -12,11 +12,9 @@ interface SwarmModelSet {
   workerEscalation: ModelSelection;
   qaUi: ModelSelection;
   qaSystems: ModelSelection;
-  upstreamSync: ModelSelection;
 }
 
 type ModelProfile = "multi-model" | "claude-codex" | "claude-only";
-type WorkerPreset = "default" | "persistent";
 
 const neon = (level: "medium" | "high" = "medium", modelId = "gemini-4-neon"): ModelSelection => ({
   instanceId: "antigravity",
@@ -30,7 +28,7 @@ const claudeModel = (modelId: string, effort: "medium" | "high"): ModelSelection
   options: [{ id: "effort", value: effort }],
 });
 
-const codex = (modelId: string, effort: "medium" | "high" | "persistent" = "high"): ModelSelection => ({
+const codex = (modelId: string, effort: "medium" | "high" = "high"): ModelSelection => ({
   instanceId: "codex",
   model: modelId,
   options: [{ id: "reasoningEffort", value: effort }],
@@ -39,7 +37,6 @@ const codex = (modelId: string, effort: "medium" | "high" | "persistent" = "high
 const SONNET = "claude-sonnet-5-5";
 const OPUS = "claude-opus-5-5";
 const ASTRA = "gpt-6.3-astra";
-const PERSISTENT_WORKER = codex(ASTRA, "persistent");
 
 function resolveQaOverride(modelId: string): ModelSelection {
   if (modelId.startsWith("gemini-")) return neon("medium", modelId);
@@ -54,7 +51,6 @@ const MODEL_PROFILES: Record<ModelProfile, SwarmModelSet> = {
     workerEscalation: claudeModel(OPUS, "high"),
     qaUi: neon("medium"),
     qaSystems: codex(ASTRA, "high"),
-    upstreamSync: codex(ASTRA, "high"),
   },
   "claude-codex": {
     planner: claudeModel(OPUS, "medium"),
@@ -62,7 +58,6 @@ const MODEL_PROFILES: Record<ModelProfile, SwarmModelSet> = {
     workerEscalation: claudeModel(OPUS, "high"),
     qaUi: codex(ASTRA, "high"),
     qaSystems: codex(ASTRA, "high"),
-    upstreamSync: codex(ASTRA, "high"),
   },
   "claude-only": {
     planner: claudeModel(OPUS, "medium"),
@@ -70,7 +65,6 @@ const MODEL_PROFILES: Record<ModelProfile, SwarmModelSet> = {
     workerEscalation: claudeModel(OPUS, "high"),
     qaUi: claudeModel(OPUS, "high"),
     qaSystems: claudeModel(OPUS, "high"),
-    upstreamSync: claudeModel(OPUS, "high"),
   },
 };
 
@@ -95,13 +89,12 @@ function asModelSelection(raw: unknown): ModelSelection | null {
 /**
  * Reads ~/.config/t3-workflow/local.json (fail-open, same shape as run-epic):
  *   { "modelProfile": "multi-model" | "claude-codex" | "claude-only",
- *     "models": { "planner", "worker", "workerEscalation", "qa", "upstreamSync", "builder": {instanceId, model, options?} } }
- * "worker" falls back to "builder" when unset. Precedence: input.qaModel (QA only) / input.workerPreset
- * ("persistent" -> Astra 6.3 persistent for first-pass worker) -> models.<role> -> modelProfile -> multi-model.
- * Without an explicit qa model, UI waves on greenfield repos get the profile's UI QA model and every other wave
- * the systems QA model (Astra 6.3 in multi-model).
+ *     "models": { "planner", "worker", "workerEscalation", "qa", "builder": {instanceId, model, options?} } }
+ * "worker" falls back to "builder" when unset. Precedence: input.qaModel (QA only) -> models.<role>
+ * -> modelProfile -> multi-model. Without an explicit qa model, UI waves get the profile's UI QA model
+ * and every other wave the systems QA model (Astra 6.3 in multi-model).
  */
-async function resolveModels(qaModelOverride: string | undefined, workerPreset?: WorkerPreset) {
+async function resolveModels(qaModelOverride: string | undefined) {
   let config: Record<string, unknown> = {};
   try {
     const raw = await readFile(path.join(os.homedir(), ".config", "t3-workflow", "local.json"), "utf8");
@@ -121,18 +114,13 @@ async function resolveModels(qaModelOverride: string | undefined, workerPreset?:
     config.models && typeof config.models === "object" && !Array.isArray(config.models)
       ? (config.models as Record<string, unknown>)
       : {};
-  const plannerOverride = asModelSelection(overrides.planner);
   const qaOverride = qaModelOverride?.trim() ? resolveQaOverride(qaModelOverride.trim()) : asModelSelection(overrides.qa);
-  const defaultWorker = asModelSelection(overrides.worker) ?? asModelSelection(overrides.builder) ?? base.worker;
   return {
     profile,
-    plannerExplicit: plannerOverride !== null,
-    planner: plannerOverride ?? base.planner,
-    worker: workerPreset === "persistent" ? PERSISTENT_WORKER : defaultWorker,
+    planner: asModelSelection(overrides.planner) ?? base.planner,
+    worker: asModelSelection(overrides.worker) ?? asModelSelection(overrides.builder) ?? base.worker,
     workerEscalation: asModelSelection(overrides.workerEscalation) ?? base.workerEscalation,
-    qaExplicit: qaOverride !== null,
     qaUi: qaOverride ?? base.qaUi,
     qaSystems: qaOverride ?? base.qaSystems,
-    upstreamSync: asModelSelection(overrides.upstreamSync) ?? base.upstreamSync,
   };
 }

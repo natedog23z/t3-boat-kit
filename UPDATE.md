@@ -77,10 +77,10 @@ For daily cleanup, preview the plist with `scripts/install-sync-agent.sh --prune
 
 ## 3. Verify
 
-Check all four [manifest workflows](./workflows/manifest.json). Each must report `current`. Review any remaining companion drift.
+Check all three [manifest workflows](./workflows/manifest.json). Each must report `current`. Review any remaining companion drift.
 
 ```bash
-ls -l "${T3CODE_WORKFLOWS:-$HOME/.t3/workflows}"/{run-epic,run-swarm,sync-upstream,save-queue}.ts
+ls -l "${T3CODE_WORKFLOWS:-$HOME/.t3/workflows}"/{run-epic,run-swarm,save-queue}.ts
 /opt/homebrew/bin/node ~/t3-workflow/repos/t3-boat-kit/scripts/sync.mjs --check-only
 /opt/homebrew/bin/node -e 'const m=require(process.env.HOME+"/t3-workflow/repos/t3-boat-kit/workflows/manifest.json");console.log(m.workflows.map(w=>w.name+" v"+w.version).join(", "), "| minT3Version", m.minT3Version)'
 T3_BIN="$(command -v t3 || echo "$HOME/.t3/bin/t3")"; "$T3_BIN" --version   # >= manifest minT3Version and versions.json minVersions.t3

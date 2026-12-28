@@ -52,8 +52,7 @@ function asSandbox(raw: unknown): BoatSandbox | null {
   };
 }
 
-// <swarm-guards> Pure helpers shared verbatim by run-swarm.ts and sync-upstream.ts (keep the two copies
-// identical; scripts/fixtures/swarm/run.mjs extracts this block from both files and tests it offline).
+// <swarm-guards> Pure helpers; scripts/fixtures/swarm/run.mjs extracts this block and tests it offline.
 
 /** The t3boat / boat call a failure came from: only `create` may read t3boat's deletion confirmation. */
 type BoatOp = "create" | "resume" | "park" | "delete";
@@ -147,7 +146,6 @@ function waveSlugProblem(slug: string): string | null {
   if (slug.includes("..")) return `"${slug}" must not contain ".."`;
   if (slug.endsWith(".")) return `"${slug}" must not end with "."`;
   if (/\.lock$/i.test(slug)) return `"${slug}" must not end with ".lock"`;
-  if (slug.toLowerCase() === "sync") return `"${slug}" is reserved for sync-upstream (t3-swarm/sync/...)`;
   return null;
 }
 
@@ -232,10 +230,10 @@ async function boatEnvPreflight(repo: string, trunk: string): Promise<string | n
 
 /**
  * Before any VM exists: every ref the run will push passes `git check-ref-format`, and no branch on
- * origin shares its namespace (`git ls-remote --heads`). `alsoExisting` adds refs the run will create
- * or move that may not exist yet. Stale local remote-tracking refs are never touched here.
+ * origin shares its namespace (`git ls-remote --heads`). Stale local remote-tracking refs are never
+ * touched here.
  */
-async function refPreflight(repo: string, planned: ReadonlyArray<string>, owned: ReadonlyArray<string>, alsoExisting: ReadonlyArray<string> = []): Promise<string | null> {
+async function refPreflight(repo: string, planned: ReadonlyArray<string>, owned: ReadonlyArray<string>): Promise<string | null> {
   for (const ref of [...planned, ...owned]) {
     const r = await runProc("git", ["check-ref-format", ref], { timeoutMs: 10_000 });
     if (r.code !== 0) return `setup: the generated ref "${ref}" is not a valid git ref name (git check-ref-format)`;
@@ -245,7 +243,7 @@ async function refPreflight(repo: string, planned: ReadonlyArray<string>, owned:
     ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "ls-remote", "--heads", `https://github.com/${repo}.git`],
     120_000,
   );
-  const conflicts = refNamespaceConflicts([...parseLsRemoteHeads(out), ...alsoExisting], planned, owned);
+  const conflicts = refNamespaceConflicts(parseLsRemoteHeads(out), planned, owned);
   return conflicts.length > 0 ? refConflictMessage(repo, conflicts) : null;
 }
 
