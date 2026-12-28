@@ -13,6 +13,7 @@ const usage = `Usage: node scripts/prune-host.mjs [options]
   --min-age-hours N     minimum age in hours (default 24)
   --worktrees-dir PATH  default ~/.t3/worktrees
   --refinery-dir PATH   default ~/t3-refinery
+  --missions-dir PATH   default ~/.local/state/t3-thread-missions (ended Missions' scratch only)
   --include-caches      also remove old npm cache temporary files
   --help                show this help`;
 
@@ -22,20 +23,21 @@ function options() {
     "min-age-hours": { type: "string", default: "24" }, "include-caches": { type: "boolean" },
     "worktrees-dir": { type: "string", default: path.join(os.homedir(), ".t3/worktrees") },
     "refinery-dir": { type: "string", default: path.join(os.homedir(), "t3-refinery") },
+    "missions-dir": { type: "string", default: path.join(os.homedir(), ".local/state/t3-thread-missions") },
   } });
   const hours = Number(v["min-age-hours"]);
   if (!v["min-age-hours"].trim() || !Number.isFinite(hours) || hours < 0) {
     throw new Error("--min-age-hours must be a non-negative finite number");
   }
-  const roots = [v["worktrees-dir"], v["refinery-dir"]].map((value) => {
+  const roots = [v["worktrees-dir"], v["refinery-dir"], v["missions-dir"]].map((value) => {
     if (!value.trim()) throw new Error("empty root path");
     const root = normalize(value);
     if (root === path.parse(root).root || root === normalize(os.homedir()) || root === normalize(process.cwd())) {
-      throw new Error("use dedicated worktree and Refinery roots");
+      throw new Error("use dedicated worktree, Refinery and Mission roots");
     }
     return root + path.sep;
   });
-  if (roots[0].startsWith(roots[1]) || roots[1].startsWith(roots[0])) throw new Error("cleanup roots overlap");
+  if (roots.some((a, i) => roots.some((b, j) => i !== j && a.startsWith(b)))) throw new Error("cleanup roots overlap");
   return { ...v, hours };
 }
 
@@ -44,6 +46,35 @@ function command(bin, args, env = process.env) {
     encoding: "utf8", timeout: 30_000, maxBuffer: 16 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"], env,
   }).trimEnd();
+}
+
+// Mission records, read-only. No database means no Missions. Any other problem is fatal.
+async function readMissions(dir) {
+  const file = path.join(dir, "missions.db");
+  if (!fs.existsSync(file)) return new Map();
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    return new Map(db.prepare("SELECT id, record FROM missions").all().map(({ id, record }) => {
+      const s = JSON.parse(record);
+      if (!/^[a-z][a-z0-9-]{0,39}$/.test(id) || !Number.isFinite(s.updated)) throw new Error();
+      return [id, { terminal: s.terminal === true, updated: s.updated }];
+    }));
+  } finally {
+    db.close();
+  }
+}
+
+// Hold an active Mission's scratch and Refinery clone, and every worktree while any Mission runs.
+function missionHold(missions, root, kind, dir, cutoff) {
+  const active = [...missions].filter(([, m]) => !m.terminal).map(([id]) => id);
+  if (kind === "worktree" && active.length) return "active-mission";
+  const name = path.basename(dir).toLowerCase();
+  if (kind === "refinery" && active.some((id) => name === id || name.endsWith("-" + id))) return "active-mission";
+  if (kind !== "mission") return;
+  const m = missions.get(path.relative(root, dir).split(path.sep)[0]);
+  if (!m?.terminal) return "active-mission";
+  if (m.updated > cutoff) return "too-new";
 }
 
 // The CLI's thread list is project-scoped and lacks worktree paths. Read the T3 v2
@@ -305,7 +336,16 @@ async function prune(opts, report) {
   const cutoff = Date.now() - opts.hours * 3600_000;
   const live = await activity(cutoff);
   try {
-    const active = live.snapshot();
+    const missionsRoot = path.resolve(opts["missions-dir"]);
+    async function holds() {
+      const missions = await readMissions(missionsRoot);
+      const check = live.snapshot();
+      return {
+        missions,
+        reason: (kind, file) => missionHold(missions, missionsRoot, kind, file, cutoff) ?? check(kind, file),
+      };
+    }
+    const { missions, reason: active } = await holds();
     const candidates = [];
     const parents = new Set();
     function skipped(kind, file, err) {
@@ -326,12 +366,19 @@ async function prune(opts, report) {
         if (kind === "cache" ? !st.isFile() || st.nlink !== 1 : !st.isDirectory()) skip("unreadable");
         candidates.push({ kind, file, st });
       } catch (err) {
-        if (device === undefined && err.code === "ENOENT") return;
+        if (device === undefined && ["ENOENT", "ENOTDIR"].includes(err.code)) return;
         skipped(kind, file, err);
       }
     }
     scan("worktree", path.resolve(opts["worktrees-dir"]), 2);
     scan("refinery", path.resolve(opts["refinery-dir"]), 3);
+    // Kept receipts and missions.db always stay. Only named scratch directories are candidates.
+    for (const id of missions.keys()) {
+      const own = path.join(missionsRoot, id);
+      if (!fs.lstatSync(own, { throwIfNoEntry: false })?.isDirectory()) continue;
+      scan("mission", path.join(own, "parent"), 0);
+      for (const name of fs.readdirSync(own)) scan("mission", path.join(own, name, "qa-temp"), 0);
+    }
     if (opts["include-caches"]) scan("cache", path.join(os.homedir(), ".npm/_cacache/tmp"), 1);
 
     for (const { kind, file, st } of candidates) {
@@ -347,7 +394,7 @@ async function prune(opts, report) {
         continue;
       }
       // Re-read live state after expensive checks. A failed refresh aborts the run.
-      const reason = live.snapshot()(kind, file);
+      const reason = (await holds()).reason(kind, file);
       try {
         if (reason) skip(reason);
         verifyUnchanged(file, st);
@@ -378,7 +425,7 @@ try {
   if (opts.help) console.log(usage);
   else await prune(opts, report);
 } catch (err) {
-  report.error = opts ? "T3 active-work inspection failed. Check the T3 CLI and local state schema." : err.message;
+  report.error = opts ? "T3 active-work inspection failed. Check the T3 CLI, local state schema and missions.db." : err.message;
   process.exitCode = opts ? 1 : 2;
 }
 if (!opts?.help) {

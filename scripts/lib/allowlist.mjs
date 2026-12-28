@@ -2,6 +2,7 @@
 // Zero dependencies; Node >= 23.6. No I/O: every function takes strings and returns values.
 //
 // scripts/refinery-land.mjs uses these helpers to read allowlists and the "## Merge rules" section.
+// scripts/thread-mission.mjs uses mergePolicy and allowedPublishModes for its landing ceiling.
 //
 // Allowlist entries are repo-relative paths. An entry names a file or a directory: it covers
 // itself and everything under it. A trailing "/" only makes the directory intent explicit, and
@@ -221,4 +222,66 @@ export function extractMergeRulesBlock(agentsMdText) {
     fencedHeadingLines,
     malformedLines,
   };
+}
+
+// The same keys and structural rules as workflows/shared/merge-rules.ts.
+export const MERGE_RULE_KEYS = [
+  "who",
+  "conditions",
+  "deploy-on-merge",
+  "docs-only-qa-exemption",
+  "status-only-qa-exemption",
+  "verify",
+  "affected-verify",
+  "verify-location",
+  "prepare",
+];
+
+/**
+ * The live merge policy of an AGENTS.md. A missing or structurally invalid section reads as
+ * owner-only with `problem` set, and none of its other keys are trusted.
+ */
+export function mergePolicy(agentsMdText) {
+  const r = extractMergeRulesBlock(agentsMdText);
+  const k = r.keys;
+  const unknown = Object.keys(k).filter((key) => !MERGE_RULE_KEYS.includes(key));
+  const missing = ["who", "conditions", "deploy-on-merge"].filter((key) => !k[key]);
+  const problem = !r.found
+    ? "no ## Merge rules section"
+    : r.headingLines.length > 1
+      ? "more than one ## Merge rules heading"
+      : r.fencedHeadingLines.length > 0
+        ? "a ## Merge rules heading inside a code fence"
+        : r.malformedLines.length > 0
+          ? `lines that are not "- key: value" (${r.malformedLines.join(", ")})`
+          : r.duplicateKeys.length > 0
+            ? `duplicate keys: ${r.duplicateKeys.join(", ")}`
+            : unknown.length > 0
+              ? `unknown keys: ${unknown.join(", ")}`
+              : missing.length > 0
+                ? `missing keys: ${missing.join(", ")}`
+                : !["yes", "no"].includes(k["deploy-on-merge"])
+                  ? "deploy-on-merge must be yes or no"
+                  : k["verify-location"] !== undefined && !["boat", "local"].includes(k["verify-location"])
+                    ? "verify-location must be boat or local"
+                    : undefined;
+  if (problem) return { who: "owner-only", deploy: "yes", problem };
+  return {
+    who: ["parent", "swarm"].includes(k.who) ? k.who : "owner-only",
+    deploy: k["deploy-on-merge"],
+    verify: k.verify || undefined,
+    location: k["verify-location"],
+    prepare: k.prepare || undefined,
+  };
+}
+
+/** Landing modes a policy permits. Each looser `who` keeps the stricter modes below it. */
+export function allowedPublishModes(policy) {
+  const trunk = policy.who === "swarm" && policy.deploy === "no" && Boolean(policy.verify);
+  return [
+    "candidate",
+    "pr-safe",
+    ...(policy.who === "parent" || trunk ? ["pr-auto"] : []),
+    ...(trunk ? ["trunk"] : []),
+  ];
 }

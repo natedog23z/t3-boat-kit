@@ -2,11 +2,17 @@
 
 Single source of truth for the **Claude Projects → T3 Code Workflows → Boat.dev** coding workflow, watched from **Vercel Board (`t3-board`)** and kept current by **`t3-kit-mcp`**. The kit holds the canonical T3 workflows (`run-epic`, `run-swarm` and `save-queue`), the Claude manager templates and skill, the shared T3 agent skills, setup and update runbooks, and SHA-pinned versions of [`t3boat`](https://github.com/natedog23z/t3boat), [`t3-relay`](https://github.com/natedog23z/t3-relay) and [`t3-board`](https://github.com/natedog23z/t3-board).
 
-## Thread-native Mission (supervised pilot)
+## Thread-native Mission
 
-The [thread-native Mission pilot](./THREAD-MISSION.md) is an optional supervised Game Lab path with a Persistent Astra parent, Opus coding and independent QA. It produces a candidate for human review and never pushes to main. SWARM, YOLO and SAFE are separate modes.
+[Thread-native Mission](./THREAD-MISSION.md) is the way to launch new work on any enrolled repo. A Persistent Astra parent on the Mac plans and delegates, Opus codes on Boat, and a fresh code reviewer (plus a browser reviewer for UI work) judges each candidate for up to three rounds. A deterministic `publish` then lands it the way your `AGENTS.md` allows.
 
-## How the queue works
+- **Roadmap or goal.** Approve an ordered list of slices once and Claude chains them overnight, or launch one open-ended goal that reports back.
+- **Landing.** `pr-safe` leaves a green PR for you, `pr-auto` squash-merges after CI, `trunk` pushes directly and `candidate` only keeps the verified branch.
+- **Unattended.** **Launch** approves a `full-access` parent without per-command prompts, inside the card's scope, budget and deadline.
+
+## How the workflow queue works (`run-epic`, `run-swarm`)
+
+These workflows remain as a fallback while Mission replaces them. Missions use the same `queue.json`, Relay events and Board.
 
 ![Claude launches T3 workflows on the Mac. save-queue v2 updates queue.json on t3-state by compare-and-swap. run-epic v6 builds on Boat or locally, then runs QA and checks CI before a pinned squash merge (YOLO) or owner handoff (SAFE). run-swarm v5 verifies each stage of parallel Boat work, then requires QA evidence for every frozen criterion before one push to trunk. Relay wakes Claude and updates Board. The kit MCP serves the skill, prompts and contracts.](./docs/workflow-flowchart.svg)
 
@@ -38,7 +44,7 @@ Replace `<RELEASE_TAG>` with the latest dated release tag in [CHANGELOG.md](./CH
 
   (or `--ref <40-char-sha> --all` to pin an exact commit). It moves the kit to the newest release tag, installs workflows and skills, and moves `t3boat`, `t3-relay` and `t3-board` to their `versions.json` pins (install + tests, rollback on failure, `t3-relay` restart; dirty checkouts are skipped). It refuses to run while a Boat sandbox or a T3 workflow run is active, and never overwrites your local config or Keychain secrets. The Chief of Staff's 07:00 check tells you when an update ships; [scripts/install-sync-agent.sh](./scripts/install-sync-agent.sh) optionally runs the sync daily at 05:00 when nothing is active. Or tell your coding agent: *"Follow `~/t3-workflow/repos/t3-boat-kit/UPDATE.md` to update my workflow kit to `<40-char-commit-sha>`."* See [UPDATE.md](./UPDATE.md).
 
-**Optional host cleanup (#40).** Preview with `node scripts/prune-host.mjs --dry-run`. Remove `--dry-run` to delete eligible T3 worktrees and Refinery run directories at least 24 hours old. Add `--prune` to `scripts/install-sync-agent.sh` for daily idle cleanup. See [UPDATE.md](./UPDATE.md#optional-host-cleanup) for the safety checks and limits.
+**Optional host cleanup (#40).** Preview with `node scripts/prune-host.mjs --dry-run`. Remove `--dry-run` to delete eligible T3 worktrees, Refinery run directories and ended Mission scratch at least 24 hours old. Add `--prune` to `scripts/install-sync-agent.sh` for daily idle cleanup. See [UPDATE.md](./UPDATE.md#optional-host-cleanup) for the safety checks and limits.
 
 ## Customization
 
@@ -50,9 +56,9 @@ Replace `<RELEASE_TAG>` with the latest dated release tag in [CHANGELOG.md](./CH
 
 Each target repository declares its merge policy in one `## Merge rules` section in `AGENTS.md` on the default branch. Copy the [appendix](#appendix-agentsmd-merge-rules-template) without a code fence and choose one value per key.
 
-- `who: owner-only` selects **SAFE**. You merge on GitHub.
-- `who: parent` allows **YOLO**. `run-epic` can merge after CI and QA.
-- `who: swarm` allows **SWARM**. `run-swarm` publishes directly to trunk and requires `deploy-on-merge: no` and a pinned `verify` command.
+- `who: owner-only` selects **SAFE** (`pr-safe`). You merge on GitHub.
+- `who: parent` allows **YOLO** (`pr-auto`). A Mission or `run-epic` can merge after CI and QA.
+- `who: swarm` allows **SWARM** (`trunk`). A Mission or `run-swarm` publishes directly to trunk and requires `deploy-on-merge: no` and a pinned `verify` command.
 
 A missing or malformed section defaults to `owner-only`. This includes fenced or duplicate headings, unknown keys and repeated keys. The manager may tighten the repo's policy for a run and can never loosen it.
 
@@ -70,7 +76,7 @@ This repository is canonical for `workflows/`, `claude/`, `skills/` and `mcp/`. 
 
 - [workflows/](./workflows/) — T3 workflows and their [versioned contracts](./workflows/manifest.json).
 - [claude/](./claude/README.md) — Project setup, routine templates and the [manager rulebook](./claude/skill/SKILL.md).
-- [THREAD-MISSION.md](./THREAD-MISSION.md) — Set up, operate and recover the supervised thread-native Mission pilot.
+- [THREAD-MISSION.md](./THREAD-MISSION.md) — Set up, operate and recover thread-native Missions.
 - [mcp/](./mcp/README.md) — Read-only kit server for Claude and T3 agents.
 - [skills/](./skills/) — Shared T3 skills, including [Mac browser and computer use](./skills/mac-browser-computer-use/SKILL.md).
 - [scripts/](./scripts/) — [Sync](./scripts/sync.mjs), [health checks](./scripts/health-check.mjs), [host cleanup](./scripts/prune-host.mjs), [Refinery](./scripts/refinery-land.mjs) and [offline fixtures](./scripts/fixtures/).
@@ -81,7 +87,7 @@ This repository is canonical for `workflows/`, `claude/`, `skills/` and `mcp/`. 
 
 Copy everything from the `## Merge rules` line below to the end of this file into the target repo's `AGENTS.md` exactly as it stands, without adding a code fence, then keep one value per key.
 
-`who: swarm` (direct-to-trunk SWARM mode, see the [workflow contracts](./workflows/manifest.json)) also requires `deploy-on-merge: no` and a `- verify: <command>` line (the pinned full verify command), or preflight blocks. SWARM repos may add these optional keys, one `- key: value` line each, after the lines below: `affected-verify` (a faster affected-only check), `verify-location` (`boat` or `local`; under `local`, `verify`, `affected-verify` and any custom base-test command run on the Mac in a fresh detached worktree with no `node_modules/` and no `prepare:` step, so make them self-contained, for example `npm ci --prefer-offline --no-audit --silent && npm test`, and never symlink `node_modules/`) and `prepare` (an owner-pinned prep command, such as a frozen-lockfile install, that the Boat verifier runs in the clean checkout before `verify`). Other repos leave all of them out.
+`who: swarm` (direct-to-trunk mode for [Missions](./THREAD-MISSION.md) and [`run-swarm`](./workflows/manifest.json)) also requires `deploy-on-merge: no` and a `- verify: <command>` line (the pinned full verify command), or preflight blocks. SWARM repos may add these optional keys, one `- key: value` line each, after the lines below: `affected-verify` (a faster affected-only check), `verify-location` (`boat` or `local`; under `local`, `verify`, `affected-verify` and any custom base-test command run on the Mac in a fresh detached worktree with no `node_modules/` and no `prepare:` step, so make them self-contained, for example `npm ci --prefer-offline --no-audit --silent && npm test`, and never symlink `node_modules/`) and `prepare` (an owner-pinned prep command, such as a frozen-lockfile install, that the Boat verifier runs in the clean checkout before `verify`). Other repos leave all of them out.
 
 ## Merge rules
 - who: owner-only | parent | swarm

@@ -6,7 +6,7 @@ The [manager skill](./skill/SKILL.md) governs launch, queue ownership, event dis
 
 ## Thread-native Mission
 
-For the optional supervised [Game Lab thread pilot](../THREAD-MISSION.md), use manager skill revision 24 and refresh the project bootstrap and routine together. Launch approves a `full-access` parent without per-command prompts. Supervision limits work to a candidate within the budget and deadline. Human review is required before publication. Never push to main or production. Queue rules still apply to Workflow runs.
+New work on every enrolled repo runs as a [thread-native Mission](../THREAD-MISSION.md). Use manager skill revision 25 and refresh the project bootstrap and routine together. One **Launch** approves a `full-access` parent without per-command prompts, and every listed roadmap slice chains overnight on the same terms. `AGENTS.md` on the default branch decides whether a slice stops at a PR, merges after CI or lands on trunk. `run-epic` and `run-swarm` remain as a fallback.
 
 ## Topology
 
@@ -18,7 +18,7 @@ For the optional supervised [Game Lab thread pilot](../THREAD-MISSION.md), use m
 
 Enable GitHub, T3 Connect and [t3-kit-mcp](../mcp/README.md) on each project. The public read-only kit connector serves releases at `https://t3-kit-mcp.vercel.app/mcp` and live main at `?channel=main` (or self-host your own). Without it, follow the Standalone note in the bootstrap. See [UPDATE.md](../UPDATE.md) for local sync.
 
-- **Always allow:** read-only tools, **`Read a T3 thread`**, **`Workflow runs`** (optionally **`Respond on pull request`**).
+- **Always allow:** read-only tools, **`Launch a T3 thread`** (`t3_thread_launch`), **`Read a T3 thread`**, **`Workflow runs`** (optionally **`Respond on pull request`**). Without the first and last, an overnight routine stops at a permission prompt.
 - On Mission hosts keep **`T3 pending request`** under human control. Other installations can keep the existing pending-request permissions.
 - Keep **`Interrupt a T3 thread`** and **`Force stop a T3 thread`** (T3 Code `0.1.16+`) on **Needs approval**.
 - **Needs approval (or blocked):** **`Merge pull request`**.
@@ -32,6 +32,7 @@ Record each result with the date and the 40-char head SHA involved ([SETUP.md](.
 - [ ] **YOLO end to end (`who: parent`):** `run-epic` plans, reviews, builds on Boat, runs QA, merges Epic 1 pinned to the exact SHA, and `workflow.run_ended` wakes Claude to update `t3-state` and launch Epic 2 unattended.
 - [ ] **SAFE end to end (`who: owner-only`):** `run-epic` ends `ready-for-owner`, Claude posts the PR card (zero merge attempt), the owner merges on GitHub, and Claude's next fire updates `t3-state` and launches Epic 2.
 - [ ] **SWARM end to end (`who: swarm`):** `run-swarm` lands a wave with one trunk push, `workflow.run_ended` (`landed`) wakes Claude to record `runId`, `qaSha`, `publishedSha`, `verifiedCriteria` and `compareUrl` and launch the next item; a stale `save-queue` write stops with `stale-queue-blob` and Claude rereads instead of resending.
-- [ ] **Thread-native Mission (opt-in, Game Lab):** Check a supervised launch, verify the `full-access` parent starts from the exact approved card, verify routines stay watch-only and read the parent report through T3 Connect. Record the candidate SHA and the independent QA evidence.
+- [ ] **Mission end to end:** one Launch starts a `full-access` parent from the exact approved card, both reviewers judge the same SHA, and `publish` follows `AGENTS.md`. Start with `candidate`, then the repo's own landing mode. Record the SHA, QA rounds and follow-up issues.
+- [ ] **Mission chaining:** a two-slice roadmap launches slice 2 from the routine with no approval prompt after slice 1 lands or merges. On `pr-safe` it waits for the owner's merge unless slice 2 is `independent: true`.
 - [ ] **Watch-only:** while `manager` names another manager, Claude makes no `save-queue` call, workflow launch or GitHub comment.
 - [ ] **Quota:** over at least one real epic, record total routine fires and the share of the 5-hour and weekly Max quota used (routine pinned to Sonnet).

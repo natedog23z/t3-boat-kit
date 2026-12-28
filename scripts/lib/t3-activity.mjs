@@ -1,6 +1,7 @@
 // Host-only T3 CLI discovery and activity checks. Paused runs can still resume.
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 export const ACTIVE_WORKFLOW_STATUSES = Object.freeze(["running", "waiting", "paused"]);
 
@@ -49,4 +50,39 @@ export function* listActiveWorkflowRuns({ command, binary = "t3", override, env,
     if (!Array.isArray(runs)) throw new Error("expected a JSON array");
     yield { status, runs };
   }
+}
+
+function readState(home, sql, ...params) {
+  const base = process.env.T3CODE_HOME || path.join(home, ".t3");
+  const db = new DatabaseSync(path.join(base, "userdata/statev2.sqlite"), { readOnly: true });
+  try {
+    return db.prepare(sql).all(...params);
+  } finally {
+    db.close();
+  }
+}
+
+// The local checkout of one T3 project. T3 CLIs without `project list` fall back to the
+// server's own projection, read-only.
+export function projectRoot({ command, home, projectId }) {
+  let list;
+  try {
+    const out = JSON.parse(command("t3", ["project", "list", "--json"]));
+    list = Array.isArray(out) ? out : out.projects;
+  } catch {}
+  if (!Array.isArray(list))
+    list = readState(home, "SELECT project_id id, workspace_root workspaceRoot FROM projection_projects WHERE deleted_at IS NULL");
+  const found = list.find((p) => (p.id ?? p.projectId) === projectId);
+  const root = found?.workspaceRoot ?? found?.path;
+  if (typeof root !== "string" || !path.isAbsolute(root)) throw new Error(`no local checkout for T3 project ${projectId}`);
+  return root;
+}
+
+// The repo a workflow run was started for. The CLI does not report run input.
+// Undefined when it cannot be read, and callers must then assume a conflict.
+export function workflowRepo(home, runId) {
+  try {
+    const [row] = readState(home, "SELECT json_extract(input_json, '$.repo') repo FROM workflow_runs WHERE run_id = ?", runId);
+    return typeof row?.repo === "string" ? row.repo : undefined;
+  } catch {}
 }

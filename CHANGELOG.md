@@ -4,6 +4,13 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- [Thread-native Mission](./THREAD-MISSION.md) now works on every enrolled repo and can land its own work. `run-epic`, `run-swarm` and `save-queue` are unchanged.
+  - `publish` lands through `candidate`, `pr-safe`, `pr-auto` or `trunk`, capped by the repo's live `## Merge rules`. It files unresolved QA findings as issues and resumes safely after a crash.
+  - UI work gets a browser review alongside the code review. QA stops after three rounds. A remaining P0 ends as `qa-p0-blocker`, and lesser findings become follow-ups.
+  - Missions lock per repo and branch. `missionModels` in `local.json` changes any role, `tick --all` drives every Mission from one LaunchAgent, and `prune-host.mjs` removes ended Mission scratch.
+  - Claude manager revision 25 launches roadmaps or single goals and chains approved slices overnight with `full-access`.
+  - Before syncing, update Relay and Board and finish active Missions. Then refresh the project bootstrap and routine, set `t3_thread_launch` and Workflow runs to Always allow, and install the [Mission tick](./SETUP.md#optional-mission-tick).
+
 - Removed open-source fork support and Director mode. `sync-upstream`, the `upstream-sync` queue type, `DIRECTOR-SETUP.md`, the Persistent SWARM worker (`workerPreset`) and the QA `playtest` debrief are gone. `run-swarm` is now v5. `run-epic`, `save-queue` and thread-native Mission behave as before. Claude manager revision 24 drops the matching rules.
   - Before syncing, finish or stop active `run-swarm` and `sync-upstream` runs and Director campaigns.
   - Delete `upstream-repo`, `upstream-branch`, `mirror-branch`, `lab-dirs` and `qa-isolation` from each target repo's `## Merge rules`. They are now unknown keys, so a section that keeps one is invalid: SWARM is blocked and epics become owner-only.
