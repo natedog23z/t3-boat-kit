@@ -325,7 +325,7 @@ save();
 `,
   );
   git("init", "-b", "main");
-  git("init", "--bare", remote);
+  git("init", "--bare", "-b", "main", remote);
   git("remote", "add", "origin", remote);
   mkdirSync(join(repo, "games"));
   writeFileSync(join(repo, "games/x"), "one");
