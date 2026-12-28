@@ -1,14 +1,22 @@
-import { check, sha } from "./thread-mission.mjs";
+import { check, repoOK, sha } from "./thread-mission.mjs";
 
-// Boat pre-populates main, sometimes with a blobless clone. The provider's normal
+// Boat's pre-clone. The repo is checked against a strict pattern before it reaches a shell.
+export function workspace(card) {
+  check(repoOK(card.repo), "invalid repo");
+  return "/home/user/" + card.repo.split("/")[1];
+}
+
+// Boat pre-populates the trunk branch, sometimes with a blobless clone. The provider's normal
 // Git context can materialize missing blobs. The credential-free launcher cannot.
 export function checkoutCommand(s, a) {
   check(sha(a.base) && sha(s.card.start) && /^t3-thread\/[a-z][a-z0-9-]{0,39}\/candidate$/.test(s.ref));
+  const dir = workspace(s.card);
+  const url = "https://github.com/" + s.card.repo;
   return `set -eu
-cd /home/user/game-lab
+cd ${dir}
 export GIT_TERMINAL_PROMPT=0
-test "$(git remote get-url --all origin)" = https://github.com/natedog23z/game-lab.git ||
-  test "$(git remote get-url --all origin)" = https://github.com/natedog23z/game-lab
+test "$(git remote get-url --all origin)" = ${url}.git ||
+  test "$(git remote get-url --all origin)" = ${url}
 test "$(git remote get-url --push --all origin)" = "$(git remote get-url --all origin)"
 test -z "$(git status --porcelain)"
 case "$(git rev-parse HEAD)" in

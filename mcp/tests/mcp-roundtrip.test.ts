@@ -282,14 +282,17 @@ describe("MCP round trip against this repository's own checkout", () => {
       assert.deepEqual(data.t3Skills.map((s: { name: string }) => s.name).sort(), ["mac-browser-computer-use", "mission-coordinator", "mission-hill-climb"]);
       assert.deepEqual(data.prompts.map((p: { name: string }) => p.name).sort(), Object.keys(PROMPTS));
       const manager = data.claudeSkills.find((s: { name: string }) => s.name === "t3-claude-manager");
-      assert.equal(manager?.skillRev, "24");
+      assert.equal(manager?.skillRev, "25");
       const skill = textOf(await client.callTool({ name: "kit_get_skill", arguments: { name: manager.name } }), 1);
       assert.match(skill, /Launch Card proposal/);
       assert.match(skill, /Thread-native Mission/);
       assert.match(skill, /runtimeMode: "full-access"/);
       assert.match(skill, /interactionMode: "default"/);
       assert.doesNotMatch(skill, /Inherit permissions/i);
-      assert.doesNotMatch(skill, /run-mission|mission-wave|mission-control|mission-reconcile/);
+      assert.doesNotMatch(skill, /mission-wave|mission-control|mission-reconcile/);
+      assert.match(skill, /workflow: "run-mission"/);
+      for (const outcome of ["landed", "merged", "ready-for-owner", "complete", "qa-p0-blocker", "stopped-with-progress"])
+        assert.ok(skill.includes(`\`${outcome}\``), outcome);
       assert.doesNotMatch(skill, /director|cadence|playtest|workerPreset|upstream/i);
       assert.match(skill, /verifiedCriteria/);
       assert.doesNotMatch(skill, /partial-land|bouncedSlices|uncoveredCriteria|deferredWork|relay\.stall/);

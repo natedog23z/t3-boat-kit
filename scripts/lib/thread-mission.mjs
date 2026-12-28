@@ -1,12 +1,45 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
-export const roles = {
+// [provider, model, option, value] for the parent and each child role.
+export const defaultModels = {
+  parent: ["codex", "gpt-6.3-astra", "reasoningEffort", "persistent"],
   plan: ["antigravity", "gemini-4-neon", "thought_level", "high"],
-  code: ["claudeAgent", "claude-opus-5-5", "effort", "high"],
+  code: ["claudeAgent", "claude-opus-5-6", "effort", "high"],
   hill: ["codex", "gpt-6.3-astra", "reasoningEffort", "persistent"],
-  qa: ["codex", "gpt-6.3-astra", "reasoningEffort", "high"],
+  review: ["antigravity", "gemini-4-neon", "thought_level", "high"],
+  "browser-qa": ["codex", "gpt-6.3-astra", "reasoningEffort", "high"],
 };
+// Host overrides from local.json. A bad entry keeps that role's default and is reported.
+export function missionModels(overrides, warn = () => {}) {
+  const models = { ...defaultModels };
+  if (overrides === undefined) return models;
+  if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) {
+    warn("missionModels is not an object, using defaults");
+    return models;
+  }
+  for (const [role, entry] of Object.entries(overrides)) {
+    if (
+      Object.hasOwn(defaultModels, role) &&
+      Array.isArray(entry) &&
+      entry.length === 4 &&
+      entry.every((v) => typeof v === "string" && /^[\w.:-]{1,100}$/.test(v))
+    )
+      models[role] = [...entry];
+    else warn("ignoring invalid missionModels entry " + role);
+  }
+  return models;
+}
+export const publishModes = ["candidate", "pr-safe", "pr-auto", "trunk"];
+export const publishMode = (c) => c.publishMode ?? "candidate";
+export const viaPr = (c) => publishMode(c).startsWith("pr-");
+export const missionBranch = (c) => "mission/" + c.id;
+const reviewers = ["review", "browser-qa"];
+// Records written before the split used one qa role.
+const roleOf = (a) => (a.role === "qa" ? "review" : a.role);
+const isReview = (a) => reviewers.includes(roleOf(a));
+const requiredReviews = (c) => (c.touchesUi ? reviewers : ["review"]);
+export const maxQaRounds = 3;
 export function check(ok, message = "invalid input or transition") {
   if (!ok) throw new Error(message);
 }
@@ -44,14 +77,28 @@ export function budget(s) {
   const creates = s.attempts.filter((a) => a.vm).length;
   return { used, reserved, creates, left: s.card.minutes - used - reserved };
 }
+export const repoOK = (r) =>
+  typeof r === "string" && /^[\w-]{1,39}\/[\w.-]{1,100}$/.test(r) && !/\/\.{1,2}$/.test(r);
+const branchOK = (b) =>
+  typeof b === "string" && /^\w[\w./-]{0,199}$/.test(b) && !/\.\.|\/\/|\/\.|[./]$|\.lock(\/|$)/.test(b);
+const optional = (v, ok) => v === undefined || ok(v);
 export function validate(c) {
   check(
     slug(c.id) &&
-      c.repo === "natedog23z/game-lab" &&
-      c.branch === "main" &&
+      repoOK(c.repo) &&
+      branchOK(c.branch) &&
       sha(c.start) &&
-      c.policy === "supervised-candidate" &&
-      label(c.projectId) &&
+      optional(c.publishMode, (m) => publishModes.includes(m)) &&
+      // Cards from before publishMode carry this policy instead.
+      optional(c.policy, (p) => p === "supervised-candidate" && publishMode(c) === "candidate") &&
+      optional(c.touchesUi, (v) => typeof v === "boolean") &&
+      optional(c.vmSize, (v) => ["small", "medium"].includes(v)) &&
+      optional(
+        c.queueItem,
+        (q) => /^[A-Za-z0-9._-]{1,64}$/.test(q?.itemId ?? "") && Number.isSafeInteger(q.attempt) && q.attempt > 0,
+      ) &&
+      typeof c.projectId === "string" &&
+      /^(?:mcp:)?[\w.-]{1,150}$/.test(c.projectId) &&
       note(c.goal) &&
       note(c.exclusions) &&
       paths(c.scope) &&
@@ -65,17 +112,18 @@ export function validate(c) {
       int(c.attempts, 60) &&
       c.attempts &&
       Number.isFinite(Date.parse(c.deadline)),
-    "invalid pilot card",
+    "invalid Mission card",
   );
   if (c.seed)
     check(sha(c.seed.sha) && /^t3-swarm\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+\/candidate$/.test(c.seed.ref));
 }
-export function claim(card, parent, now) {
+export function claim(card, parent, now, models = defaultModels) {
   validate(card);
   check(label(parent) && Date.parse(card.deadline) > now);
   return {
     card,
     digest: digest(card),
+    models,
     parent,
     parents: [parent],
     generation: 1,
@@ -86,6 +134,8 @@ export function claim(card, parent, now) {
     verified: false,
     attempts: [],
     scores: {},
+    reviews: {},
+    qaRounds: 0,
     phase: "deciding",
     updated: now,
   };
@@ -95,7 +145,11 @@ export function finishStop(s) {
   const pending = s.attempts.some((a) => live(a) || held(a));
   // Preserve stop cause separately. A seed alone is not new progress.
   const saved = s.attempts.some((a) => a.state === "integrated" && a.landed === s.candidate);
-  s.phase = pending ? "cleanup-pending" : saved ? "stopped-with-progress" : s.stop;
+  s.phase = pending
+    ? "cleanup-pending"
+    : saved && s.stop !== "qa-p0-blocker"
+      ? "stopped-with-progress"
+      : s.stop;
   s.terminal = !pending;
 }
 function evidence(a, x) {
@@ -104,6 +158,86 @@ function evidence(a, x) {
     "missing evidence or stale handback",
   );
   a.proof = x.proof;
+}
+const line = (v, n) => typeof v === "string" && v.trim() && v.length <= n && !/[\r\n]/.test(v);
+function findingsOK(list) {
+  return (
+    Array.isArray(list) &&
+    list.length <= 50 &&
+    list.every(
+      (f) =>
+        ["blocker", "major", "minor", "nit"].includes(f?.severity) &&
+        line(f.title, 200) &&
+        [f.repro, f.actual, f.expected].every(note) &&
+        Array.isArray(f.files) &&
+        f.files.length <= 50 &&
+        f.files.every((p) => line(p, 300)),
+    )
+  );
+}
+function review(s, a, x) {
+  const findings = x.findings ?? [];
+  check(
+    a.base === s.candidate &&
+      ["pass", "fail", "missing"].includes(x.verdict) &&
+      Array.isArray(x.checks) &&
+      x.checks.length === s.card.criteria.length &&
+      x.checks.every(note),
+    "review needs a verdict on the current candidate and one check per criterion",
+  );
+  check(
+    findingsOK(findings) && (x.verdict !== "fail" || findings.length > 0),
+    "findings need severity, title, repro, actual, expected and files, and a fail needs at least one",
+  );
+  a.checks = x.checks;
+  s.reviews[roleOf(a)] = {
+    id: a.id,
+    sha: a.base,
+    verdict: x.verdict,
+    checks: x.checks,
+    findings: findings.map(({ severity, title, repro, actual, expected, files }) => ({
+      severity, title, repro, actual, expected, files,
+    })),
+  };
+}
+const settledReview = (s, role) => {
+  const r = s.reviews[role];
+  return r?.sha === s.candidate && r.verdict !== "missing";
+};
+// One candidate is one QA round, counted once every required reviewer has judged that exact SHA.
+function settleQa(s) {
+  const need = requiredReviews(s.card);
+  if (s.qaGate?.sha === s.candidate || !need.every((role) => settledReview(s, role))) return;
+  const findings = need.flatMap((role) => s.reviews[role].findings.map((f) => ({ ...f, role })));
+  const count = (severity) => findings.filter((f) => f.severity === severity).length;
+  const blockers = count("blocker");
+  const passed = !blockers && !count("major");
+  s.qaRounds++;
+  const last = s.qaRounds >= maxQaRounds;
+  s.qaGate = { sha: s.candidate, passed, capped: !passed && !blockers && last, rounds: s.qaRounds, findings };
+  if (blockers && last) s.stop ??= "qa-p0-blocker";
+}
+export function gateOpen(s) {
+  const g = s.qaGate;
+  return (
+    g?.sha === s.candidate &&
+    (g.passed === true || (g.capped === true && !g.findings.some((f) => f.severity === "blocker")))
+  );
+}
+// Findings a passing gate leaves behind. Nits stay in the private record.
+export const followUps = (s) => s.qaGate.findings.filter((f) => ["major", "minor"].includes(f.severity));
+const settledWork = (s) => s.attempts.every((t) => !live(t) && !held(t));
+// A record claimed by an older kit. Its one independent review counts as round one.
+function upgrade(s) {
+  if (s.reviews) return;
+  s.reviews = {};
+  s.qaRounds = 0;
+  if (s.review?.verdict === "pass" && s.review.sha === s.candidate) {
+    s.reviews.review = { ...s.review, findings: [] };
+    s.qaRounds = 1;
+    s.qaGate = { sha: s.candidate, passed: true, capped: false, rounds: 1, findings: [] };
+  }
+  delete s.review;
 }
 function score(s, a, x) {
   const prev = { best: a.baseline, stalls: 0, ...s.scores[a.objective] };
@@ -127,12 +261,16 @@ function score(s, a, x) {
 }
 function reserve(s, x, now) {
   const c = s.card,
-    active = s.attempts.filter(live);
+    active = s.attempts.filter(live),
+    models = s.models ?? defaultModels,
+    reviewing = reviewers.includes(x.role);
+  check(x.role !== "parent" && Object.hasOwn(defaultModels, x.role ?? ""), "unknown role");
+  check(!s.publication, "publication already started, repeat publish");
   check(
     s.verified &&
-      Object.hasOwn(roles, x.role) &&
       s.attempts.length < c.attempts &&
-      s.attempts.filter((a) => live(a) || held(a)).length < c.parallel &&
+      // Read-only reviewers use no VM and never compete with each other for a worker slot.
+      (reviewing || s.attempts.filter((a) => live(a) || held(a)).length < c.parallel) &&
       !s.attempts.some(
         (a) =>
           ["creating", "destroying"].includes(a.vm?.state) ||
@@ -140,7 +278,21 @@ function reserve(s, x, now) {
       ),
     "capacity exhausted or unresolved effect",
   );
-  const [provider, model, key, effort] = roles[x.role];
+  if (reviewing) {
+    check(requiredReviews(c).includes(x.role), "browser-qa needs touchesUi on the card");
+    check(
+      active.every((b) => isReview(b) && roleOf(b) !== x.role),
+      "review one settled candidate, with at most one attempt per reviewer",
+    );
+    check(!settledReview(s, x.role), x.role + " already judged this candidate");
+  } else {
+    check(s.qaRounds < maxQaRounds, "all QA rounds are used, publish or stop");
+    check(
+      s.qaGate?.sha === s.candidate || !reviewers.some((role) => settledReview(s, role)),
+      "finish every required review of this candidate first",
+    );
+  }
+  const [provider, model, key, effort] = models[x.role] ?? defaultModels[x.role];
   const id = "a" + (s.attempts.length + 1);
   const a = {
     id,
@@ -195,12 +347,13 @@ function reserve(s, x, now) {
     a.branch = "t3-thread/" + c.id + "/" + id;
     a.vm = { ttl, state: "creating", started: now, bootRef: c.branch, bootSha: c.start };
     a.state = "allocating";
-  } else check(!active.length && !x.from);
+  } else check((reviewing || !active.length) && !x.from);
   s.attempts.push(a);
-  s.phase = a.role === "qa" ? "final-qa" : "running";
+  s.phase = reviewing ? "final-qa" : "running";
   delete s.wake;
 }
 export function transition(s, op, x, now = Date.now()) {
+  upgrade(s);
   const a = s.attempts.find((t) => t.id === x.id);
   const vm = a?.vm;
   const timely = !s.stop && now < Date.parse(s.card.deadline);
@@ -287,22 +440,13 @@ export function transition(s, op, x, now = Date.now()) {
       evidence(a, x);
       delete a.lastReject;
       if (a.role === "hill") score(s, a, x);
-      if (a.role === "qa") {
-        check(
-          a.base === s.candidate &&
-            ["pass", "fail", "missing"].includes(x.verdict) &&
-            Array.isArray(x.checks) &&
-            x.checks.length === s.card.criteria.length &&
-            x.checks.every(note),
-        );
-        a.checks = x.checks;
-        s.review = { id: a.id, sha: a.base, verdict: x.verdict };
-      }
+      if (isReview(a)) review(s, a, x);
       if (a.paths && (a.role === "code" || x.worker)) {
         check(sha(x.worker) && x.worker !== a.base);
         a.worker = x.worker;
         a.state = "returned";
       } else a.state = "closed";
+      if (isReview(a)) settleQa(s);
       break;
     case "integrate":
       check(
@@ -336,7 +480,8 @@ export function transition(s, op, x, now = Date.now()) {
       delete a.lastReject;
       s.candidate = a.landed = x.sha;
       if (a.score) s.scores[a.objective] = a.score;
-      delete s.review;
+      s.reviews = {};
+      delete s.qaGate;
       break;
     case "fail": {
       const settled = x.task === a.task && x.settled === true;
@@ -375,7 +520,7 @@ export function transition(s, op, x, now = Date.now()) {
       break;
     case "resume":
       check(!s.stop && ["paused", "blocked"].includes(s.phase));
-      s.phase = "deciding";
+      s.phase = !s.publication ? "deciding" : s.publication.opened !== undefined ? "awaiting-ci" : "publishing";
       break;
     case "steer":
       check(!s.stop && note(x.text));
@@ -391,18 +536,66 @@ export function transition(s, op, x, now = Date.now()) {
     case "abandon":
       check(x.confirmedOperator === true && note(x.reason));
       s.abandoned ??= { reason: x.reason, at: now, stop: s.stop };
-      s.stop = "cancelled";
+      if (s.stop !== "qa-p0-blocker") s.stop = "cancelled";
       break;
-    case "complete":
+    // Publication. The CLI verifies each external effect before it records one of these.
+    case "publish":
+      check(open, "Mission is stopped, held or past its deadline");
+      check(gateOpen(s), "QA gate is not satisfied for this exact candidate");
+      check(settledWork(s), "settle every attempt and confirm every VM gone first");
+      s.publication = { started: now };
+      s.phase = "publishing";
+      delete s.wake;
+      delete s.publishFailure;
+      break;
+    case "filed":
+      check(s.publication && !s.stop && Array.isArray(x.urls) && x.urls.length <= 200);
+      s.publication.filed = true;
+      s.followUpIssues = x.urls;
+      s.followUpCount = x.urls.length;
+      break;
+    case "opened":
+      check(s.publication && !s.stop && viaPr(s.card) && Number.isSafeInteger(x.number) && x.number > 0);
+      s.prNumber = x.number;
+      s.prUrl = `https://github.com/${s.card.repo}/pull/${x.number}`;
+      s.publication.opened ??= now;
+      s.phase = "awaiting-ci";
+      break;
+    case "unpublished":
+      // CI failed on this commit. The parent can repair it, or publish again after a CI rerun.
+      check(s.publication && !s.stop && note(x.reason));
+      delete s.publication;
+      s.publishFailure = x.reason;
+      s.phase = "deciding";
+      break;
+    case "halt":
+      check(s.publication && note(x.reason));
+      s.publishFailure = x.reason;
+      s.stop ??= "incomplete";
+      break;
+    case "complete": {
+      const mode = publishMode(s.card);
       check(
-        open &&
-          s.review?.verdict === "pass" &&
-          s.review.sha === s.candidate &&
-          s.attempts.every((t) => !live(t) && (!t.vm || t.vm.state === "gone")),
+        gateOpen(s) && settledWork(s) && (s.publication || (open && mode === "candidate")),
+        "QA gate, cleanup and publication must finish first",
       );
-      s.phase = "complete";
+      if (x.mergeSha) {
+        check(viaPr(s.card) && s.prNumber && sha(x.mergeSha));
+        s.mergeSha = x.mergeSha;
+        s.phase = "merged";
+      } else if (mode === "trunk") {
+        check(x.publishedSha === s.candidate);
+        s.publishedSha = x.publishedSha;
+        s.compareUrl = `https://github.com/${s.card.repo}/compare/${s.card.start}...${s.publishedSha}`;
+        s.phase = "landed";
+      } else if (viaPr(s.card)) {
+        check(s.prNumber && x.ready === true);
+        s.phase = "ready-for-owner";
+      } else s.phase = "complete";
+      delete s.stop;
       s.terminal = true;
       break;
+    }
     case "wake":
       check(open && s.wake === undefined && !s.attempts.some(live));
       s.wake = now;
@@ -452,9 +645,19 @@ export function snapshot(s) {
     vmCreatesLeft: s.card.creates - b.creates,
     vmMinutesLeft: Math.max(0, b.left),
     steeringRevision: s.steering.length,
-    missionSha: s.verified ? s.candidate : undefined,
+    missionSha: s.mergeSha ?? s.publishedSha ?? (s.verified ? s.candidate : undefined),
+    publishMode: publishMode(s.card),
+    itemId: s.card.queueItem?.itemId,
+    qaRounds: s.qaRounds ?? 0,
+    qaCapped: s.qaGate?.capped === true,
+    followUpCount: s.followUpCount ?? 0,
+    prNumber: s.prNumber,
+    prUrl: s.prUrl,
+    compareUrl: s.compareUrl,
+    publishedSha: s.publishedSha,
+    mergeSha: s.mergeSha,
     native: [
-      a?.role ?? "idle",
+      ["publishing", "awaiting-ci"].includes(s.phase) ? "publish" : a ? roleOf(a) : "idle",
       b.used,
       b.reserved,
       reason,
@@ -462,7 +665,7 @@ export function snapshot(s) {
       s.attempts.filter(live).length,
     ].join("/"),
     workflowStatus: s.terminal
-      ? s.phase === "complete"
+      ? ["complete", "landed", "merged", "ready-for-owner"].includes(s.phase)
         ? "completed"
         : s.phase === "cancelled"
           ? "cancelled"
@@ -488,6 +691,12 @@ export class Store {
     const row = this.db.prepare("SELECT record FROM missions WHERE id=?").get(id);
     return row && JSON.parse(row.record);
   }
+  active() {
+    return this.db
+      .prepare("SELECT record FROM missions WHERE coalesce(json_extract(record,'$.terminal'),0)=0 ORDER BY id")
+      .all()
+      .map((row) => JSON.parse(row.record));
+  }
   write(id, parent, x, fn) {
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -497,15 +706,14 @@ export class Store {
           prev.parent === parent && prev.revision === x.revision && prev.generation === x.generation,
           "stale owner or revision",
         );
-      else
-        check(
-          !this.db
-            .prepare("SELECT 1 FROM missions WHERE coalesce(json_extract(record,'$.terminal'),0)=0")
-            .get(),
-          "pilot already active",
-        );
       const s = fn(prev);
       check(s.card.id === id);
+      if (!prev) {
+        // One writer per repo and branch. GitHub repo names are case-insensitive.
+        const key = (c) => c.repo.toLowerCase() + " " + c.branch;
+        const other = this.active().find((o) => key(o.card) === key(s.card));
+        check(!other, `Mission ${other?.card.id} is already active on ${s.card.repo} ${s.card.branch}`);
+      }
       s.revision++;
       s.updated = Date.now();
       this.db.prepare("INSERT OR REPLACE INTO missions VALUES(?,?)").run(id, JSON.stringify(s));

@@ -29,7 +29,7 @@ Usage: scripts/install-sync-agent.sh [options]
   --hour <0-23>            local hour of the daily run (default: 5)
   --minute <0-59>          minute of the daily run (default: 0)
   --label <label>          LaunchAgent label (default: com.t3workflow.t3-kit-sync)
-  --prune                  also prune finished worktrees and Refinery runs when idle
+  --prune                  also prune finished worktrees, Refinery runs and ended Mission scratch when idle
   --dry-run                print the plist; write and load nothing
   --uninstall              unload and remove the LaunchAgent
   --help                   show this help

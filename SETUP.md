@@ -102,6 +102,8 @@ chmod 600 ~/.config/t3-workflow/local.json
 
 `run-epic` reads `modelProfile` (and optional per-role `models` overrides) from this file and falls back to `multi-model` if the file is missing or unreadable; see `modelConfig` in [workflows/manifest.json](./workflows/manifest.json). All runbooks read `boatKeychainService` from here and check the three expiry dates during updates.
 
+[Missions](./THREAD-MISSION.md) have their own optional roster, `missionModels`, in the same file. Leave it out to use the defaults. [THREAD-MISSION.md](./THREAD-MISSION.md) lists the roles and format.
+
 **1f. T3 Code (≥ 0.1.15) and providers** *(human for sign-ins)*:
 1. Human installs **T3 Code** from https://t3.codes, opens it once, approves Gatekeeper, and signs in to their T3 account (T3 Code `0.1.16+` offers T3 Connect sign-in during initial setup).
 2. Verify the CLI:
@@ -156,6 +158,37 @@ Exit 1 means the report contains findings. Summarize each finding and suggest a 
 ```
 
 Keep the Claude Chief of Staff routine in Pillar 4. It can detect when the Mac mini itself is offline and the local gate cannot run.
+
+#### Optional Mission tick
+
+Install this once on the always-on Mac before running [Missions](./THREAD-MISSION.md) unattended. Every three minutes `tick --all` finishes CI waits and publications, wakes a quiet parent once, expires overdue work and requests cleanup of its VMs. It never launches a Mission or rents a VM.
+
+```bash
+PLIST=~/Library/LaunchAgents/com.t3workflow.mission-tick.plist
+cat > "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.t3workflow.mission-tick</string>
+  <key>ProgramArguments</key><array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>$HOME/t3-workflow/repos/t3-boat-kit/scripts/thread-mission.mjs</string>
+    <string>tick</string><string>--all</string>
+  </array>
+  <key>EnvironmentVariables</key><dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.t3/bin:$HOME/.local/bin</string>
+  </dict>
+  <key>StartInterval</key><integer>180</integer>
+  <key>StandardOutPath</key><string>$HOME/Library/Logs/t3-mission-tick.log</string>
+  <key>StandardErrorPath</key><string>$HOME/Library/Logs/t3-mission-tick.log</string>
+</dict></plist>
+EOF
+plutil -lint "$PLIST" && launchctl bootstrap "gui/$(id -u)" "$PLIST"
+```
+
+Remove it with `launchctl bootout "gui/$(id -u)/com.t3workflow.mission-tick"` and delete the plist. Disable it before a kit downgrade.
+
+**Disk cleanup.** Missions leave scratch checkouts and evidence under `~/.local/state/t3-thread-missions`. Add `--prune` to `install-sync-agent.sh` to remove ended ones older than 24 hours along with finished worktrees and Refinery runs. Preview the first cleanup with `node scripts/prune-host.mjs --dry-run`. See [UPDATE.md](./UPDATE.md#optional-host-cleanup).
 
 **1i. Optional (recommended): Background browser & native macOS computer use (`browse` + `cua-driver`):**
 
@@ -276,7 +309,8 @@ boat env info <boatEnv>
 2. Complete the OAuth sign-in and approve the device in T3 (per-device approval stays ON).
    > **Plain scope disclosure:** T3's OAuth grant can include `settings:write` and `source-control:write` alongside `orchestration:read` and `orchestration:operate`, meaning Claude can start threads and workflows and act on repositories on your Mac. If the consent screen offers a narrower orchestration-only scope, choose it. OAuth sessions last **30 days** and can be revoked any time in T3 **Settings → Sharing & access**.
 3. Set tool permissions on the connector:
-   - **Always allow:** the read-only tools, plus **`Read a T3 thread`**, **`Workflow runs`**, **`T3 pending request`** (and optionally **`Respond on pull request`**).
+   - **Always allow:** the read-only tools (including `t3_thread_list`), plus **`Launch a T3 thread`** (`t3_thread_launch`), **`Read a T3 thread`** (`t3_thread_read`), **`Workflow runs`**, **`T3 pending request`** (and optionally **`Respond on pull request`**).
+     Overnight Missions need `t3_thread_launch` and **`Workflow runs`** on **Always allow**. On **Needs approval**, a routine stops at a prompt nobody sees and the next slice never starts. This lets Claude start `full-access` threads on this Mac. The manager skill limits it to slices your **Launch** covered.
    - Keep **`Interrupt a T3 thread`** and **`Force stop a T3 thread`** (`t3_thread_force_stop`, T3 Code `0.1.16+`) on **Needs approval**. A routine must never stop a live agent without your confirmation.
    - **`Merge pull request`:** keep on **Needs approval** (or blocked). Claude never merges.
 4. Record today's `YYYY-MM-DD` as `"t3ConnectGrantedAt"` in `local.json`.
@@ -374,7 +408,7 @@ The installer refuses to double-install if another `t3-relay` LaunchAgent is loa
 **4g. Target repo readiness checklist** (for the test repo now, and for every real repo later):
 - [ ] Registered as a project in T3 Code (4c).
 - [ ] Attached to Boat: `boat env add-repo <boatEnv> <owner>/<repo>` (and visible to Boat's GitHub App).
-- [ ] `AGENTS.md` on the default branch has one `## Merge rules` section (template: [README.md](./README.md) Appendix, pasted without a code fence): `who: parent` for **YOLO** or `who: owner-only` for **SAFE**.
+- [ ] `AGENTS.md` on the default branch has one `## Merge rules` section (template: [README.md](./README.md) Appendix, pasted without a code fence): `who: parent` for **YOLO** or `who: owner-only` for **SAFE**. This is also the ceiling for how a [Mission](./THREAD-MISSION.md) may land.
 - [ ] GitHub branch protection on the default branch: require a pull request and the required CI checks; on SAFE repos also require owner approval. **Leave `t3-state` unprotected** (it holds only `queue.json` and a `vercel.json` that disables deploys on that branch).
 - [ ] Routed in `routes.json` to its Claude routine target (and to `"board"` after Pillar 5).
 
@@ -528,17 +562,17 @@ Then the human merges (or closes) the test PR on GitHub.
 
 ---
 
-## Part 3: Running a Real Epic & Final Checklist
+## Part 3: Running Real Work & Final Checklist
 
-### Starting an epic or queue
+### Starting a Mission or roadmap
 
-In a repo's Claude manager project, say for example *"start the queue in `<feature>`"* or *"start epic 2"*. Claude checks live state and proposes a [Launch Card](./claude/skill/SKILL.md) with scope, mode, SWARM trunk and worker budget or epic builder, QA reviewer and any **Needs you** items. On a repo's first SWARM run, confirm the trunk and deployment goal. Edit any field within repo policy or reply **Launch** to authorize the proposal.
+In a repo's Claude manager project, say for example *"build the command palette"* or *"start the roadmap in `<feature>`"*. Claude checks live state and proposes a [Launch Card](./claude/skill/SKILL.md#thread-native-mission) with the slices, landing mode, budget and any **Needs you** items. Edit any field within repo policy or reply **Launch**. One reply covers every listed slice, and they chain overnight without further prompts. On a repo's first direct-to-trunk run, confirm the trunk and deployment goal. Ask for `run-epic` or `run-swarm` by name to use the older workflows.
 
 ### Final Checklist (Agent Fills In Honestly)
 
 - [ ] **Pillar 1:** Xcode CLT, Homebrew, `/opt/homebrew/bin/node` ≥ 23.6, `gh` (one active account), `git`, `bun` ≥ 1.1.0; `t3-boat-kit` at the recorded 40-char SHA; `local.json` (`0600`) with `modelProfile`; T3 Code ≥ 0.1.15 with Labs → Workflows ON (and Labs → Linked environments ON if still on `0.1.15`; built-in on `0.1.16+`), Claude/Codex/Antigravity signed in as the profile needs, T3 Connect ON with per-device approval; `sync.mjs` linked the skills and installed all three [manifest workflows](./workflows/manifest.json) (`run-epic`, `run-swarm`, `save-queue`). Verify each reports `current` with `node scripts/sync.mjs --check-only` from the kit checkout.
 - [ ] **Pillar 2:** Boat account, `boat onboard` (CLI login works: `boat env list`), GitHub App connected, AI login (proxy or spending-capped key); Boat CI key in Keychain (`boatKeychainService`, never shown), `boatKeyIssuedAt` recorded; `t3boat` at pinned SHA with `npm test` passing; `run-mcp.sh doctor` OK; `t3boat` registered centrally; test repo attached with `boat env add-repo`.
-- [ ] **Pillar 3:** topology chosen; one T3 Connect connector per always-on T3 host with Interrupt and Force stop (0.1.16+) on **Needs approval** and `Merge pull request` on **Needs approval** or blocked, `t3ConnectGrantedAt` recorded; `t3-kit-mcp` connector on `stable` (or `main`) with all 5 `kit_*` tools on Always allow.
+- [ ] **Pillar 3:** topology chosen; one T3 Connect connector per always-on T3 host with Interrupt and Force stop (0.1.16+) on **Needs approval** and `Merge pull request` on **Needs approval** or blocked, `t3ConnectGrantedAt` recorded; `t3-kit-mcp` connector on `stable` (or `main`) with all 5 `kit_*` tools on Always allow. For overnight Missions, `t3_thread_launch` and `Workflow runs` on Always allow and the [Mission tick](#optional-mission-tick) installed.
 - [ ] **Pillar 4:** `t3-relay` at pinned SHA with `bun test` passing, `.env` (`0600`) has `T3_MCP_TOKEN`, `t3TokenIssuedAt` recorded; Chief of Staff project + Sonnet health-check routine; per-repo manager project (Slim MCP Bootstrap or Standalone + skill), connectors on, Project Coordinator ON; API-triggered Sonnet routine wired as `claude-<repo-slug>` with `filter: "workflow"` and its project route; LaunchAgent `com.t3workflow.t3-relay` running; test repo passes the readiness checklist.
 - [ ] **Pillar 5:** `t3-board` at pinned SHA with typecheck and tests passing; deployed with `T3_RELAY_WEBHOOK_SECRET`, `T3_BOARD_PROJECT_MAP` and `T3_BOARD_PASSCODE`; `/api/health` and `/api/epics` OK; `board` target with `enrich: true` on every route and in `default`; PWA on the phone's Home Screen.
 - [ ] **Pillar 6:** Rung 1 health OK; Rung 2 `t3-state` written with zero PRs and zero CI; Rung 3 signed delivery `status: 200`, zero dead letters, routine thread fired, board card shown; Rung 4 (after explicit "yes") `run-epic` reached `ready-for-owner`, VM destroyed, Claude PR card posted, board showed every stage.

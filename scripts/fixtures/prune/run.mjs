@@ -334,6 +334,54 @@ else echo '[]'; fi
     cli(["--include-caches"]);
     assert.ok(!exists(temp));
   });
+  // Missions share the same report. missions.db and kept receipts always survive.
+  const missionsDir = path.join(home, ".local/state/t3-thread-missions");
+  mkdir(missionsDir);
+  const missionsDb = path.join(missionsDir, "missions.db");
+  const store = new DatabaseSync(missionsDb);
+  store.exec("CREATE TABLE missions (id TEXT PRIMARY KEY, record TEXT NOT NULL)");
+  function mission(id, terminal, updated = old.getTime()) {
+    store.prepare("INSERT OR REPLACE INTO missions VALUES (?, ?)").run(id, JSON.stringify({ terminal, updated }));
+    const own = path.join(missionsDir, id);
+    for (const rel of ["parent/checkout", "a1/qa-temp", "a1/kept"]) {
+      mkdir(path.join(own, rel));
+      write(path.join(own, rel, "file"), "payload");
+    }
+    write(path.join(own, "notes.md"), "mine");
+    for (const rel of ["parent", "a1/qa-temp"]) age(path.join(own, rel));
+    return own;
+  }
+  const scratch = (own) => [path.join(own, "parent"), path.join(own, "a1/qa-temp")];
+  test("only old, ended Missions lose scratch, and receipts stay", () => {
+    const ended = mission("ended", true);
+    const fresh = mission("fresh", true, Date.now());
+    const r = cli();
+    for (const dir of scratch(ended)) {
+      assert.ok(!exists(dir));
+      assert.ok(r.items.some((i) => i.kind === "mission" && i.path === dir && i.bytes > 0));
+    }
+    assert.ok(exists(path.join(ended, "a1/kept/file")) && exists(path.join(ended, "notes.md")) && exists(missionsDb));
+    for (const dir of scratch(fresh)) skipped(r, dir, "too-new");
+  });
+  test("an active Mission holds its scratch, its Refinery clone and every worktree", () => {
+    const own = mission("live", false);
+    const spare = tree("spare", "--detach");
+    const clones = [runDir("live"), runDir("repo-live")];
+    const r = cli();
+    for (const dir of [...scratch(own), spare, ...clones]) skipped(r, dir, "active-mission");
+    mission("live", true);
+    cli();
+    for (const dir of [...scratch(own), spare, ...clones]) assert.ok(!exists(dir), dir);
+  });
+  test("an unreadable Mission database and overlapping Mission roots fail closed", () => {
+    const own = mission("guarded", true);
+    store.exec("INSERT INTO missions VALUES ('broken', '{')");
+    assert.ok(cli([], {}, 1).error);
+    store.exec("DELETE FROM missions WHERE id='broken'");
+    for (const dir of [wt, path.join(refinery, "x"), home]) assert.ok(cli(["--missions-dir", dir], {}, 2).error);
+    assert.ok(scratch(own).every(exists));
+  });
+  store.close();
   const sync = (...args) => cli(["--prune", "--if-idle", ...args], {}, 0, "sync.mjs");
   const idle = runDir("idle");
   test("sync refuses missing or bypassed checks", () => {

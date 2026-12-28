@@ -14,12 +14,12 @@
     "t3Relay": {
       "repo": "natedog23z/t3-relay",
       "tag": "unreleased",
-      "sha": "86a8aa81ff754bf53c235f0beb2d3caf7db6f442"
+      "sha": "9cac578e536ad383e7a1211bfeb1cd62f9ff5951"
     },
     "t3Board": {
       "repo": "natedog23z/t3-board",
       "tag": "unreleased",
-      "sha": "34c5bd5fc0ba1ad7ad06b46518a67590ad0226c9"
+      "sha": "0ac03f468e08b630c76c2f36377bf1e7e6d1ef5b"
     }
   }
 }
