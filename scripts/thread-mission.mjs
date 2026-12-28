@@ -748,6 +748,7 @@ function run() {
       } catch {
         console.error("Handback recorded. Check private scratch cleanup before deleting anything.");
       }
+      if (s.terminal) cleanup(s);
     }
   }
   return s;
