@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+## 2026.12.11 (2026-12-28)
+
 - [Thread-native Mission](./THREAD-MISSION.md) now works on every enrolled repo and can land its own work. `run-epic`, `run-swarm` and `save-queue` are unchanged.
   - `publish` lands through `candidate`, `pr-safe`, `pr-auto` or `trunk`, capped by the repo's live `## Merge rules`. It files unresolved QA findings as issues and resumes safely after a crash.
   - UI work gets a browser review alongside the code review. QA stops after three rounds. A remaining P0 ends as `qa-p0-blocker`, and lesser findings become follow-ups.
