@@ -1,7 +1,7 @@
-// run-swarm (v4): one SWARM wave, end to end, as a T3 workflow. See workflows/manifest.json.
+// run-swarm (v5): one SWARM wave, end to end, as a T3 workflow. See workflows/manifest.json.
 //
 // preflight (policy ceiling from AGENTS.md on origin/<default>, kit + refinery pin, disk, t3boat doctor,
-// per-run Refinery clone) -> repo-trunk lock (shared with run-epic and sync-upstream) -> baseline health
+// per-run Refinery clone) -> repo-trunk lock (shared with run-epic) -> baseline health
 // check (cached by SHA) -> plan-wave (planner, disjoint slices) -> bounded parallel workers, one Boat VM
 // per slice, parked as soon as the turn settles -> deterministic Refinery loop in plan order onto the
 // run's candidate ref (one escalated repair per bounced slice) -> uncached full verify per stage
@@ -52,7 +52,7 @@ const SHA_RE = /^[0-9a-f]{40}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SLICE_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 // Slice slugs that would collide with the run's own refs (refs/heads/t3-swarm/<wave>/<run>/<name>) or VM slots.
-const RESERVED_SLUGS = new Set(["candidate", "probe", "verifier", "stabilize", "sync"]);
+const RESERVED_SLUGS = new Set(["candidate", "probe", "verifier", "stabilize"]);
 const SIZES = ["small", "medium", "large"];
 const INFRA_MARKER = "T3-SWARM-INFRA";
 const PROTECTED_RULES: Array<{ re: RegExp; label: string }> = [
@@ -82,11 +82,9 @@ interface SwarmModelSet {
   workerEscalation: ModelSelection;
   qaUi: ModelSelection;
   qaSystems: ModelSelection;
-  upstreamSync: ModelSelection;
 }
 
 type ModelProfile = "multi-model" | "claude-codex" | "claude-only";
-type WorkerPreset = "default" | "persistent";
 
 const neon = (level: "medium" | "high" = "medium", modelId = "gemini-4-neon"): ModelSelection => ({
   instanceId: "antigravity",
@@ -100,7 +98,7 @@ const claudeModel = (modelId: string, effort: "medium" | "high"): ModelSelection
   options: [{ id: "effort", value: effort }],
 });
 
-const codex = (modelId: string, effort: "medium" | "high" | "persistent" = "high"): ModelSelection => ({
+const codex = (modelId: string, effort: "medium" | "high" = "high"): ModelSelection => ({
   instanceId: "codex",
   model: modelId,
   options: [{ id: "reasoningEffort", value: effort }],
@@ -109,7 +107,6 @@ const codex = (modelId: string, effort: "medium" | "high" | "persistent" = "high
 const SONNET = "claude-sonnet-5-5";
 const OPUS = "claude-opus-5-5";
 const ASTRA = "gpt-6.3-astra";
-const PERSISTENT_WORKER = codex(ASTRA, "persistent");
 
 function resolveQaOverride(modelId: string): ModelSelection {
   if (modelId.startsWith("gemini-")) return neon("medium", modelId);
@@ -124,7 +121,6 @@ const MODEL_PROFILES: Record<ModelProfile, SwarmModelSet> = {
     workerEscalation: claudeModel(OPUS, "high"),
     qaUi: neon("medium"),
     qaSystems: codex(ASTRA, "high"),
-    upstreamSync: codex(ASTRA, "high"),
   },
   "claude-codex": {
     planner: claudeModel(OPUS, "medium"),
@@ -132,7 +128,6 @@ const MODEL_PROFILES: Record<ModelProfile, SwarmModelSet> = {
     workerEscalation: claudeModel(OPUS, "high"),
     qaUi: codex(ASTRA, "high"),
     qaSystems: codex(ASTRA, "high"),
-    upstreamSync: codex(ASTRA, "high"),
   },
   "claude-only": {
     planner: claudeModel(OPUS, "medium"),
@@ -140,7 +135,6 @@ const MODEL_PROFILES: Record<ModelProfile, SwarmModelSet> = {
     workerEscalation: claudeModel(OPUS, "high"),
     qaUi: claudeModel(OPUS, "high"),
     qaSystems: claudeModel(OPUS, "high"),
-    upstreamSync: claudeModel(OPUS, "high"),
   },
 };
 
@@ -165,13 +159,12 @@ function asModelSelection(raw: unknown): ModelSelection | null {
 /**
  * Reads ~/.config/t3-workflow/local.json (fail-open, same shape as run-epic):
  *   { "modelProfile": "multi-model" | "claude-codex" | "claude-only",
- *     "models": { "planner", "worker", "workerEscalation", "qa", "upstreamSync", "builder": {instanceId, model, options?} } }
- * "worker" falls back to "builder" when unset. Precedence: input.qaModel (QA only) / input.workerPreset
- * ("persistent" -> Astra 6.3 persistent for first-pass worker) -> models.<role> -> modelProfile -> multi-model.
- * Without an explicit qa model, UI waves on greenfield repos get the profile's UI QA model and every other wave
- * the systems QA model (Astra 6.3 in multi-model).
+ *     "models": { "planner", "worker", "workerEscalation", "qa", "builder": {instanceId, model, options?} } }
+ * "worker" falls back to "builder" when unset. Precedence: input.qaModel (QA only) -> models.<role>
+ * -> modelProfile -> multi-model. Without an explicit qa model, UI waves get the profile's UI QA model
+ * and every other wave the systems QA model (Astra 6.3 in multi-model).
  */
-async function resolveModels(qaModelOverride: string | undefined, workerPreset?: WorkerPreset) {
+async function resolveModels(qaModelOverride: string | undefined) {
   let config: Record<string, unknown> = {};
   try {
     const raw = await readFile(path.join(os.homedir(), ".config", "t3-workflow", "local.json"), "utf8");
@@ -191,19 +184,14 @@ async function resolveModels(qaModelOverride: string | undefined, workerPreset?:
     config.models && typeof config.models === "object" && !Array.isArray(config.models)
       ? (config.models as Record<string, unknown>)
       : {};
-  const plannerOverride = asModelSelection(overrides.planner);
   const qaOverride = qaModelOverride?.trim() ? resolveQaOverride(qaModelOverride.trim()) : asModelSelection(overrides.qa);
-  const defaultWorker = asModelSelection(overrides.worker) ?? asModelSelection(overrides.builder) ?? base.worker;
   return {
     profile,
-    plannerExplicit: plannerOverride !== null,
-    planner: plannerOverride ?? base.planner,
-    worker: workerPreset === "persistent" ? PERSISTENT_WORKER : defaultWorker,
+    planner: asModelSelection(overrides.planner) ?? base.planner,
+    worker: asModelSelection(overrides.worker) ?? asModelSelection(overrides.builder) ?? base.worker,
     workerEscalation: asModelSelection(overrides.workerEscalation) ?? base.workerEscalation,
-    qaExplicit: qaOverride !== null,
     qaUi: qaOverride ?? base.qaUi,
     qaSystems: qaOverride ?? base.qaSystems,
-    upstreamSync: asModelSelection(overrides.upstreamSync) ?? base.upstreamSync,
   };
 }
 // </shared:swarm-models>
@@ -310,21 +298,6 @@ function isUnder(p: string, entry: string): boolean {
   const dir = entry.endsWith("/") ? entry : `${entry}/`;
   return p.startsWith(dir);
 }
-
-function coveredBy(p: string, entries: ReadonlyArray<string>): boolean {
-  const x = normPath(p).toLowerCase();
-  if (!x) return false;
-  return entries.some((e) => {
-    const y = normPath(e).toLowerCase();
-    return y !== "" && isUnder(x, y);
-  });
-}
-
-const splitList = (v: string | undefined): string[] =>
-  (v ?? "")
-    .split(",")
-    .map((s) => normPath(s))
-    .filter(Boolean);
 // </shared:allowlist>
 
 const GLOB_RE = /[*?[\]]/;
@@ -475,11 +448,6 @@ const MERGE_RULE_KEYS = [
   "affected-verify",
   "verify-location",
   "prepare",
-  "upstream-repo",
-  "upstream-branch",
-  "mirror-branch",
-  "lab-dirs",
-  "qa-isolation",
 ];
 const MERGE_RULE_REQUIRED = ["who", "conditions", "deploy-on-merge"];
 
@@ -507,17 +475,6 @@ function mergeRulesProblems(rules: MergeRules, mode: "epic" | "swarm" = "swarm")
 function isProtectedPath(entry: string): boolean {
   const bare = entry.replace(/\/$/, "");
   return PROTECTED_RULES.some(({ re }) => re.test(bare) || re.test(bare + "/"));
-}
-
-/**
- * Splits a slice allowlist for refinery-land.mjs: on an oss-fork, entries under lab-dirs stay directory
- * entries and every other entry is an exact single file (--exact-allowlist, never covering anything
- * below it); on greenfield everything is a directory-or-file entry.
- */
-function splitAllowlist(allowlist: ReadonlyArray<string>, topology: string, labDirs: ReadonlyArray<string>): { dir: string[]; exact: string[] } {
-  const entries = [...new Set(allowlist.map(normPath).filter(Boolean))];
-  if (topology !== "oss-fork") return { dir: entries, exact: [] };
-  return { dir: entries.filter((e) => coveredBy(e, labDirs)), exact: entries.filter((e) => !coveredBy(e, labDirs)) };
 }
 
 /** Every file path in the startSha tree (from the per-run Refinery clone). */
@@ -769,8 +726,7 @@ function asSandbox(raw: unknown): BoatSandbox | null {
   };
 }
 
-// <swarm-guards> Pure helpers shared verbatim by run-swarm.ts and sync-upstream.ts (keep the two copies
-// identical; scripts/fixtures/swarm/run.mjs extracts this block from both files and tests it offline).
+// <swarm-guards> Pure helpers; scripts/fixtures/swarm/run.mjs extracts this block and tests it offline.
 
 /** The t3boat / boat call a failure came from: only `create` may read t3boat's deletion confirmation. */
 type BoatOp = "create" | "resume" | "park" | "delete";
@@ -864,7 +820,6 @@ function waveSlugProblem(slug: string): string | null {
   if (slug.includes("..")) return `"${slug}" must not contain ".."`;
   if (slug.endsWith(".")) return `"${slug}" must not end with "."`;
   if (/\.lock$/i.test(slug)) return `"${slug}" must not end with ".lock"`;
-  if (slug.toLowerCase() === "sync") return `"${slug}" is reserved for sync-upstream (t3-swarm/sync/...)`;
   return null;
 }
 
@@ -949,10 +904,10 @@ async function boatEnvPreflight(repo: string, trunk: string): Promise<string | n
 
 /**
  * Before any VM exists: every ref the run will push passes `git check-ref-format`, and no branch on
- * origin shares its namespace (`git ls-remote --heads`). `alsoExisting` adds refs the run will create
- * or move that may not exist yet. Stale local remote-tracking refs are never touched here.
+ * origin shares its namespace (`git ls-remote --heads`). Stale local remote-tracking refs are never
+ * touched here.
  */
-async function refPreflight(repo: string, planned: ReadonlyArray<string>, owned: ReadonlyArray<string>, alsoExisting: ReadonlyArray<string> = []): Promise<string | null> {
+async function refPreflight(repo: string, planned: ReadonlyArray<string>, owned: ReadonlyArray<string>): Promise<string | null> {
   for (const ref of [...planned, ...owned]) {
     const r = await runProc("git", ["check-ref-format", ref], { timeoutMs: 10_000 });
     if (r.code !== 0) return `setup: the generated ref "${ref}" is not a valid git ref name (git check-ref-format)`;
@@ -962,7 +917,7 @@ async function refPreflight(repo: string, planned: ReadonlyArray<string>, owned:
     ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "ls-remote", "--heads", `https://github.com/${repo}.git`],
     120_000,
   );
-  const conflicts = refNamespaceConflicts([...parseLsRemoteHeads(out), ...alsoExisting], planned, owned);
+  const conflicts = refNamespaceConflicts(parseLsRemoteHeads(out), planned, owned);
   return conflicts.length > 0 ? refConflictMessage(repo, conflicts) : null;
 }
 
@@ -1008,7 +963,6 @@ function swarmRefBase(waveSlug: string, runId: string): string {
   return `t3-swarm/${cleanWaveSlug(waveSlug)}/${runId}`;
 }
 
-const IS_SWARM_WAVE = true;
 // <shared:vm-ledger>
 // ---------- Crash-safe VM leases (T3.store) ----------
 //
@@ -1162,8 +1116,7 @@ function admitVm(ctx: VmContext, slotId: string, desiredMinutes: number, create:
       const reserveCreate = ctx.reserveVerifier === true && slotId !== "verifier" &&
         !l.leases.some((lease) => lease.slotId === "verifier" && (lease.state === "ready" || lease.state === "parked"));
       if (create && l.creates + Number(reserveCreate) >= ctx.limits.maxVmCreates) {
-        const usage = IS_SWARM_WAVE ? `${l.creates} used, ${Number(reserveCreate)} reserved` : `${l.creates} VM creates this run`;
-        decision = { ok: false, message: `maxVmCreates ${ctx.limits.maxVmCreates} reached (${usage})` };
+        decision = { ok: false, message: `maxVmCreates ${ctx.limits.maxVmCreates} reached (${l.creates} used, ${Number(reserveCreate)} reserved)` };
         return l;
       }
       if (!create && !current) {
@@ -1393,7 +1346,7 @@ function createVm(ctx: VmContext, slotId: string, desiredMinutes: number, keepAl
         // stderr that it deleted the sandbox of a failed setup; a retained or undeleted sandbox is "ambiguous".
         yield* updateLedger(ctx, (l) => replaceLease(l, { ...settleMinutes(intent, Date.now()), state: "destroyed", error: message }));
         // Retry only an explicit transient transport failure after confirmed deletion.
-        if (IS_SWARM_WAVE && kind === "setup" && /^\[t3boat\] setup failed, sandbox deleted:.*\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN)\b/m.test(r.stderr)) {
+        if (kind === "setup" && /^\[t3boat\] setup failed, sandbox deleted:.*\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN)\b/m.test(r.stderr)) {
           return vmFail("transient-setup", message);
         }
         return vmFail(kind, message);
@@ -1931,7 +1884,7 @@ const RunSwarmInput = Schema.Struct({
   maxStages: Schema.optional(Schema.Number),
   /** Parallel workers and the per-stage slice cap (default 3, max 6). */
   maxWorkers: Schema.optional(Schema.Number),
-  /** Boat VM size; default small (greenfield) / medium (oss-fork). Checked against T3BOAT_MAX_SIZE. */
+  /** Boat VM size (default small). Checked against T3BOAT_MAX_SIZE. */
   vmSize: Schema.optional(Schema.Literals(["small", "medium"])),
   /** Spend guardrail: VM creates this run (default 6). */
   maxVmCreates: Schema.optional(Schema.Number),
@@ -1939,8 +1892,6 @@ const RunSwarmInput = Schema.Struct({
   maxVmMinutes: Schema.optional(Schema.Number),
   /** Wave QA model id override ("gemini-4-neon" | "gpt-6.3-astra" | ...). */
   qaModel: Schema.optional(Schema.String),
-  /** First-pass worker preset: "default" uses the profile/local.json worker; "persistent" uses Codex Astra 6.3 persistent. */
-  workerPreset: Schema.optional(Schema.Literals(["default", "persistent"])),
   /** Owner-explicit: lets slices touch protected paths for this run only (never ## Merge rules). */
   allowProtectedPaths: Schema.optional(Schema.Boolean),
   /** Base-Test Replay command template; "{files}" becomes the replayed test files. */
@@ -1958,15 +1909,10 @@ const PreflightInfo = Schema.Struct({
   defaultBranch: Schema.String,
   trunk: Schema.String,
   startSha: Schema.String,
-  topology: Schema.Literals(["greenfield", "oss-fork"]),
-  upstreamRepo: Schema.NullOr(Schema.String),
-  isT3Fork: Schema.Boolean,
   verify: Schema.String,
   affectedVerify: Schema.NullOr(Schema.String),
   prepare: Schema.NullOr(Schema.String),
   verifyLocation: Schema.Literals(["boat", "local"]),
-  labDirs: Schema.Array(Schema.String),
-  qaIsolation: Schema.NullOr(Schema.String),
   mergeRulesBlock: Schema.String,
   vmSize: Schema.Literals(["small", "medium"]),
   maxWorkers: Schema.Number,
@@ -1985,7 +1931,6 @@ const PreflightInfo = Schema.Struct({
     workerEscalation: ModelSelectionSchema,
     qaUi: ModelSelectionSchema,
     qaSystems: ModelSelectionSchema,
-    qaExplicit: Schema.Boolean,
   }),
 });
 
@@ -2125,7 +2070,6 @@ const RunSwarmResult = Schema.Struct({
   qaSha: Schema.NullOr(Schema.String),
   qaPassed: Schema.Boolean,
   qaRounds: Schema.Number,
-  playtest: Schema.String,
   followUpIssues: Schema.Array(Schema.String),
   cleanupOk: Schema.Boolean,
 });
@@ -2157,37 +2101,13 @@ async function prepareRefineryClone(repo: string, paths: RunPaths, trunk: string
   await runCmd("git", ["-C", paths.repoDir, "cat-file", "-e", `${startSha}^{commit}`], 10_000);
 }
 
-function persistentLaunchProblem(
-  input: { workerPreset?: "default" | "persistent"; maxWorkers?: number; qaModel?: string },
-  models: { qaUi: ModelSelection; qaSystems: ModelSelection },
-): string | null {
-  if (input.workerPreset !== "persistent") return null;
-  if (input.maxWorkers !== 1) {
-    return `setup: workerPreset "persistent" requires explicit maxWorkers: 1 (got ${input.maxWorkers ?? "default"})`;
-  }
-  const qaModel = input.qaModel?.trim();
-  if (!qaModel) {
-    return `setup: workerPreset "persistent" requires an explicit non-Codex qaModel (for example "gemini-4-neon")`;
-  }
-  if (models.qaUi.instanceId === "codex" || models.qaSystems.instanceId === "codex") {
-    return `setup: workerPreset "persistent" requires a non-Codex QA reviewer (resolved "${qaModel}" to codex)`;
-  }
-  return null;
-}
-
 async function swarmPreflight(input: typeof RunSwarmInput.Type, runId: string): Promise<typeof PreflightResult.Type> {
   const block = (msg: string) => ({ blocked: msg, info: null });
   const resolved = await resolveT3Project(input.project, input.repo);
   if (!resolved.project) return block(resolved.error ?? `setup: could not resolve T3 project "${input.project}"`);
-  const models = await resolveModels(input.qaModel, input.workerPreset);
-  const persistentProblem = persistentLaunchProblem(input, models);
-  if (persistentProblem) return block(persistentProblem);
+  const models = await resolveModels(input.qaModel);
   await runCmd("gh", ["auth", "status"], 15_000);
-  const meta = JSON.parse(await runCmd("gh", ["api", `repos/${input.repo}`], 20_000)) as {
-    default_branch?: string;
-    fork?: boolean;
-    parent?: { full_name?: string };
-  };
+  const meta = JSON.parse(await runCmd("gh", ["api", `repos/${input.repo}`], 20_000)) as { default_branch?: string };
   const defaultBranch = meta.default_branch ?? "main";
   const trunk = defaultBranch;
   const startSha = await runCmd("gh", ["api", `repos/${input.repo}/commits/${trunk}`, "--jq", ".sha"], 20_000);
@@ -2206,15 +2126,8 @@ async function swarmPreflight(input: typeof RunSwarmInput.Type, runId: string): 
   if (keys["deploy-on-merge"] !== "no") return block(`policy: SWARM requires deploy-on-merge: no (AGENTS.md says "${keys["deploy-on-merge"] ?? "(missing)"}")`);
   const verify = (keys.verify ?? "").trim();
   if (!verify) return block("policy: SWARM requires a pinned verify command in AGENTS.md ## Merge rules");
-  const upstreamRepo = keys["upstream-repo"]?.trim() || null;
-  const topology: "greenfield" | "oss-fork" = upstreamRepo || meta.fork ? "oss-fork" : "greenfield";
-  // Local verification is an explicit greenfield opt-in; forks always verify on a Boat VM.
-  const verifyLocation: "boat" | "local" = topology === "greenfield" && keys["verify-location"] === "local" ? "local" : "boat";
-  const parentName = meta.parent?.full_name ?? "";
-  const isT3Fork = /t3code/i.test(upstreamRepo ?? "") || /t3code/i.test(parentName) || /t3code/i.test(input.repo);
-  const qaIsolation = keys["qa-isolation"]?.trim() || null;
-
-  const vmSize: "small" | "medium" = input.vmSize ?? (topology === "oss-fork" ? "medium" : "small");
+  const verifyLocation: "boat" | "local" = keys["verify-location"] === "local" ? "local" : "boat";
+  const vmSize = input.vmSize ?? "small";
   const maxWorkers = clampInt(input.maxWorkers, 1, MAX_WORKERS_CAP, DEFAULT_MAX_WORKERS);
   // Spend budgets are never silently raised: a budget below the floor is an invalid launch.
   if (input.maxVmCreates !== undefined && (!Number.isFinite(input.maxVmCreates) || input.maxVmCreates < 1)) {
@@ -2268,7 +2181,6 @@ async function swarmPreflight(input: typeof RunSwarmInput.Type, runId: string): 
   await writeFile(paths.bridge, BOAT_VERIFY_BRIDGE, "utf8");
   const refineryHash = await sha256File(paths.kitScript);
 
-  const plannerFork = topology === "oss-fork" && !models.plannerExplicit && models.planner.instanceId === "antigravity";
   return {
     blocked: null,
     info: {
@@ -2276,15 +2188,10 @@ async function swarmPreflight(input: typeof RunSwarmInput.Type, runId: string): 
       defaultBranch,
       trunk,
       startSha,
-      topology,
-      upstreamRepo,
-      isT3Fork,
       verify,
       affectedVerify: keys["affected-verify"]?.trim() || null,
       prepare: keys.prepare?.trim() || null,
       verifyLocation,
-      labDirs: splitList(keys["lab-dirs"]),
-      qaIsolation,
       mergeRulesBlock: rules.block,
       vmSize,
       maxWorkers,
@@ -2298,12 +2205,11 @@ async function swarmPreflight(input: typeof RunSwarmInput.Type, runId: string): 
       boatMaxSize,
       models: {
         profile: models.profile,
-        planner: plannerFork ? { ...models.planner, options: [{ id: "thought_level", value: "high" }] } : models.planner,
+        planner: models.planner,
         worker: models.worker,
         workerEscalation: models.workerEscalation,
         qaUi: models.qaUi,
         qaSystems: models.qaSystems,
-        qaExplicit: models.qaExplicit,
       },
     },
   };
@@ -2313,20 +2219,14 @@ async function swarmPreflight(input: typeof RunSwarmInput.Type, runId: string): 
 
 /**
  * Deterministic plan check. `startFiles` is every file path in the startSha tree: testContractChanges
- * must name exact pre-existing files, and on an oss-fork every allowlist entry outside lab-dirs must not
- * name a directory there (with or without a trailing "/"), since it becomes an exact single-file entry.
+ * must name exact pre-existing files.
  */
 function validatePlan(
   plan: PlanT,
-  opts: { criteria: readonly CriterionT[]; maxStages: number; maxWorkers: number; topology: string; labDirs: ReadonlyArray<string>; allowProtectedPaths: boolean; startFiles: ReadonlyArray<string> },
+  opts: { criteria: readonly CriterionT[]; maxStages: number; maxWorkers: number; allowProtectedPaths: boolean; startFiles: ReadonlyArray<string> },
 ): string[] {
   const v: string[] = [];
   const fileSet = new Set(opts.startFiles);
-  const lowerFiles = opts.startFiles.map((f) => f.toLowerCase());
-  const isDirAtStart = (e: string): boolean => {
-    const prefix = `${e.replace(/\/+$/, "").toLowerCase()}/`;
-    return lowerFiles.some((f) => f.startsWith(prefix));
-  };
   const slices = plan.slices;
   if (slices.length < 1) v.push("the plan has no slices");
   for (const s of slices) {
@@ -2342,11 +2242,6 @@ function validatePlan(
       }
       if (!opts.allowProtectedPaths && isProtectedPath(e)) {
         v.push(`slice ${s.slug} allowlist entry "${e}" is a protected path`);
-      }
-      if (opts.topology === "oss-fork" && !coveredBy(e, opts.labDirs) && (e.endsWith("/") || isDirAtStart(e))) {
-        v.push(
-          `slice ${s.slug} allowlist entry "${e}" names a directory outside lab-dirs (${opts.labDirs.join(", ") || "none declared"}); outside lab-dirs name single seam files only`,
-        );
       }
     }
   }
@@ -2367,15 +2262,12 @@ function validatePlan(
 
 // ---------- Briefs ----------
 
-function sliceRulesText(slice: SliceT, ctx: { topology: string; labDirs: ReadonlyArray<string>; allowProtectedPaths: boolean }): string[] {
-  const split = splitAllowlist(slice.allowlist, ctx.topology, ctx.labDirs);
+function sliceRulesText(slice: SliceT, allowProtectedPaths: boolean): string[] {
   return [
     "## Hard rules (the deterministic Refinery rejects violations; there is no negotiation)",
-    split.exact.length === 0
-      ? `- Edit ONLY these allowlisted paths (a directory entry covers everything below it): ${split.dir.join(", ")}`
-      : `- Edit ONLY these allowlisted paths: under lab-dirs ${split.dir.join(", ") || "(none)"} (a directory entry covers everything below it), and outside lab-dirs exactly these single files: ${split.exact.join(", ")}`,
+    `- Edit ONLY these allowlisted paths (a directory entry covers everything below it): ${slice.allowlist.map(normPath).join(", ")}`,
     "- Never edit AGENTS.md \"## Merge rules\".",
-    ctx.allowProtectedPaths
+    allowProtectedPaths
       ? "- Protected paths are allowed for this run only because the owner said so; keep such edits minimal."
       : "- Never edit protected paths: AGENTS.md, .github/**, root tsconfig*.json, root vitest.config.*, root eslint*, root biome.json, or package.json \"scripts\".",
     slice.isDeps
@@ -2383,11 +2275,6 @@ function sliceRulesText(slice: SliceT, ctx: { topology: string; labDirs: Readonl
       : "- Never change lockfiles or package.json dependency fields.",
     "- Never delete, skip (it.skip / skipIf / .only), weaken, or rewrite pre-existing tests or snapshots. The Refinery re-runs the original version of every modified pre-existing test against your code.",
     "- No case-only renames, no whitespace errors, no leftover conflict markers.",
-    ...(ctx.topology === "oss-fork"
-      ? [
-          `- OSS fork, additive-first: new code lives under lab-dirs (${ctx.labDirs.join(", ") || "none declared"}); touch upstream files only through minimal 1-5 line seams; never reformat, rename or refactor upstream files.`,
-        ]
-      : []),
   ];
 }
 
@@ -2396,7 +2283,7 @@ function sliceRulesText(slice: SliceT, ctx: { topology: string; labDirs: Readonl
 export default workflow(
   "run-swarm",
   {
-    version: 4,
+    version: 5,
     payload: RunSwarmInput,
     returns: RunSwarmResult,
     concurrency: 4,
@@ -2648,9 +2535,6 @@ export default workflow(
             : "- Never allowlist protected paths: AGENTS.md, .github/, root tsconfig*.json, root vitest.config.*, root eslint*, root biome.json.",
           "- testContractChanges: the exact paths of pre-existing test FILES (they must exist at the start SHA; no directories, no globs, no new files) this wave intentionally changes the contract of (rewrites or deletes). Every other modified pre-existing test is replayed unchanged against the new code.",
           "- touchesUi covers any user interface. needsBrowser is true for web interactions. Native, CLI and service behavior require their own runtime checks.",
-          ...(info.topology === "oss-fork"
-            ? [`- OSS fork: put new code under lab-dirs (${info.labDirs.join(", ") || "none declared"}); outside lab-dirs, allowlist single seam FILES only (1-5 line seams), never directories.`]
-            : []),
         ];
         const plan1 = yield* agent("plan-wave", {
           project,
@@ -2661,7 +2545,7 @@ export default workflow(
           timeout: "30 minutes",
           returns: WavePlan,
           brief: [
-            `You are the SWARM wave planner for [${tag}] "${input.title}" in ${input.repo} (trunk ${trunk} @ ${startSha}, topology ${info.topology}).`,
+            `You are the SWARM wave planner for [${tag}] "${input.title}" in ${input.repo} (trunk ${trunk} @ ${startSha}).`,
             `First run \`git fetch origin ${trunk} && git checkout --detach ${startSha}\` and confirm \`git rev-parse HEAD\` equals ${startSha}.`,
             "",
             "## Goal",
@@ -2679,7 +2563,7 @@ export default workflow(
           ].join("\n"),
         });
 
-        const validationOpts = { criteria: input.acceptanceCriteria, maxStages, maxWorkers: info.maxWorkers, topology: info.topology, labDirs: info.labDirs, allowProtectedPaths };
+        const validationOpts = { criteria: input.acceptanceCriteria, maxStages, maxWorkers: info.maxWorkers, allowProtectedPaths };
         // Checked against the startSha tree of the per-run Refinery clone (exact files, directories).
         const checkPlan = (name: string, candidate: PlanT) =>
           step(
@@ -2713,16 +2597,7 @@ export default workflow(
         const handoffs: string[] = [];
         const testContractChanges = plan.testContractChanges.map(normPath).filter(Boolean);
         const browserRequired = plan.needsBrowser || input.acceptanceCriteria.some((c) => c.proof === "browser");
-        if ((plan.touchesUi || browserRequired) && info.isT3Fork && !info.qaIsolation) {
-          return yield* stop(
-            "blocked: qa-isolation; this wave touches UI on a T3 Code / Electron fork but AGENTS.md declares no qa-isolation (T3CODE_HOME/--base-dir, ports, app id). Add `- qa-isolation: ...` to ## Merge rules so wave QA cannot touch ~/.t3 or the live app's single-instance lock.",
-          );
-        }
-        const qaModel = info.models.qaExplicit
-          ? info.models.qaUi
-          : (plan.touchesUi || browserRequired) && info.topology === "greenfield"
-            ? info.models.qaUi
-            : info.models.qaSystems;
+        const qaModel = plan.touchesUi || browserRequired ? info.models.qaUi : info.models.qaSystems;
         // A dependency slice anywhere in the wave moves ALL verification of this wave (every slice's
         // integration and Base-Test Replay, corrective stages and full verify) onto the Boat
         // verifier: new postinstall scripts may run, and the candidate carries them for every later step.
@@ -2834,7 +2709,7 @@ export default workflow(
                   `5. Commit, then \`git push origin HEAD:refs/heads/${branch}\`. Never push to ${trunk} or any other branch.`,
                   `6. Confirm \`git ls-remote origin refs/heads/${branch}\` equals \`git rev-parse HEAD\`, stop every background process (dev servers, watchers) you started, and return status "pushed", the branch and the exact 40-char headSha.`,
                   "",
-                  ...sliceRulesText(slice, { topology: info.topology, labDirs: info.labDirs, allowProtectedPaths }),
+                  ...sliceRulesText(slice, allowProtectedPaths),
                   "",
                   `Wave goal for context: ${input.goal}`,
                   `Include this exact line in your final message before submitting: STATUS [${tag}] work: ${slice.slug} a1 pushed`,
@@ -2868,7 +2743,6 @@ export default workflow(
             Effect.gen(function* () {
               const budget = onBoat ? (yield* ensureVerifier(name.replace(/\//g, "-"), VERIFIER_LAND_MINUTES)).budgetMinutes : 0;
               const before = candidateSha;
-              const { dir, exact } = splitAllowlist(slice.allowlist, info.topology, info.labDirs);
               // Base-Test Replay always has a command: --base-test-cmd when set, else refinery-land.mjs
               // replays the pinned worker-base version of every modified pre-existing test with --verify-cmd.
               const baseTestCmd = baseTestCmdFor(onBoat);
@@ -2892,8 +2766,7 @@ export default workflow(
                         runId: run.id,
                         sliceSlug: slice.slug,
                         sliceTitle: slice.title,
-                        allowlist: dir,
-                        exactAllowlist: exact,
+                        allowlist: slice.allowlist,
                         testContractChanges,
                         expectedCandidateSha: before,
                         allowProtectedPaths,
@@ -2993,7 +2866,7 @@ export default workflow(
                 "## Acceptance criteria (the repair must still meet every one)",
                 ...slice.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`),
                 "",
-                ...sliceRulesText(slice, { topology: info.topology, labDirs: info.labDirs, allowProtectedPaths }),
+                ...sliceRulesText(slice, allowProtectedPaths),
                 `Include this exact line in your final message before submitting: STATUS [${tag}] work: ${slice.slug} a2 pushed`,
               ].join("\n"),
             });
@@ -3041,14 +2914,11 @@ export default workflow(
         // Independent QA covers the original goal after all dependent stages.
         const browserRule = !browserRequired
           ? "Use the appropriate isolated runtime, device, executable, service, test or inspection for each criterion. Never substitute a build for behavioral proof."
-          : info.qaIsolation
-            ? `UI changed: run real browser QA on a dev server started in this worktree at exact HEAD. This repo requires QA isolation: export ${info.qaIsolation} before starting anything, never use ~/.t3 or the live app, and KILL every process you started before ending.`
-            : "UI changed: run real browser QA on a dev server started in this worktree at exact HEAD on a free port, confirm zero console/runtime errors, and KILL the dev server before ending.";
+          : "UI changed: run real browser QA on a dev server started in this worktree at exact HEAD on a free port, confirm zero console/runtime errors, and KILL the dev server before ending.";
         let criteriaResults: readonly ResultT[] = [];
         let qaPassed = false;
         let qaRounds = 0;
         let qaSha: string | null = null;
-        let playtest = "";
         let openFindings: QaFindingT[] = [];
         let lastProblems: string[] = [];
         const followUpsToFile: QaFindingT[] = [];
@@ -3078,7 +2948,6 @@ export default workflow(
                 ? `The plan authorized contract changes to these pre-existing tests; confirm each change is justified by the goal and does not hide a regression: ${testContractChanges.join(", ")}`
                 : "None: no pre-existing test was supposed to change its contract.",
               "",
-              ...(info.qaIsolation ? [`Required test isolation: ${info.qaIsolation}. Never use the live profile or app.`] : []),
               "## Original request and frozen acceptance criteria",
               goalBrief,
               "Check the original request independently. Report omitted outcomes in missingRequirements. For each ID return one criteriaResults row with proof, action, observed result and inspectable evidence on this exact commit.",
@@ -3101,20 +2970,6 @@ export default workflow(
                 ? "Browser QA is REQUIRED for this wave: set browserQaRan true only after you actually ran it; a UI wave without browser QA never passes."
                 : "Set browserQaRan true only if you actually ran browser QA.",
               "",
-              "## User / Player Critique (non-blocking — goes in `summary` only)",
-              ...(browserRequired
-                ? [
-                    "- Before running scripted or instrumented verification, do a brief unscripted first-impression pass using only visible cues and ordinary controls (no engine imports or synthetic state helpers).",
-                    "- Clearly distinguish unscripted visible-cue observations from scripted regression checks.",
-                  ]
-                : []),
-              "- Write `summary` as 4 concise lines from the end-user/player perspective (never merge/push readiness or slice-integration boilerplate):",
-              "  - `Changed:` what the user/player can now experience.",
-              "  - `Worked:` one specific moment that felt clear, responsive or rewarding.",
-              "  - `Friction:` one concrete hesitation, visual/readability snag or missed opportunity (naming moment & viewport); if none surfaced, name the single most important untested user/player question instead of inventing a flaw.",
-              "  - `Next:` one small experiment tied to that observation and the goal/brief, or a reason to stop.",
-              "- Keep subjective feel and polish notes strictly in `summary`, never in `blockers`, `majors`, `missingRequirements` or `followUps`.",
-              "",
               round > 1 && openFindings.length > 0
                 ? `## Round ${round}: re-check these findings from round ${round - 1} first\n${openFindings.map((f, i) => `${i + 1}. [${f.severity}] ${f.title} (repro: ${f.repro})`).join("\n")}`
                 : "",
@@ -3130,7 +2985,6 @@ export default workflow(
             criteriaResults = qa.value.criteriaResults;
             qaPassed = true;
             qaSha = qa.value.headSha;
-            playtest = typeof qa.value.summary === "string" ? qa.value.summary.trim() : "";
             yield* snap(`wave-qa-r${round}/passed`, (s) => ({ ...s, pendingCriteria: [], qa: { round, passed: true } }));
             break;
           }
@@ -3277,7 +3131,6 @@ export default workflow(
           qaSha,
           qaPassed,
           qaRounds,
-          playtest,
           followUpIssues,
           cleanupOk: cleanup.ok,
         };

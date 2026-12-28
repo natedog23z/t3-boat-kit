@@ -183,18 +183,16 @@ async function checkQueue(dir) {
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kit-workflow-retries-"));
 process.env.HOME = dir; // Keep host config such as local.json out of offline fixtures.
 try {
-  for (const name of ["run-epic", "run-swarm", "sync-upstream"]) {
+  for (const name of ["run-epic", "run-swarm"]) {
     const file = path.join(dir, name + ".mts");
     const src = fs.readFileSync(new URL(`../../../workflows/${name}.ts`, import.meta.url), "utf8");
     const extra = {
       "run-epic": "fileFollowUps, gradeQa, parseMergeRulesWho",
       "run-swarm": "fileFollowUps, PROTECTED_RULES, isProtectedPath",
-      "sync-upstream": "",
     }[name];
     fs.writeFileSync(file, src + `\nexport { extractMergeRulesBlock, mergeRulesProblems, ${extra} }; export function mockCommand(fn) { runCmd = fn; }\n`);
     const mod = await import(pathToFileURL(file).href);
     checkPolicy(name, mod);
-    if (name === "sync-upstream") continue;
     const { default: workflow, mockCommand, fileFollowUps, gradeQa } = mod;
 
     if (name === "run-epic") {

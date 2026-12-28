@@ -138,7 +138,7 @@ const gitBlobSha = (text: string): string => {
   return createHash("sha1").update(`blob ${body.length}\0`).update(body).digest("hex");
 };
 
-// Legacy history, epics and upstream syncs keep their existing status conventions.
+// Legacy history and epics keep their existing status conventions.
 // A v2 wave stores a compact receipt. Full QA evidence stays on the T3 run.
 function waveQueueProblem(items: readonly unknown[]): string | null {
   for (const raw of items) {

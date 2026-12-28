@@ -1,17 +1,16 @@
 #!/usr/bin/env node
-// Offline fixtures for the SWARM guards shared by workflows/run-swarm.ts and workflows/sync-upstream.ts.
+// Offline fixtures for the SWARM guards in workflows/run-swarm.ts.
 // Zero dependencies, zero network, no Boat account; Node >= 23.6 (type stripping).
 //
 //   node scripts/fixtures/swarm/run.mjs
 //
-// The pure helpers live between the `// <swarm-guards>` and `// </swarm-guards>` markers in both
-// workflows (the workflows import only node:*, so they cannot share a module). This runner checks the
-// two copies are identical, loads one through Node's type stripping, and covers:
+// The pure helpers live between the `// <swarm-guards>` and `// </swarm-guards>` markers. This runner
+// loads that block through Node's type stripping and covers:
 //   - classifyBoatError: create / resume / delete exits, timeouts and rejected calls
 //   - boatEnvRepoProblem: the `boat env info <env> --json` shape, case-insensitive repo match, baseBranch
 //   - waveSlugProblem, cross-checked against real `git check-ref-format`
 //   - refNamespaceConflicts on real bare-repo `git ls-remote --heads` output: a non-default `t3-swarm`
-//     branch, a prefix branch, the sync mirror branch, and a stale local remote-tracking ref
+//     branch, a prefix branch, and a stale local remote-tracking ref
 //   - diskStopMessage, and static checks on the workflow sources (t3-swarm/ prefix, no blind add-repo).
 // Git runs with an isolated config (no global or system config). Exits 1 on any failure.
 
@@ -23,7 +22,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../../..");
-const WORKFLOWS = ["run-swarm.ts", "sync-upstream.ts"];
 const EXPORTS = [
   "classifyBoatError",
   "boatEnvRepoProblem",
@@ -76,10 +74,8 @@ function extractBlock(file) {
   return src.slice(start, end + "// </swarm-guards>".length);
 }
 
-const blocks = WORKFLOWS.map(extractBlock);
-expect(blocks[0] === blocks[1], "the swarm-guards blocks in run-swarm.ts and sync-upstream.ts must be identical");
 const modFile = path.join(tmpRoot, "swarm-guards.ts");
-fs.writeFileSync(modFile, `${blocks[0]}\nexport { ${EXPORTS.join(", ")} };\n`);
+fs.writeFileSync(modFile, `${extractBlock("run-swarm.ts")}\nexport { ${EXPORTS.join(", ")} };\n`);
 const G = await import(pathToFileURL(modFile).href);
 
 // ---------- F6: classifyBoatError ----------
@@ -194,7 +190,7 @@ section("waveSlugProblem", () => {
   const { waveSlugProblem: slugProblem } = G;
   const refOk = (ref) => gitRun(tmpRoot, "check-ref-format", ref).status === 0;
   const good = ["w1", "auth-v2", "Wave_3", "a.b", "x".repeat(64), "lockout", "a.locked"];
-  const bad = ["", "w1.", "w1.lock", "W1.LOCK", "a..b", "-x", ".x", "_x", "x y", "x~1", "x^", "x:y", "x?", "x*", "x[", "x\\y", "x@{y", "x/y", "x".repeat(65), "sync", "SYNC"];
+  const bad = ["", "w1.", "w1.lock", "W1.LOCK", "a..b", "-x", ".x", "_x", "x y", "x~1", "x^", "x:y", "x?", "x*", "x[", "x\\y", "x@{y", "x/y", "x".repeat(65)];
   for (const s of good) {
     expect(slugProblem(s) === null, `slug "${s}" should be accepted: ${slugProblem(s)}`);
     expect(refOk(`refs/heads/t3-swarm/${s}/run1/candidate`), `git accepts the ref for good slug "${s}"`);
@@ -242,9 +238,6 @@ section("namespace: non-default t3-swarm branch", () => {
   // The guard is real: git refuses the push the run would make.
   const push = gitRun(w.seed, "push", "origin", `HEAD:${planned[0]}`);
   expect(push.status !== 0, "pushing t3-swarm/w1/run1/candidate next to a t3-swarm branch fails, as the preflight predicts");
-  // The sync namespace is blocked by the same branch.
-  const sync = G.refNamespaceConflicts(h, ["refs/heads/t3-swarm/sync/run1/candidate"], ["refs/heads/t3-swarm/sync/run1"]);
-  expect(sync.length > 0, "a t3-swarm branch blocks sync-upstream too");
 });
 
 section("namespace: prefix collision", () => {
@@ -267,20 +260,6 @@ section("namespace: prefix collision", () => {
   expect(desc.some((c) => c.includes("sits under")), "a branch under a planned leaf ref is flagged");
   // An unrelated branch whose name merely starts the same way is not.
   expect(G.refNamespaceConflicts(["refs/heads/t3-swarm-old", "refs/heads/swarm/w1/run1/candidate"], one.planned, one.owned).length === 0, "t3-swarm-old and legacy swarm/ refs do not collide");
-});
-
-section("namespace: sync mirror branch", () => {
-  const planned = ["refs/heads/t3-swarm/sync/run1/candidate", "refs/heads/t3-swarm/sync/run1/probe"];
-  const mirrorClash = (mirror) => G.refNamespaceConflicts([`refs/heads/${mirror}`], planned, ["refs/heads/t3-swarm"]);
-  for (const m of ["t3-swarm", "t3-swarm/sync", "t3-swarm/sync/run1", "t3-swarm/upstream", "t3-swarm/sync/run1/candidate"]) {
-    expect(mirrorClash(m).length > 0, `mirror-branch ${m} is refused`);
-  }
-  for (const m of ["upstream-main", "mirror/upstream", "t3-swarm-mirror"]) expect(mirrorClash(m).length === 0, `mirror-branch ${m} is fine`);
-  // On a real remote: a mirror branch named t3-swarm/sync blocks the sync push.
-  const w = world("ns-mirror");
-  git(w.seed, "push", "--quiet", "origin", "HEAD:refs/heads/t3-swarm/sync");
-  expect(G.refNamespaceConflicts(heads(w), planned, ["refs/heads/t3-swarm/sync/run1"]).length > 0, "remote t3-swarm/sync mirror blocks the sync refs");
-  expect(gitRun(w.seed, "push", "origin", `HEAD:${planned[0]}`).status !== 0, "git refuses the sync candidate push");
 });
 
 section("namespace: stale remote-tracking ref", () => {
@@ -330,21 +309,17 @@ section("diskStopMessage", () => {
 section("workflow sources", () => {
   const read = (f) => fs.readFileSync(path.join(repoRoot, f), "utf8");
   const swarm = read("workflows/run-swarm.ts");
-  const sync = read("workflows/sync-upstream.ts");
-  for (const [name, src] of [["run-swarm.ts", swarm], ["sync-upstream.ts", sync]]) {
-    expect(!/refs\/heads\/swarm\/|[`"']swarm\/(?:sync\/|\$\{)/.test(src), `${name}: no legacy swarm/ working refs`);
-    expect(!/runCmd\("boat",\s*\["env",\s*"add-repo"|runProc\("boat",\s*\["env",\s*"add-repo"/.test(src), `${name}: never runs boat env add-repo`);
-    expect(/boatEnvPreflight\(input\.repo, trunk\)/.test(src), `${name}: checks the Boat env in preflight`);
-    expect(/await refPreflight\(/.test(src), `${name}: checks the ref namespace in preflight`);
-    expect(/const MIN_FREE_DISK_GB = 20;/.test(src) && /diskStopMessage\(freeGb, MIN_FREE_DISK_GB/.test(src), `${name}: keeps the 20 GB disk stop`);
-    expect(/classifyBoatError\("create", r\)/.test(src) && /classifyBoatError\("delete", second\)/.test(src), `${name}: create and delete use the op-aware classifier`);
-  }
+  expect(!/refs\/heads\/swarm\/|[`"']swarm\/(?:sync\/|\$\{)/.test(swarm), "run-swarm: no legacy swarm/ working refs");
+  expect(!/runCmd\("boat",\s*\["env",\s*"add-repo"|runProc\("boat",\s*\["env",\s*"add-repo"/.test(swarm), "run-swarm: never runs boat env add-repo");
+  expect(/boatEnvPreflight\(input\.repo, trunk\)/.test(swarm), "run-swarm: checks the Boat env in preflight");
+  expect(/await refPreflight\(/.test(swarm), "run-swarm: checks the ref namespace in preflight");
+  expect(/const MIN_FREE_DISK_GB = 20;/.test(swarm) && /diskStopMessage\(freeGb, MIN_FREE_DISK_GB/.test(swarm), "run-swarm: keeps the 20 GB disk stop");
+  expect(/classifyBoatError\("create", r\)/.test(swarm) && /classifyBoatError\("delete", second\)/.test(swarm), "run-swarm: create and delete use the op-aware classifier");
   const preflight = swarm.indexOf('const pre = yield* step(');
   const earlyTags = swarm.indexOf('yield* tags(["swarm", input.repo, cleanSlug])');
   expect(earlyTags >= 0 && earlyTags < preflight, "Mission Control gets the repo tag before swarm preflight");
   expect(swarm.includes('yield* tags(["swarm", input.repo, cleanSlug, trunk])', preflight), "resolved trunk keeps the repo tag");
   expect(/swarmRefBase[\s\S]*`t3-swarm\/\$\{cleanWaveSlug\(waveSlug\)\}\/\$\{runId\}`/.test(swarm), "run-swarm refs live under t3-swarm/<wave>/<run>");
-  expect(/`t3-swarm\/sync\/\$\{runId\}`/.test(sync), "sync-upstream refs live under t3-swarm/sync/<run>");
   expect(/step\(`snapshot\/\$\{name\}`/.test(swarm), "run-swarm keeps snapshot/... step journaling in snap()");
   expect(/Cross-slice export contract/.test(swarm) && /exact exported symbol names and their exact signatures/.test(swarm), "plan-wave carries the cross-slice export contract");
   const a2 = swarm.slice(swarm.indexOf("agent.try(`work/${slice.slug}/a2`"), swarm.indexOf("a2 pushed`"));

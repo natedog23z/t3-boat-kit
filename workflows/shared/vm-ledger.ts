@@ -150,8 +150,7 @@ function admitVm(ctx: VmContext, slotId: string, desiredMinutes: number, create:
       const reserveCreate = ctx.reserveVerifier === true && slotId !== "verifier" &&
         !l.leases.some((lease) => lease.slotId === "verifier" && (lease.state === "ready" || lease.state === "parked"));
       if (create && l.creates + Number(reserveCreate) >= ctx.limits.maxVmCreates) {
-        const usage = IS_SWARM_WAVE ? `${l.creates} used, ${Number(reserveCreate)} reserved` : `${l.creates} VM creates this run`;
-        decision = { ok: false, message: `maxVmCreates ${ctx.limits.maxVmCreates} reached (${usage})` };
+        decision = { ok: false, message: `maxVmCreates ${ctx.limits.maxVmCreates} reached (${l.creates} used, ${Number(reserveCreate)} reserved)` };
         return l;
       }
       if (!create && !current) {
@@ -381,7 +380,7 @@ function createVm(ctx: VmContext, slotId: string, desiredMinutes: number, keepAl
         // stderr that it deleted the sandbox of a failed setup; a retained or undeleted sandbox is "ambiguous".
         yield* updateLedger(ctx, (l) => replaceLease(l, { ...settleMinutes(intent, Date.now()), state: "destroyed", error: message }));
         // Retry only an explicit transient transport failure after confirmed deletion.
-        if (IS_SWARM_WAVE && kind === "setup" && /^\[t3boat\] setup failed, sandbox deleted:.*\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN)\b/m.test(r.stderr)) {
+        if (kind === "setup" && /^\[t3boat\] setup failed, sandbox deleted:.*\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN)\b/m.test(r.stderr)) {
           return vmFail("transient-setup", message);
         }
         return vmFail(kind, message);

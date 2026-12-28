@@ -56,10 +56,8 @@ export function entriesOverlap(a, b, { caseInsensitive = true } = {}) {
 
 /**
  * True when `p` equals, or sits under, any entry in `entries` (subset or equality).
- * With `{ exact: true }` only equality counts: an entry never covers paths below it.
  */
-export function coveredBy(p, entries, { caseInsensitive = true, exact = false } = {}) {
-  if (exact) return coveredByExact(p, entries, { caseInsensitive });
+export function coveredBy(p, entries, { caseInsensitive = true } = {}) {
   const x = fold(normPath(p), caseInsensitive);
   if (!x) return false;
   return (entries ?? []).some((e) => {
@@ -70,8 +68,7 @@ export function coveredBy(p, entries, { caseInsensitive = true, exact = false } 
 
 /**
  * True when `p` names exactly the same file as an entry in `exactEntries`. Directory prefixes never
- * match: `["src"]` and `["src/"]` do not cover `src/foo.ts`. Use it for outside-lab seams, where an
- * allowlist must name single files. Entries ending in "/" (or "/**" before normalizing) never match.
+ * match: `["src"]` and `["src/"]` do not cover `src/foo.ts`. Entries ending in "/" (or "/**" before normalizing) never match.
  */
 export function coveredByExact(p, exactEntries, { caseInsensitive = true } = {}) {
   const x = fold(normPath(p), caseInsensitive);

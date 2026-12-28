@@ -4,6 +4,11 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- Removed open-source fork support and Director mode. `sync-upstream`, the `upstream-sync` queue type, `DIRECTOR-SETUP.md`, the Persistent SWARM worker (`workerPreset`) and the QA `playtest` debrief are gone. `run-swarm` is now v5. `run-epic`, `save-queue` and thread-native Mission behave as before. Claude manager revision 24 drops the matching rules.
+  - Before syncing, finish or stop active `run-swarm` and `sync-upstream` runs and Director campaigns.
+  - Delete `upstream-repo`, `upstream-branch`, `mirror-branch`, `lab-dirs` and `qa-isolation` from each target repo's `## Merge rules`. They are now unknown keys, so a section that keeps one is invalid: SWARM is blocked and epics become owner-only.
+  - Sync does not remove retired workflows. Delete `~/.t3/workflows/sync-upstream.ts` by hand, then refresh the project bootstrap and routine.
+
 - Retired workflow Mission. Removed `run-mission`, `mission-wave`, `mission-control`, `mission-reconcile`, their VM ledger hooks, fixtures and `MISSION-SETUP.md`. [Thread-native Mission](./THREAD-MISSION.md) is the only Mission mode. `run-swarm` v4, Director mode, YOLO and SAFE are unchanged. Claude manager revision 23 drops the workflow Mission rules. Finish or stop active workflow Missions before syncing, then refresh the project bootstrap and routine. The host file `~/.config/t3-workflow/mission.enabled` is no longer read and can be deleted.
 
 - Thread-native Missions keep a rejected integration repairable: the attempt returns with saved violations and can be retried with `testContractChanges` or fixed on the same live VM. Integrate before destroying the VM. Added operator `abandon` and `takeover` for a dead parent. Deadline ticks now finish expired Boat work, paused work can still return, VM charges stop at the TTL and unrelated untracked VMs no longer block cleanup. `sync.mjs` waits for unfinished Missions. See [THREAD-MISSION.md](./THREAD-MISSION.md#operator-recovery).

@@ -27,7 +27,7 @@ Clone or open this repo on the always-on Mac, start Claude Code (or Codex) there
 
 > Read `https://github.com/natedog23z/t3-boat-kit/blob/<RELEASE_TAG>/SETUP.md` and set this workflow up on my Mac. Stop and tell me in one clear line whenever a step needs me, and follow every LOOK-AWAY secret rule.
 
-Use the latest release tag from [CHANGELOG.md](./CHANGELOG.md) (for example `v2026.12.9`). Your agent installs the tools, writes `~/.config/t3-workflow/local.json`, installs all four [workflows](./workflows/manifest.json) with `scripts/sync.mjs`, and sets up Boat and `t3boat` (SETUP pillars 1–2).
+Use the latest release tag from [CHANGELOG.md](./CHANGELOG.md) (for example `v2026.12.9`). Your agent installs the tools, writes `~/.config/t3-workflow/local.json`, installs all three [workflows](./workflows/manifest.json) with `scripts/sync.mjs`, and sets up Boat and `t3boat` (SETUP pillars 1–2).
 
 ### 2. Set up Claude Projects, `t3-kit-mcp` and Vercel Board (~15 min)
 

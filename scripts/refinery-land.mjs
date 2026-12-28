@@ -9,16 +9,14 @@
 //     --repo-dir <dir> --trunk <branch> --start-sha <sha> --candidate-ref <branch>
 //     --worker-ref <branch> --worker-sha <sha> --worker-base-sha <sha>
 //     --wave-slug <slug> --run-id <id> --slice-slug <slug> --slice-title <text>
-//     --allowlist <json-array|file> [--exact-allowlist <json-array|file>]
+//     --allowlist <json-array|file>
 //     [--test-contract-changes <json-array|file>] [--expected-candidate-sha <sha>]
 //     [--remote origin] [--allow-protected-paths] [--allow-dep-changes]
 //     [--verify-cmd <cmd>] [--verify-timeout-ms 300000]
 //     [--base-test-cmd <cmd with optional {files}>] [--base-test-timeout-ms <ms>]
 //     [--skip-push-candidate]
-//     --allowlist entries name files or directories (a directory covers everything under it);
-//     --exact-allowlist entries name single files only and never cover anything below them (for
-//     outside-lab seams). --allowlist may be [] when --exact-allowlist is given. Every
-//     --test-contract-changes entry must be an exact test file that exists at --worker-base-sha.
+//     --allowlist entries name files or directories (a directory covers everything under it).
+//     Every --test-contract-changes entry must be an exact test file that exists at --worker-base-sha.
 //     A modified pre-existing test is replayed (worker base version against the new code) with
 //     --base-test-cmd, or --verify-cmd when no --base-test-cmd is given; with neither the slice
 //     is rejected (base-test-replay-unavailable). With --expected-candidate-sha the candidate tip
@@ -99,7 +97,7 @@ const VALUE_FLAGS = new Set([
   "input", "repo-dir", "remote", "trunk", "start-sha", "candidate-ref", "candidate-sha", "worker-ref", "worker-sha",
   "worker-base-sha", "wave-slug", "run-id", "slice-slug", "slice-title", "allowlist", "test-contract-changes",
   "verify-cmd", "verify-timeout-ms", "base-test-cmd", "base-test-timeout-ms", "worker-refs-json", "sha",
-  "lock-timeout-ms", "lock-stale-ms", "expected-candidate-sha", "exact-allowlist",
+  "lock-timeout-ms", "lock-stale-ms", "expected-candidate-sha",
 ]);
 const SUBCOMMANDS = { integrate: cmdIntegrate, publish: cmdPublish, bisect: cmdBisect, "verify-baseline": cmdVerifyBaseline };
 const USAGE = "usage: refinery-land.mjs <integrate|publish|bisect|verify-baseline> [--flag value ...] (see the header of scripts/refinery-land.mjs)";
@@ -659,18 +657,16 @@ function dirPrefixes(p) {
 }
 
 function policyViolations(ctx) {
-  const { repo, entries, allow, exactAllow = [], diffBase, workerSha, candidateSha, startSha, allowProtected, allowDeps } = ctx;
+  const { repo, entries, allow, diffBase, workerSha, candidateSha, startSha, allowProtected, allowDeps } = ctx;
   const v = [];
   const touched = [...new Set(entries.flatMap((e) => (e.oldPath ? [e.oldPath, e.path] : [e.path])))];
 
-  // Allowlist: subset or equality, both sides of a rename, case-folded. Exact-allowlist entries
-  // (outside-lab seams) match single files only, never anything below a directory.
-  if (allow.length === 0 && exactAllow.length === 0) v.push({ code: "empty-allowlist", message: "the slice allowlist is empty" });
-  for (const e of [...allow, ...exactAllow]) if (hasGlobChars(e)) v.push({ code: "allowlist-glob", entry: e, message: `allowlist entry "${e}" uses a glob` });
+  // Allowlist: subset or equality, both sides of a rename, case-folded.
+  if (allow.length === 0) v.push({ code: "empty-allowlist", message: "the slice allowlist is empty" });
+  for (const e of allow) if (hasGlobChars(e)) v.push({ code: "allowlist-glob", entry: e, message: `allowlist entry "${e}" uses a glob` });
   const usable = allow.filter((e) => !hasGlobChars(e));
-  const usableExact = exactAllow.filter((e) => !hasGlobChars(e));
   for (const p of touched) {
-    if (!coveredBy(p, usable, { caseInsensitive: true }) && !coveredByExact(p, usableExact, { caseInsensitive: true })) {
+    if (!coveredBy(p, usable, { caseInsensitive: true })) {
       v.push({ code: "outside-allowlist", path: p, message: `${p} is outside the slice allowlist` });
     }
   }
@@ -772,8 +768,7 @@ async function cmdIntegrate(o) {
   const runId = reqSlug(o, "runId");
   const sliceSlug = reqSlug(o, "sliceSlug");
   const sliceTitle = oneLine(reqStr(o, "sliceTitle"));
-  const exactAllow = jsonList(o, "exactAllowlist").map(normPath).filter(Boolean);
-  const allow = jsonList(o, "allowlist", { required: exactAllow.length === 0 }).map(normPath).filter(Boolean);
+  const allow = jsonList(o, "allowlist", { required: true }).map(normPath).filter(Boolean);
   const contract = jsonList(o, "testContractChanges").map(normPath).filter(Boolean);
   const expectedCandidateSha = optSha(o, "expectedCandidateSha");
   const allowProtected = parseBool(o.allowProtectedPaths, "allow-protected-paths");
@@ -862,7 +857,7 @@ async function cmdIntegrate(o) {
     if (entries.length === 0) return reject("policy-reject", [{ code: "empty-diff", message: "the slice changes nothing" }], { diffBase });
 
     // Stage 1: policy guard.
-    const violations = policyViolations({ repo, entries, allow, exactAllow, diffBase, workerSha, candidateSha: cand.sha, startSha, allowProtected, allowDeps });
+    const violations = policyViolations({ repo, entries, allow, diffBase, workerSha, candidateSha: cand.sha, startSha, allowProtected, allowDeps });
     if (violations.length > 0) return reject("policy-reject", violations, { diffBase });
 
     // Stage 2a: pre-existing tests may not disappear unless the frozen plan names them exactly.

@@ -281,7 +281,6 @@ test("0a. allowlist: normPath, hasGlobChars, entriesOverlap, coveredBy", (expect
   expect(!coveredByExact("src/foo.ts", ["src"]) && !coveredByExact("src/foo.ts", ["src/"]) && !coveredByExact("src/foo.ts", ["src/**"]), "exact: directories never cover");
   expect(coveredByExact("src/foo.ts", ["src/foo.ts"]) && coveredByExact("./SRC/Foo.ts", ["src/foo.ts"]), "exact: equality, case-folded");
   expect(!coveredByExact("SRC/Foo.ts", ["src/foo.ts"], { caseInsensitive: false }) && !coveredByExact("src/foo.tsx", ["src/foo.ts"]), "exact: case-sensitive when asked, no prefix match");
-  expect(!coveredBy("src/foo.ts", ["src"], { exact: true }) && coveredBy("src/foo.ts", ["src/foo.ts"], { exact: true }), "coveredBy { exact: true }");
 });
 
 test("0b. allowlist: findDisjointViolations", (expect) => {
@@ -747,28 +746,6 @@ test("9b. --expected-candidate-sha: moved candidates are refused; replay needs r
 
   const bad = integrate(w, b, { allowlist: ["src/b/"], "expected-candidate-sha": "abc" });
   expect(bad.code === 2 && bad.stdout === "", `bad expected sha: ${show(bad)}`);
-});
-
-// ---------- 9c. exact-file seam allowlist ----------
-
-test("9c. --exact-allowlist names single files only, never directories; both sides of a rename are checked", (expect) => {
-  const w = makeWorld("exact");
-  const foo = worker(w, "foo", { files: { "src/foo.ts": "export const foo = 1;\n" } });
-  for (const exact of [["src"], ["src/"], ["src/**"]]) {
-    const r = integrate(w, foo, { allowlist: [], "exact-allowlist": exact });
-    if (verdict(expect, r, "policy-reject")) expect(codes(r).join() === "outside-allowlist" && r.json.violations[0].path === "src/foo.ts", `exact ${JSON.stringify(exact)}: ${r.stdout}`);
-  }
-  const both = worker(w, "both", { files: { "src/foo.ts": "export const foo = 2;\n", "src/bar.ts": "export const bar = 2;\n" } });
-  const r2 = integrate(w, both, { allowlist: [], "exact-allowlist": ["src/foo.ts"] });
-  if (verdict(expect, r2, "policy-reject")) expect(r2.json.violations.map((v) => v.path).join() === "src/bar.ts", `only bar is outside: ${r2.stdout}`);
-  const ren = worker(w, "ren", { run: (d) => git(d, "mv", "src/button.tsx", "src/foo.ts") });
-  const r3 = integrate(w, ren, { allowlist: [], "exact-allowlist": ["src/foo.ts"] });
-  if (verdict(expect, r3, "policy-reject")) expect(r3.json.violations.map((v) => v.path).join() === "src/button.tsx", `rename source checked: ${r3.stdout}`);
-  // Directory --allowlist entries still work next to exact seams.
-  const mixed = worker(w, "mixed", { files: { "src/foo.ts": "export const foo = 3;\n", "src/a/index.mjs": "export const a = 12;\n" } });
-  verdict(expect, integrate(w, mixed, { allowlist: ["src/a/"], "exact-allowlist": ["src/foo.ts"] }), "integrated");
-  const ok = worker(w, "foo-ok", { base: localRef(w.refinery, CANDIDATE), files: { "src/foo.ts": "export const foo = 4;\n" } });
-  verdict(expect, integrate(w, ok, { allowlist: [], "exact-allowlist": ["src/foo.ts"] }), "integrated");
 });
 
 // ---------- 10. verify-baseline ----------

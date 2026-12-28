@@ -1,12 +1,12 @@
 # Claude orchestrator
 
-Each Claude Project manages one repo. T3 Code on the always-on Mac runs the workflows, Boat supplies disposable VMs, and `t3-relay` wakes Claude and sends progress to [t3-board](https://github.com/natedog23z/t3-board). See [setup pillars 3–6](../SETUP.md) for initial setup, or [DIRECTOR-SETUP.md](../DIRECTOR-SETUP.md) to enroll a repo in opt-in Director Mode + Persistent SWARM.
+Each Claude Project manages one repo. T3 Code on the always-on Mac runs the workflows, Boat supplies disposable VMs, and `t3-relay` wakes Claude and sends progress to [t3-board](https://github.com/natedog23z/t3-board). See [setup pillars 3–6](../SETUP.md) for initial setup.
 
 The [manager skill](./skill/SKILL.md) governs launch, queue ownership, event dispatch, retries and recovery. Check the [workflow contracts](../workflows/manifest.json) for current inputs and outcomes. The [SWARM v1 design](../docs/archive/swarm-mode-spec-v1.md) is historical.
 
 ## Thread-native Mission
 
-For the optional supervised [Game Lab thread pilot](../THREAD-MISSION.md), use manager skill revision 23 and refresh the project bootstrap and routine together. Launch approves a `full-access` parent without per-command prompts. Supervision limits work to a candidate within the budget and deadline. Human review is required before publication. Never push to main or production. Director and queue rules still apply to their own runs.
+For the optional supervised [Game Lab thread pilot](../THREAD-MISSION.md), use manager skill revision 24 and refresh the project bootstrap and routine together. Launch approves a `full-access` parent without per-command prompts. Supervision limits work to a candidate within the budget and deadline. Human review is required before publication. Never push to main or production. Queue rules still apply to Workflow runs.
 
 ## Topology
 
