@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- Added `## Briefing children` to [mission-coordinator](./skills/mission-coordinator/SKILL.md) so Mission parent threads separate hard `thread-mission.mjs`/Refinery contracts from open-ended task judgment, pass card intent and QA findings verbatim, avoid step-by-step recipes for `plan`/`code`, and brief `review` and `browser-qa` cold.
+
 ## 2026.12.11 (2026-12-28)
 
 - [Thread-native Mission](./THREAD-MISSION.md) now works on every enrolled repo and can land its own work. `run-epic`, `run-swarm` and `save-queue` are unchanged.
