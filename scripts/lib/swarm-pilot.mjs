@@ -69,6 +69,8 @@ const occupies = (a) => held(a) || (live(a) && a.state !== "returned");
 export const requiredReviews = (card) => (card.touchesUi ? reviewers : ["review"]);
 export const swarmRef = (id, name) => `t3-swarm-pilot/${id}/${name}`;
 export const usable = (a, now = Date.now()) => a.vm?.state === "ready" && now < a.vm.started + a.vm.ttl * 60000;
+export const stranded = (s) =>
+  s.attempts.filter((a) => onBoat(a) && ["dispatching", "working"].includes(a.state) && a.vm?.state === "gone");
 
 function objectiveOK(o) {
   return (
@@ -106,7 +108,7 @@ export function validate(c) {
   need(int(c.creates, 1, 12), "creates");
   need(int(c.attempts, 1, 30), "attempts");
   need(optional(c.vmSize, (v) => ["small", "medium"].includes(v)), "vmSize");
-  need(optional(c.maxPostsPerWorker, (v) => int(v, 5, 30)), "maxPostsPerWorker");
+  need(optional(c.maxPostsPerWorker, (v) => int(v, 5, 50)), "maxPostsPerWorker");
   need(optional(c.relayIntervalSec, (v) => int(v, 5, 60)), "relayIntervalSec");
   need(
     typeof c.deadline === "string" &&
@@ -120,7 +122,7 @@ const withDefaults = (c) => ({
   verifyLocation: "boat",
   verifyBaselineOnBoat: c.topology === "competitive",
   vmSize: "small",
-  maxPostsPerWorker: 15,
+  maxPostsPerWorker: c.topology === "competitive" ? 25 : 15,
   relayIntervalSec: 15,
   ...c,
 });
@@ -358,12 +360,26 @@ function reserveSynthesis(s, a, x, active) {
   check(!active.some((b) => b.role === "synthesis"), "one synthesis attempt at a time");
   const frozen = [...s.selection.winners, ...s.selection.superseded];
   const inputs = x.inputs ?? s.selection.winners;
+  const partialInput = (i) => {
+    const t = s.attempts.find((b) => b.id === i?.id);
+    return (
+      t &&
+      onBoat(t) &&
+      t.state === "failed" &&
+      t.generation === s.generation &&
+      t.branch === i.branch &&
+      sha(i.sha) &&
+      i.sha !== t.base
+    );
+  };
   check(
     Array.isArray(inputs) &&
       inputs.length > 0 &&
       new Set(inputs.map((i) => i?.id)).size === inputs.length &&
-      inputs.every((i) => frozen.some((f) => f.id === i?.id && f.branch === i.branch && f.sha === i.sha)),
-    "synthesis inputs must be the exact frozen selection commits",
+      inputs.every(
+        (i) => frozen.some((f) => f.id === i?.id && f.branch === i.branch && f.sha === i.sha) || partialInput(i),
+      ),
+    "synthesis inputs must be the exact frozen selection commits or pushed commits from failed peers",
   );
   a.inputs = inputs.map(({ id, branch, sha }) => ({ id, branch, sha }));
   const union = [...new Set(a.inputs.flatMap((i) => s.attempts.find((t) => t.id === i.id).paths))];
@@ -714,7 +730,10 @@ export function transition(s, op, x, now = Date.now()) {
       s.terminal = true;
       break;
     case "wake":
-      check(open && s.wake === undefined && !s.attempts.some((t) => busy.includes(t.state)), "no wake is due");
+      check(
+        open && s.wake === undefined && (!s.attempts.some((t) => busy.includes(t.state)) || stranded(s).length > 0),
+        "no wake is due",
+      );
       s.wake = now;
       break;
     case "takeover":

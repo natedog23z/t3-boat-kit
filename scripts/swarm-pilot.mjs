@@ -12,7 +12,7 @@ import {
   workspace, writeMemory,
 } from "./lib/swarm-board.mjs";
 import {
-  Store, budget, check, claim, digest, held, live, onBoat, swarmModels, swarmRef, transition, usable,
+  Store, budget, check, claim, digest, held, live, onBoat, stranded, swarmModels, swarmRef, transition, usable,
 } from "./lib/swarm-pilot.mjs";
 import { listActiveWorkflowRuns, projectRoot, toolEnv, workflowRepo } from "./lib/t3-activity.mjs";
 
@@ -398,8 +398,8 @@ async function confirmNeverCreated(s, a) {
       JSON.stringify([...matches.map((b) => b.sandboxId), ...list.untracked]),
   );
 }
-const idle = (t) =>
-  t.settled === true && !t.activeRunId && !t.pendingRequestCount && !t.archived && !t.snoozed;
+const wakeable = (t) => !t.activeRunId && !t.pendingRequestCount && !t.archived && !t.snoozed;
+const idle = (t) => t.settled === true && wakeable(t);
 
 // After the end only. Best effort, repeatable, and it never touches kept evidence or the candidate.
 function cleanup(s) {
@@ -420,7 +420,9 @@ function metrics(s, board) {
   const counts = board.counts(id);
   const notes = (key) => s.attempts.reduce((n, a) => n + (a.peerNotes?.[key]?.length ?? 0), 0);
   return {
-    boardMessages: Object.values(counts).reduce((n, v) => n + v, 0),
+    boardMessages: Object.entries(counts)
+      .filter(([k]) => k !== "status")
+      .reduce((n, [, v]) => n + v, 0),
     deadEndsPosted: counts["dead-end"] ?? 0,
     checkpointsPosted: counts.checkpoint ?? 0,
     warningsPosted: counts.warning ?? 0,
@@ -497,9 +499,11 @@ async function relay(store, board, once) {
     });
   const total = { passes: 0, syncedVms: 0, ingested: 0, rejected: 0, pushed: 0, errors: [] };
   let reason;
+  let consecutiveExecFails = 0;
   try {
     for (;;) {
       const s = store.get(id);
+      const hasUnexpired = s.attempts.some((a) => ["creating", "destroying"].includes(a.vm?.state) || usable(a));
       reason = interrupted
         ? "interrupted"
         : s.terminal || s.stop
@@ -508,7 +512,9 @@ async function relay(store, board, once) {
             ? "deadline"
             : !s.attempts.some(held)
               ? "no-live-vms"
-              : undefined;
+              : !hasUnexpired
+                ? "vms-expired"
+                : undefined;
       if (reason) break;
       // A pass is shorter than the lease, so a renewed lease always outlives it.
       if (!lease(s)) {
@@ -521,6 +527,27 @@ async function relay(store, board, once) {
       for (const key of ["ingested", "rejected", "pushed"]) total[key] += pass[key];
       total.errors = [...total.errors, ...pass.errors].slice(-20);
       if (once) break;
+      if (pass.syncedVms === 0 && pass.errors.length > 0 && pass.errors.every((e) => e.code === "exec-failed")) {
+        consecutiveExecFails++;
+        if (consecutiveExecFails >= 2) {
+          try {
+            const list = await boat(["list"], { timeoutMs: setting("T3_SWARM_VM_TIMEOUT_MS", 20000) });
+            const readyIds = new Set(
+              (list.sandboxes ?? []).filter((b) => b.phase === "ready").map((b) => b.sandboxId),
+            );
+            const stillCreating = s.attempts.some((a) => a.vm?.state === "creating");
+            const anyReady = s.attempts.some((a) => usable(a) && readyIds.has(a.vm.sandbox));
+            if (!stillCreating && !anyReady) {
+              reason = "vms-parked";
+              break;
+            }
+          } catch {
+            // Transient Boat API error — keep relaying on the next interval.
+          }
+        }
+      } else {
+        consecutiveExecFails = 0;
+      }
       if (Date.now() + interval > end) {
         reason = "max-seconds";
         break;
@@ -744,17 +771,31 @@ async function run() {
           console.error("cleanup unresolved", a.id, redact(e.message)),
         );
       }
-      const quiet = (t) => idle(t) && Date.now() - Date.parse(t.updatedAt) > 600000 && t.projectId === card.projectId;
-      if (
-        s.wake === undefined &&
-        !["paused", "blocked"].includes(s.phase) &&
-        !s.attempts.some((a) => ["allocating", "dispatching", "working", "integrating"].includes(a.state)) &&
-        Date.now() - s.updated > 600000 &&
-        quiet(thread(s.parent))
-      ) {
-        apply("wake", {});
-        if (idle(thread(s.parent)))
-          command("t3", ["thread", "send", s.parent, `Reconcile Pilot SWARM ${id} from its local report. Follow swarm-pilot.`]);
+      const stuck = stranded(s);
+      if (s.wake === undefined && !["paused", "blocked"].includes(s.phase)) {
+        const parentThread = thread(s.parent);
+        if (stuck.length > 0 && wakeable(parentThread) && parentThread.projectId === card.projectId) {
+          apply("wake", {});
+          if (wakeable(thread(s.parent)))
+            command("t3", [
+              "thread",
+              "send",
+              s.parent,
+              `Pilot SWARM ${id} has TTL-expired Boat worker(s) (${stuck.map((a) => a.id).join(", ")}) whose VM(s) are gone. ` +
+                `Cancel their stuck delegate task(s) with task_cancel, inspect any pushed branches/board checkpoints, ` +
+                `call fail with settled=true, and continue via select/synthesize or stop. Follow swarm-pilot.`,
+            ]);
+        } else if (
+          !s.attempts.some((a) => ["allocating", "dispatching", "working", "integrating"].includes(a.state)) &&
+          Date.now() - s.updated > 600000 &&
+          idle(parentThread) &&
+          Date.now() - Date.parse(parentThread.updatedAt) > 600000 &&
+          parentThread.projectId === card.projectId
+        ) {
+          apply("wake", {});
+          if (idle(thread(s.parent)))
+            command("t3", ["thread", "send", s.parent, `Reconcile Pilot SWARM ${id} from its local report. Follow swarm-pilot.`]);
+        }
       }
       return s;
     }
@@ -794,6 +835,20 @@ async function run() {
       if (op === "reserve") {
         verifyParent(parent, s.models);
         guard(s, { boot: ["worker-opus", "worker-astra", "synthesis"].includes(x.role) });
+        if (x.role === "synthesis" && Array.isArray(x.inputs)) {
+          for (const item of x.inputs) {
+            const peer = s.attempts.find((t) => t.id === item?.id);
+            if (!peer || peer.state !== "failed") continue;
+            check(peer.branch && peer.branch === item.branch, `synthesis input ${item.id} branch mismatch`);
+            const head = tip(peer.branch);
+            check(head, `${item.id} has no pushed branch on origin`);
+            fetch(peer.branch);
+            check(
+              contains(peer.base, item.sha) && contains(item.sha, head),
+              `${item.id} commit ${item.sha} is not a pushed commit on ${peer.branch} descending from its base`,
+            );
+          }
+        }
         apply(op);
       }
       const a = op === "reserve" ? s.attempts.at(-1) : attempt();
@@ -987,6 +1042,17 @@ async function run() {
       }
       check(!(x.boardSeqRead > board.latestSeq(id)), "boardSeqRead is ahead of the board");
       apply(op);
+      const updated = attempt();
+      if (onBoat(updated) && s.attempts.some((t) => t.id !== updated.id && onBoat(t) && t.state === "working")) {
+        const detail = [
+          `${updated.id} returned`,
+          updated.worker ? `@ ${updated.worker.slice(0, 8)}` : "(no commit)",
+          updated.score ? `(score ${updated.score.score})` : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        board.postStatus(id, detail, { branch: updated.branch, sha: updated.worker ?? null });
+      }
       if (s.terminal) cleanup(s);
       return s;
     }
@@ -996,8 +1062,19 @@ async function run() {
       apply(op);
       return s;
 
+    case "fail": {
+      apply(op);
+      const updated = attempt();
+      if (onBoat(updated) && s.attempts.some((t) => t.id !== updated.id && onBoat(t) && t.state === "working")) {
+        board.postStatus(id, `${updated.id} failed (${String(updated.reason ?? "").slice(0, 120)})`, {
+          branch: updated.branch,
+        });
+      }
+      if (s.terminal) cleanup(s);
+      return s;
+    }
+
     case "bind":
-    case "fail":
     case "pause":
     case "resume":
     case "blocked":
@@ -1009,10 +1086,39 @@ async function run() {
   throw new Error("unknown command " + op + "\n" + usage);
 }
 
+function opHints(opName, s) {
+  if (!s?.card) return [];
+  const hints = [];
+  if (opName === "return" && s.card.verifyLocation === "local") {
+    const idleReturned = s.attempts.filter((a) => onBoat(a) && a.state === "returned" && a.vm?.state === "ready");
+    if (idleReturned.length)
+      hints.push(
+        `verifyLocation=local: destroy returned VM(s) (${idleReturned.map((a) => a.id).join(", ")}) now unless you need an in-place repair, to stop VM-minute billing.`,
+      );
+  }
+  if (opName === "select") {
+    const supersededReady = s.attempts.filter((a) => onBoat(a) && a.state === "superseded" && a.vm?.state === "ready");
+    if (supersededReady.length)
+      hints.push(
+        `Destroy superseded VM(s) (${supersededReady.map((a) => a.id).join(", ")}) now to free parallel slots and stop VM-minute billing.`,
+      );
+  }
+  if (opName === "tick") {
+    const stuck = stranded(s);
+    if (stuck.length)
+      hints.push(
+        `TTL-expired Boat attempt(s) (${stuck.map((a) => a.id).join(", ")}) are still working/dispatching with VM gone: cancel their delegate task(s) with task_cancel, inspect any pushed branch/board checkpoints, then call fail with {id, task, settled: true, reason}.`,
+      );
+  }
+  return hints;
+}
+
 try {
   const out = await run();
   // The full record goes out through one redactor, whatever command produced it.
-  const view = out.card && op !== "report" ? (flags.includes("--compact") ? compact(out) : { ...out, budget: budget(out) }) : out;
+  const base = out.card && op !== "report" ? (flags.includes("--compact") ? compact(out) : { ...out, budget: budget(out) }) : out;
+  const hints = opHints(op, out);
+  const view = hints.length ? { ...base, hints } : base;
   console.log(JSON.stringify(redactDeep(view, home)));
 } catch (e) {
   console.error(redact(e.message, home));

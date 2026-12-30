@@ -24,7 +24,7 @@ Show every field with real values before Launch. Use a new lowercase ID, the exa
   "objective":{"slug":"frame-time-ms","baseline":18.4,"direction":"lower","unit":"ms",
     "command":"npm run bench -- --frames 300 --seed 42","samples":3,"aggregation":"median","tolerance":0.2},
   "deadline":"<ISO UTC>","parallel":3,"minutes":180,"creates":6,"attempts":15,"vmSize":"small",
-  "maxPostsPerWorker":15,"relayIntervalSec":15
+  "maxPostsPerWorker":25,"relayIntervalSec":15
 }
 ```
 
@@ -51,11 +51,11 @@ Run `node ~/t3-workflow/repos/t3-boat-kit/scripts/swarm-pilot.mjs COMMAND ID` wi
 1. `claim` with `{"card":...}`, then `baseline`. It publishes the candidate ref. On Boat the start commit is verified later.
 2. `reserve` each worker with `role` and `goal`, plus `paths` (required when partitioned) and `ttl` in minutes (5–120, default 60). When the card sets `verifyBaselineOnBoat`, run `baseline` again after the first VM is ready. Nothing dispatches until it passes.
 3. `dispatch` before delegate_task. Use the attempt's `request` as clientRequestId, with its provider, model and `key`/`effort` option. Target `vm.environment` and `vm.project`. Mini reviewers use worktree isolation. `bind` request, task and child at once.
-4. Start `relay ID` in the background as a daemon (`IsDaemon: true`) once a worker is live. It delivers board messages both ways and exits automatically when no VM is left. It never wakes a thread. `sync-board` runs one pass by hand and reports `lease-held` while the relay is running.
-5. Yield reactively after binding async workers — never schedule a polling timer on running delegates. On each worker completion or alert wake, read `board-read ID --alerts` (or `board-read ID` for all messages; no flags needed), act, then `ack-alerts` with `upToSeq`. Let workers collaborate autonomously in between; step in only to stop a dead track, settle an interface conflict with `board-post` (`kind: "directive"`), or converge.
-6. While a child is `working` or `returned`, `collect` up to 12 named evidence files (`.png`, `.jpg`, `.jpeg`, `.json`, `.md`, `.txt`, `.log`, `.patch`). Then `return` with task, base, model, effort, proof, `worker` when it pushed a commit, and its telemetry. A scored return also needs `score` and `protectedPass: true`, and its proof must name the collected receipt. A worker with nothing to land returns without `worker`.
+4. Start `relay ID` in the background as a daemon (`IsDaemon: true`) once a worker is live. It delivers board messages both ways and exits automatically when no usable VM is left (`no-live-vms`, `vms-expired`, or `vms-parked`). It never wakes a thread. `sync-board` runs one pass by hand and reports `lease-held` while the relay is running.
+5. Yield reactively after binding async workers — never schedule a recurring polling loop on running delegates. To prevent a Boat VM parking at `maxTtlMinutes` from stranding the parent, you may set **one** one-shot safety timer (`schedule` at earliest worker `ttl + 2m`, `TimerCondition: "any"` when supported, cancelled once workers return) to run `tick ID` if a worker never wakes you. On each worker completion or alert wake, read `board-read ID --alerts` (or `board-read ID` for all messages; no flags needed), act, then `ack-alerts` with `upToSeq`. Let workers collaborate autonomously in between; step in only to stop a dead track, settle an interface conflict with `board-post` (`kind: "directive"`), or converge.
+6. While a child is `working` or `returned`, `collect` up to 12 named evidence files (`.png`, `.jpg`, `.jpeg`, `.json`, `.md`, `.txt`, `.log`, `.patch`). Then `return` with task, base, model, effort, proof, `worker` when it pushed a commit, and its telemetry. A scored return also needs `score` and `protectedPass: true`, and its proof must name the collected receipt. A worker with nothing to land returns without `worker`. When another Boat worker is still active, `return` and `fail` post a host `status` line on the board so remaining peers know who finished.
 7. Converge as below, then `integrate`. On Boat this needs a live VM, so integrate before destroying the last one.
-8. `destroy` each VM once its child is settled. The command drains its outbox, fences it and confirms it is gone. Finish with `confirm-gone` or `retry-destroy` if that is interrupted.
+8. `destroy` each VM once its child is settled. Under `verifyLocation: "local"`, destroy a returned worker's VM immediately after collecting its evidence unless you need an in-place repair — do not leave idle VMs running until TTL. The command drains its outbox, fences it and confirms it is gone. Finish with `confirm-gone` or `retry-destroy` if that is interrupted.
 9. Run QA, then `complete`, then `distill-memory`.
 
 An `integrate` that Refinery rejects goes back to `returned` with `lastReject`. Send the exact violations to the same worker while its VM lives, `collect` fresh proof and `return` the fixed SHA. An infrastructure failure or a lost reply stays `integrating`. Fix the cause and `replay`. If the candidate moved to an unrelated commit, stop and tell the owner.
@@ -65,7 +65,7 @@ An `integrate` that Refinery rejects goes back to `returned` with `lastReject`. 
 `select` takes `winners`, `mode` and `reason`. It freezes the contenders' commits and scores. Every other returned attempt becomes `superseded`: destroy its VM to free the slot. Its branch stays for synthesis.
 
 - `mode: "integrate"` picks the winner. Break a tie by the simpler diff, then the earlier verified SHA.
-- `mode: "synthesize"` combines orthogonal wins, or partitioned slices that only verify together. Destroy VMs until a slot is free and `reserve` one `synthesis`. Its `inputs` default to the frozen winners and its `paths` to their union. Give it the exact input SHAs. It must measure again with the same command, seed and samples.
+- `mode: "synthesize"` combines orthogonal wins, or partitioned slices that only verify together. Destroy VMs until a slot is free and `reserve` one `synthesis`. Its `inputs` default to the frozen winners and its `paths` to their union. Explicit `inputs` may also include a pushed commit from a `failed` (e.g., TTL-expired) peer of the current generation — `reserve` verifies it on `origin`. Give `synthesis` the exact input SHAs. It must measure again with the same command, seed and samples.
 
 Partitioned workers that verify alone can `integrate` one after another without `select`. Each keeps its own base.
 
@@ -75,7 +75,7 @@ If nothing beats the baseline, run `stop` with `"outcome":"no-improvement"`. Nev
 
 All mutating commands read one JSON object on stdin with `generation` and `revision` (omit both on `claim`). `board-read` and `report` take flags only (`board-read ID [--alerts] [--since SEQ] [--kind KIND]`; `report ID [--compact]`).
 
-- `claim`: `{"card":{...}}` (bounds: `parallel` 1–4, `minutes` 10–720, `creates` 1–12, `attempts` 1–30, `maxPostsPerWorker` 5–30, `relayIntervalSec` 5–60)
+- `claim`: `{"card":{...}}` (bounds: `parallel` 1–4, `minutes` 10–720, `creates` 1–12, `attempts` 1–30, `maxPostsPerWorker` 5–50 — default 25 competitive / 15 partitioned, `relayIntervalSec` 5–60)
 - `baseline`: `{"generation":g,"revision":r}`
 - `reserve`: `{"generation":g,"revision":r,"role":"worker-opus|worker-astra|synthesis|review|browser-qa","goal":"...","paths":["..."],"ttl":30}` (`paths`/`ttl` for Boat roles; optional `inputs` for `synthesis`)
 - `dispatch` / `integrate` / `replay` / `destroy` / `confirm-gone`: `{"generation":g,"revision":r,"id":"w1"}` (`integrate` accepts optional `testContractChanges`)
@@ -90,7 +90,7 @@ All mutating commands read one JSON object on stdin with `generation` and `revis
 
 Pass `goal`, `criteria`, `exclusions` and steering verbatim. Add the pinned base SHA, assigned branch, literal paths, `/tmp/<request>/` for evidence (save at most 12 files using `.png`, `.jpg`, `.jpeg`, `.json`, `.md`, `.txt`, `.log`, or `.patch`), the objective command and facts the repo cannot show. State why each hard limit exists. Leave the approach to the worker. On a repair, pass the exact violations or findings.
 
-Tell each worker to check `HEAD` against its base, create its assigned branch there, push fast-forward only, change nothing outside its paths and never delegate. Set `CHROME_BIN=/tmp/egl/chrome` for browser captures. Then give it these board rules in full:
+Tell each worker to check `HEAD` against its base, create its assigned branch there, push fast-forward only, change nothing outside its paths and never delegate. Set `CHROME_BIN=/tmp/egl/chrome` for browser captures, cap parallel headless browser shards to `<= 2` on `small` (2-core) VMs, and tell workers to watch the VM TTL countdown printed by `board.mjs` — commit and push a verified checkpoint early (~10–15 min) and wrap up with >= 5 min left before Boat parks the VM. Then give it these board rules in full:
 
 1. **Cadence.** Run `node /tmp/swarm-board/board.mjs memory` and `board.mjs read` at the start. Run `read` again before a cross-file interface decision, before an expensive build or benchmark, and before the final handback.
 2. **High signal only.** Post concrete discoveries, interface contracts, warnings on a peer's checkpoint, dead ends (what was tried, the measured result, why not to retry) and pushed checkpoints: `board.mjs post --kind checkpoint --sha <pushed SHA> --body "<text>"`. Stay under 800 bytes. Posts are limited. Never post raw logs or secrets.
@@ -127,6 +127,7 @@ Accept pause, resume, steer (`text`) and stop only from the authenticated owner.
 | `dispatching` | Look up the request and `bind` it. Never create a second task |
 | `integrating` | `replay` |
 | `cleanup-pending` | Check inventory and T3 links, then `confirm-gone` or `retry-destroy` with `confirmedIdle: true` |
+| `working` with `vm.state: "gone"` (TTL expired) | Cancel the stuck delegate with `task_cancel`, inspect `git ls-remote` and `board-read` for pushed checkpoints, call `fail` with `task` and `settled: true`, then continue via `select`/`synthesize` (passing any pushed peer SHA in `inputs`) or `stop` |
 | Conflict or moved trunk | Finish or stop. A moved trunk blocks only new Boat VMs |
 
-`tick ID` or `tick --all` enforces deadlines, frees expired VMs and wakes a quiet parent once. The Mission LaunchAgent does not run it. `abandon` and operator `takeover` need `confirmedOperator` and belong to the owner alone.
+`tick ID` or `tick --all` enforces deadlines, frees expired VMs, and wakes a quiet parent — or a parent stranded on TTL-expired Boat workers — once. The Mission LaunchAgent does not run it; for unattended Pilots, schedule a separate 3-minute LaunchAgent (`com.t3workflow.swarm-pilot-tick`) running `node ~/t3-workflow/repos/t3-boat-kit/scripts/swarm-pilot.mjs tick --all`. `abandon` and operator `takeover` need `confirmedOperator` and belong to the owner alone.
