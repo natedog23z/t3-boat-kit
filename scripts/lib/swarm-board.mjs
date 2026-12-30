@@ -532,6 +532,8 @@ if (op === "post") {
   if (Buffer.byteLength(v.body) > cfg.maxBody) fail("--body is over " + cfg.maxBody + " bytes, keep it concise");
   if (v.sha !== undefined && !isSha(v.sha)) fail("--sha must be 40 lowercase hex");
   if (v.kind === "checkpoint" && !v.sha) fail("a checkpoint needs --sha of a pushed commit");
+  const existing = readFile("outbox.jsonl").split("\n").filter(Boolean).length;
+  if (existing >= cfg.maxPosts) fail("post cap reached (" + cfg.maxPosts + ")");
   const files = (v.files ?? "").split(",").map((f) => f.trim()).filter(Boolean);
   const msgId = cfg.attempt + "-" + Date.now().toString(36) + "-" + randomBytes(5).toString("hex");
   const line = JSON.stringify({ msgId, kind: v.kind, to: v.to ?? "all", files, sha: v.sha, body: v.body }) + "\n";
@@ -574,6 +576,7 @@ if (op === "post") {
   };
   step("cannot fetch " + peer, "fetch", "--quiet", "--no-tags", "origin", "refs/heads/" + cfg.prefix + peer);
   step(sha + " is not a commit on origin", "cat-file", "-e", sha + "^{commit}");
+  step(sha + " is not on " + peer + "'s fetched branch (stale or force-pushed)", "merge-base", "--is-ancestor", sha, "FETCH_HEAD");
   step(sha + " does not descend from " + peer + "'s pinned base", "merge-base", "--is-ancestor", base, sha);
   process.stdout.write(
     step("cannot diff", "diff", "--no-ext-diff", "--no-textconv", v.patch ? "--patch" : "--stat", base + ".." + sha),
@@ -590,6 +593,7 @@ export function boardCli(s, a) {
     bases: Object.fromEntries(s.attempts.filter(onBoat).map((t) => [t.id, t.base])),
     kinds: kinds.filter((k) => k !== "directive"),
     maxBody: limits.body,
+    maxPosts: s.card.maxPostsPerWorker,
   };
   return cli.replace("__CONFIG__", () => JSON.stringify(config));
 }

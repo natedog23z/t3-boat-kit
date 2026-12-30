@@ -755,6 +755,7 @@ describe("CLI", { concurrency: 5 }, () => {
     await f.give("w1", later, { proof: receipt, boardSeqRead: 7, peerNotes: { inspected: [], adopted: ["seq 5"] } });
     await f.cmd("collect", { id: "w1", task: "task-w1", keep: ["report.md"] });
     const two = await f.commit("w2", { "src/b/v": "3\n" });
+    await assert.rejects(f.board("w2", "inspect", "w1", two), /not on w1's fetched branch/);
     assert.match(await f.fail("return", { id: "w2", task: "task-w2", base: f.start, model: "gpt-6.3-astra", effort: "high", proof: "p", worker: f.start }), /Push it/);
     await f.give("w2", two, { peerNotes: { inspected: ["w1 " + advertised] } });
 
@@ -870,7 +871,7 @@ describe("CLI", { concurrency: 5 }, () => {
 
   test("relay writes never collide with the parent or tick", async (t) => {
     const f = await lab(t);
-    await f.open({ parallel: 3 });
+    await f.open({ parallel: 3, maxPostsPerWorker: 8 });
     await f.work("worker-opus", { paths: ["src/a"] });
     const relay = f.cmd("relay", {}, { flags: ["--max-seconds", "60"] });
     relay.catch(() => {});
@@ -886,6 +887,7 @@ describe("CLI", { concurrency: 5 }, () => {
     await f.build("w1", { "src/a/v": "2\n" });
     await f.cmd("integrate", { id: "w1" });
     await Promise.all([posts, ticks]);
+    await assert.rejects(f.board("w1", "post", "--kind", "finding", "--body", "overflow"), /post cap reached/);
     for (const deadline = Date.now() + 15000; ; ) {
       const { board, attempts, budget: spent } = await f.cmd("report");
       if (board.cursors[1].inboxSeq === 8 && board.cursors[0].inboxSeq === 8) {

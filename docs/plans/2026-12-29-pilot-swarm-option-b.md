@@ -11,7 +11,7 @@
 1. **Mission Mode stays untouched.** Do not modify `scripts/thread-mission.mjs`, `scripts/lib/thread-mission.mjs`, `scripts/lib/mission-checkout.mjs`, `scripts/lib/mission-evidence.mjs`, `scripts/lib/mission-publish.mjs`, `skills/mission-coordinator/SKILL.md`, `skills/mission-hill-climb/SKILL.md`, or `~/.local/state/t3-thread-missions/missions.db`. Pilot SWARM lives in its own files and its own SQLite database (`~/.local/state/t3-swarm-pilots/swarms.db`).
 2. **Private Pilot ref namespace only (candidate-only landing).** Pilot SWARM may only push to:
    - `t3-swarm-pilot/<id>/candidate` (verified candidate ref, retained on completion or stopped-with-progress)
-   - `t3-swarm-pilot/<id>/w<n>` (per-worker branches, deleted on clean completion)
+   - `t3-swarm-pilot/<id>/w<n>` and `t3-swarm-pilot/<id>/s<n>` (per-worker and synthesis branches, deleted on clean completion)
    - `t3-swarm-pilot/<id>/verify-<attempt>` (ephemeral Boat verification probe refs, journaled and cleaned up on replay/completion)
    It **never** pushes to `main`/trunk, opens PRs, merges PRs, calls `mission-publish.mjs`, or files GitHub issues.
 3. **One-way conflict detection (not cross-mode mutual exclusion).** Because Mission Mode and legacy workflows remain untouched, v1 Pilot SWARM enforces **one-way conflict detection**:
