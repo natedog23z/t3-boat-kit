@@ -1,6 +1,6 @@
 ---
 name: swarm-pilot
-description: Coordinate one explicitly approved Pilot SWARM from its Neon parent thread on the Mini, where 2 to 4 Boat workers share a peer board and you select, synthesize and gate one candidate.
+description: Run or set up a Boat Pilot SWARM ("swarm mode", "pilot swarm", "boat swarm", or "swarm on X") from a Neon parent thread on the Mini — handles plain-English PM intake, builds the Launch Card for confirmation, and coordinates 2 to 4 Boat workers over a peer board through synthesis and cold QA.
 ---
 
 # Pilot SWARM
@@ -10,6 +10,24 @@ An opt-in experiment beside [Mission](../mission-coordinator/SKILL.md). Use it o
 A Pilot lands only on `t3-swarm-pilot/<id>/candidate`. Never push a trunk, open or merge a PR, file an issue, deploy, start a workflow, use raw provider credentials or change permissions. Only you delegate. If authority or a tool is missing, preserve progress and use `blocked`.
 
 Missions and workflows do not know about Pilots. Never run one on the same repo and branch at the same time. The command refuses to spend or land while it sees one. If that happens after `claim`, `pause` or `stop`.
+
+## Quick intake (non-technical PM flow)
+
+When the owner asks casually to swarm on something (for example `"swarm mode on making this faster"` or `"pilot swarm: add X"`) without supplying a full Launch Card, do **not** ask technical setup questions. Follow this 3-step intake before calling `claim` or renting any VM:
+
+1. **Inspect the repo silently first.** Read `git rev-parse HEAD`, current branch, `origin` URL, `AGENTS.md` (`## Merge rules` for `verify-location: local` and `verify`), `package.json`, the T3 `projectId`, and any existing `~/.local/state/t3-swarm-pilots/memory/<owner>/<repo>.md`. Never ask the owner for anything you can look up or infer (repo name, SHA, `projectId`, folder paths, shell commands, `verifyLocation`, `vmSize`, or timeouts).
+2. **Ask 2 to 4 short, plain-English multiple-choice questions** (using `ask_question` when available, otherwise concise numbered options with a clear `(Recommended)` choice first). Skip any question the owner already answered. Avoid engineering jargon (no SHA, AST, Refinery, disjoint paths, `verifyLocation`, tolerance, or VM-minutes):
+   - **Success bar:** What does a great result look like to a user? (Propose concrete product outcomes — e.g., *"Faster / smaller with zero change to visuals, audio, or controls"*, or the specific user-visible behavior for a feature.)
+   - **Guardrails / off-limits:** Anything that must stay untouched or must not break? (For example, *"Keep all current gameplay, audio, mobile controls, and no new external services."*)
+   - **Effort level:** How deep should the team push? Map their choice silently to topology, worker count and budget:
+     - **Light** (2 workers, `small` VMs, ~90 min budget, quicker/lower cost) — good default for clean multi-part features (`partitioned`)
+     - **Standard (Recommended)** (3 workers, `small` VMs, ~150 min budget, room for synthesis + QA) — best default for optimization or hard debugging (`competitive`)
+     - **Deep** (3 workers, longer ~210 min budget or `medium` VMs if heavy builds/browsers need it)
+   - **Visual/UI check (ask only if ambiguous):** Should independent QA also click through and visually check the live screen on desktop & mobile? (Auto-set `touchesUi` when obvious from the request and mention it in the summary.)
+3. **Present a plain-English summary + the exact Launch Card and wait for `Launch`.**
+   - Lead with 4 short bullets a PM can scan in 5 seconds: **What the swarm will do**, **How we'll measure success** (including the baseline you measured if fast), **Guardrails** (reminding them it lands only on a private preview branch, never pushes `main`, opens a PR, or deploys), and **Team & cap** (e.g., *"3 agents (2 Astra + 1 Opus) + independent code & visual QA"*).
+   - Follow with the complete, real-value JSON Launch Card below so every constraint is frozen before `claim`.
+   - Ask the owner to reply **`Launch`** to begin (or say what to tweak). Never run `claim`, `baseline`, or `reserve` before they confirm.
 
 ## Card
 
