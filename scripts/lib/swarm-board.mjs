@@ -128,7 +128,30 @@ export class Board {
       CREATE TABLE IF NOT EXISTS relay_leases(
         swarm_id TEXT PRIMARY KEY REFERENCES swarms(id), owner_token TEXT NOT NULL, pid INTEGER NOT NULL,
         generation INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS board_publish(
+        swarm_id TEXT PRIMARY KEY REFERENCES swarms(id), published_seq INTEGER NOT NULL DEFAULT 0,
+        published_rev INTEGER NOT NULL DEFAULT -1, updated_at INTEGER NOT NULL);
     `);
+  }
+  publishCursor(id) {
+    return (
+      this.db.prepare("SELECT published_seq, published_rev, updated_at FROM board_publish WHERE swarm_id = ?").get(id) ?? {
+        published_seq: 0,
+        published_rev: -1,
+        updated_at: 0,
+      }
+    );
+  }
+  markPublished(id, { seq, rev }) {
+    this.db
+      .prepare(
+        `INSERT INTO board_publish(swarm_id, published_seq, published_rev, updated_at) VALUES(?,?,?,?)
+         ON CONFLICT(swarm_id) DO UPDATE SET
+           published_seq = max(published_seq, excluded.published_seq),
+           published_rev = max(published_rev, excluded.published_rev),
+           updated_at = excluded.updated_at`,
+      )
+      .run(id, seq, rev, Date.now());
   }
   // ----- cursors -----
   // Runs inside the caller's control transaction, with the VM's own state change.

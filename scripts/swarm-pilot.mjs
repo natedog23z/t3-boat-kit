@@ -11,6 +11,7 @@ import {
   Board, collectSwarmEvidence, drainVm, kinds, prepareSwarmCheckout, readMemory, redact, redactDeep, syncPass,
   workspace, writeMemory,
 } from "./lib/swarm-board.mjs";
+import { publishSwarmBoard } from "./lib/swarm-board-publish.mjs";
 import {
   Store, budget, check, claim, digest, held, live, onBoat, stranded, swarmModels, swarmRef, transition, usable,
 } from "./lib/swarm-pilot.mjs";
@@ -24,9 +25,10 @@ const parent = process.env.T3CODE_THREAD_ID;
 const usage =
   "usage: swarm-pilot.mjs COMMAND pilot-id [--compact]\n" +
   "       swarm-pilot.mjs board-read pilot-id [--alerts] [--since SEQ] [--kind KIND] [--stdin]\n" +
+  "       swarm-pilot.mjs publish-board pilot-id [--all]\n" +
   "       swarm-pilot.mjs relay pilot-id [--max-seconds N]\n" +
   "       swarm-pilot.mjs tick --all\n" +
-  "commands: claim baseline reserve recover dispatch bind board-post board-read ack-alerts sync-board relay collect " +
+  "commands: claim baseline reserve recover dispatch bind board-post board-read ack-alerts sync-board relay publish-board collect " +
   "return select integrate replay fail destroy confirm-gone retry-destroy resolve distill-memory complete pause " +
   "resume blocked steer stop takeover abandon tick report";
 const refineryTimeoutMs = 3600000;
@@ -526,6 +528,7 @@ async function relay(store, board, once) {
       total.syncedVms = pass.syncedVms;
       for (const key of ["ingested", "rejected", "pushed"]) total[key] += pass[key];
       total.errors = [...total.errors, ...pass.errors].slice(-20);
+      if (pass.ingested > 0) await publishSwarmBoard(store.get(id), board, { home }).catch(() => {});
       if (once) break;
       if (pass.syncedVms === 0 && pass.errors.length > 0 && pass.errors.every((e) => e.code === "exec-failed")) {
         consecutiveExecFails++;
@@ -612,6 +615,15 @@ async function run() {
     return flags.includes("--compact") ? { ...compact(s), ...extra } : { ...s, budget: budget(s), ...extra };
   }
   if (["sync-board", "relay"].includes(op)) return relay(store, board, op === "sync-board");
+  if (op === "publish-board") {
+    check(s, "unknown Pilot SWARM");
+    const res = await publishSwarmBoard(s, board, { home, forceAll: flags.includes("--all") });
+    if (res.skipped && res.reason === "not-configured") {
+      throw new Error("t3-board publishing is not configured (set swarmPilotBoard: true in local.json or T3_SWARM_BOARD_URL + T3_SWARM_BOARD_SECRET)");
+    }
+    if (res.ok === false) throw new Error(`t3-board publish failed: ${res.error}`);
+    return res;
+  }
   if (op === "board-read") {
     check(s, "unknown Pilot SWARM");
     const x = flags.includes("--stdin")
@@ -639,7 +651,9 @@ async function run() {
     const rules = policy();
     onHost(rules);
     verifyCommand(rules);
-    return store.insert(initial);
+    const saved = store.insert(initial);
+    await publishSwarmBoard(saved, board, { home }).catch(() => {});
+    return saved;
   }
   check(s, "unknown Pilot SWARM");
   card = s.card;
@@ -723,6 +737,7 @@ async function run() {
         check(!current.terminal && !current.stop, "this Pilot SWARM is stopping");
         return current;
       });
+      await publishSwarmBoard(store.get(id), board, { home }).catch(() => {});
       return { seq, generation: s.generation, revision: s.revision };
     }
     case "ack-alerts":
@@ -1113,8 +1128,30 @@ function opHints(opName, s) {
   return hints;
 }
 
-try {
+const publishOnOp = new Set([
+  "baseline", "reserve", "recover", "bind", "return", "select", "integrate", "replay", "fail",
+  "destroy", "confirm-gone", "retry-destroy", "resolve", "complete", "pause", "resume", "blocked", "stop", "abandon", "tick",
+]);
+
+async function runAndMirror() {
   const out = await run();
+  if (out?.card && publishOnOp.has(op)) {
+    const file = join(dir, "swarms.db");
+    if (existsSync(file)) {
+      const store = new Store(file);
+      try {
+        const board = new Board(store.db);
+        await publishSwarmBoard(out, board, { home }).catch(() => {});
+      } finally {
+        store.db.close();
+      }
+    }
+  }
+  return out;
+}
+
+try {
+  const out = await runAndMirror();
   // The full record goes out through one redactor, whatever command produced it.
   const base = out.card && op !== "report" ? (flags.includes("--compact") ? compact(out) : { ...out, budget: budget(out) }) : out;
   const hints = opHints(op, out);
