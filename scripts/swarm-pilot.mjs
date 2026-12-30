@@ -2,18 +2,20 @@
 // t3-swarm-pilot/<id>/candidate. See skills/swarm-pilot/SKILL.md. Mission Mode is a separate command.
 import { execFile, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { mergePolicy } from "./lib/allowlist.mjs";
 import {
   Board, collectSwarmEvidence, drainVm, kinds, prepareSwarmCheckout, readMemory, redact, redactDeep, syncPass,
   workspace, writeMemory,
 } from "./lib/swarm-board.mjs";
-import { publishSwarmBoard } from "./lib/swarm-board-publish.mjs";
+import { fetchSwarmFeed, publishSwarmBoard, whoamiSwarmBoard } from "./lib/swarm-board-publish.mjs";
+import { harnessViolations } from "./lib/swarm-harness.mjs";
 import {
-  Store, budget, check, claim, digest, held, live, onBoat, stranded, swarmModels, swarmRef, transition, usable,
+  Store, bootOf, budget, check, claim, digest, groupOK, guestPod, held, live, onBoat, ownCandidate, quotaOpen, startRef,
+  stranded, swarmModels, swarmRef, transition, usable, waveRef,
 } from "./lib/swarm-pilot.mjs";
 import { listActiveWorkflowRuns, projectRoot, toolEnv, workflowRepo } from "./lib/t3-activity.mjs";
 
@@ -24,13 +26,17 @@ const [op, id, ...flags] = process.argv.slice(2);
 const parent = process.env.T3CODE_THREAD_ID;
 const usage =
   "usage: swarm-pilot.mjs COMMAND pilot-id [--compact]\n" +
-  "       swarm-pilot.mjs board-read pilot-id [--alerts] [--since SEQ] [--kind KIND] [--stdin]\n" +
+  "       swarm-pilot.mjs board-read pilot-id [--alerts] [--since SEQ] [--kind KIND] [--pods] [--stdin]\n" +
   "       swarm-pilot.mjs publish-board pilot-id [--all]\n" +
   "       swarm-pilot.mjs relay pilot-id [--max-seconds N]\n" +
   "       swarm-pilot.mjs tick --all\n" +
+  "       swarm-pilot.mjs claim pilot-id --multiplayer\n" +
+  "       swarm-pilot.mjs join lead-id [--preview] [--parallel N] [--minutes N] [--creates N] [--attempts N] [--models JSON]\n" +
+  "                            [--deadline ISO] [--project ID] [--checkout-dir DIR] [--skip-tick-check]\n" +
+  "       swarm-pilot.mjs wave-rebase pilot-id --sha SHA [--wave N]\n" +
   "commands: claim baseline reserve recover dispatch bind board-post board-read ack-alerts sync-board relay publish-board collect " +
   "return select integrate replay fail destroy confirm-gone retry-destroy resolve distill-memory complete pause " +
-  "resume blocked steer stop takeover abandon tick report";
+  "resume blocked steer stop takeover abandon tick report join wave-rebase";
 const refineryTimeoutMs = 3600000;
 const infraMarker = "T3-SWARM-INFRA:";
 const runner = join(home, "t3boat-run/run-mcp.sh");
@@ -89,10 +95,12 @@ function boat(args, { timeoutMs = 900000 } = {}) {
   });
 }
 let card, root;
-// The card's own checkout, from T3's project registry. Its origin must be the card's GitHub repo.
+// The card's own checkout, from T3's project registry. A guest pod has its own worktree instead.
+// Its origin must be the card's GitHub repo.
 function repoDir() {
   if (root) return root;
-  const dir = projectRoot({ command, home, projectId: card.projectId });
+  const dir = card.checkoutDir ?? projectRoot({ command, home, projectId: card.projectId });
+  check(!card.checkoutDir || existsSync(dir), `this pod's checkout ${dir} is gone`);
   const want = "https://github.com/" + card.repo.toLowerCase();
   for (const push of [[], ["--push"]]) {
     const url = command("git", ["-C", dir, "remote", "get-url", ...push, "origin"]);
@@ -144,16 +152,16 @@ function verifyCommand(rules) {
   check(names.length, "add a `- verify: <command>` line to ## Merge rules in AGENTS.md");
   return ["npm ci --prefer-offline --no-audit --silent", ...names.map((name) => "npm run " + name)].join(" && ");
 }
-function hostModels() {
+function hostModels(overrides) {
   const file = process.env.T3_WORKFLOW_LOCAL_CONFIG || join(home, ".config/t3-workflow/local.json");
-  if (!existsSync(file)) return swarmModels();
+  if (!existsSync(file)) return swarmModels(overrides);
   let config;
   try {
     config = JSON.parse(readFileSync(file, "utf8"));
   } catch {
     throw new Error("local.json is unreadable, so the Pilot roster cannot be frozen");
   }
-  return swarmModels(config.swarmPilotModels);
+  return swarmModels(overrides ? { ...swarmModels(config.swarmPilotModels), ...overrides } : config.swarmPilotModels);
 }
 // Provider/model defaults when T3 omits an unchanged option on UI/mobile-created threads.
 const defaultModelOptions = {
@@ -223,6 +231,7 @@ function guard(s, { replay = false, boot = false } = {}) {
   const where = repoDir().replace(home, "~");
   const branch = git("branch", "--show-current");
   const head = git("rev-parse", "HEAD");
+  if (s.card.groupId) return guardPod(s, { replay, where, branch, head });
   const trunk = tip(card.branch);
   if (!boot && trunk && trunk !== card.start) fetch(card.branch);
   const at = (sha) => sha === card.start || (!boot && Boolean(sha) && contains(card.start, sha));
@@ -238,10 +247,60 @@ function guard(s, { replay = false, boot = false } = {}) {
   );
   if (!replay) check(tip(s.ref) === (s.verified ? s.candidate : ""), "candidate changed");
 }
+// A multiplayer pod boots at a ref that never moves, so trunk may advance at any time.
+function guardPod(s, { replay, where, branch, head }) {
+  const guest = card.role === "guest";
+  check(
+    guest ? !branch && head === card.start : branch === card.branch && (head === card.start || contains(card.start, head)),
+    `Local checkout is on ${branch || "detached HEAD"} at ${head}, expected ` +
+      (guest
+        ? `a detached HEAD at ${card.start}. Preserve local work, then run git -C ${where} switch --detach ${card.start}`
+        : `${card.branch} at or after ${card.start}`),
+  );
+  check(!git("status", "--porcelain"), "the local checkout has uncommitted changes");
+  const boot = bootOf(s);
+  const at = tip(boot.ref);
+  check(at === boot.sha, `origin ${boot.ref} is at ${at || "no commit"}, not ${boot.sha}. It must never move, so no Boat VM can boot from it`);
+  if (!replay) check(tip(s.ref) === (s.verified ? s.candidate : ""), "candidate changed");
+}
+// The frozen harness of a commit, against the start commit. See lib/swarm-harness.mjs.
+function checkHarness(what, base, sha) {
+  if (card.allowHarnessEdits || !(card.objective || card.groupId)) return;
+  const changed = git("diff", "--no-renames", "--name-only", "-z", base, sha).split("\0").filter(Boolean);
+  const files = new Set(git("ls-tree", "-r", "-z", "--name-only", card.start).split("\0"));
+  const show = (commit) => (path) => {
+    try {
+      return git("show", `${commit}:${path}`);
+    } catch {
+      return "";
+    }
+  };
+  const found = harnessViolations({
+    card,
+    changed,
+    has: (path) => files.has(path),
+    read: show(card.start),
+    readNew: show(sha),
+    // A solo Pilot can still name its test changes at integrate, and Refinery replays the old ones.
+    tests: Boolean(card.groupId),
+  });
+  check(
+    !found.length,
+    `harness-changed: ${what} edits the frozen harness that scores it:\n` +
+      found.slice(0, 8).map((line) => "- " + line).join("\n") +
+      "\nRevert those edits and push again. Only the owner's card can allow them, as an exact file in scope or scope.allowHarnessEdits",
+  );
+}
+function protectHarness(a, worker) {
+  if (card.allowHarnessEdits || !(card.objective || card.groupId)) return;
+  fetch(a.branch);
+  checkHarness(`${a.id} ${worker.slice(0, 7)}`, a.base, worker);
+}
 
 // ---------- Refinery ----------
 
 const own = join(dir, id ?? "");
+const checkoutOf = (pod) => join(dir, pod, "checkout");
 const quote = (v) => "'" + v.replaceAll("'", "'\\''") + "'";
 // The integrating VM first, then idle ones, then a peer that is still working.
 function verifierVm(s, a) {
@@ -414,6 +473,9 @@ function cleanup(s) {
   // Worker branches of a stopped Pilot can hold work nobody integrated.
   dropRefs(s.phase === "complete" ? /^(?:[ws]\d+|verify-[ws]\d+)$/ : probes);
   attempted("git worktree prune", () => git("worktree", "prune"));
+  // Last, because it is this pod's repoDir. Never forced, so local work in it survives.
+  if (card.checkoutDir === checkoutOf(id) && existsSync(card.checkoutDir))
+    attempted("guest checkout", () => git("worktree", "remove", card.checkoutDir));
 }
 
 // ---------- reports ----------
@@ -435,9 +497,11 @@ function metrics(s, board) {
     wallClockMs: (s.ended ?? Date.now()) - s.claimed,
   };
 }
-const boardSummary = (board) => ({
+const boardSummary = (board, s) => ({
   latestSeq: board.latestSeq(id),
   unackedAlerts: board.alerts(id).length,
+  // Paste this into every new worker's prompt.
+  ...(s.card.groupId ? { digest: board.digest(id) } : {}),
   cursors: board.cursors(id).map((c) => ({
     attemptId: c.attempt_id,
     sandbox: c.sandbox_id,
@@ -464,6 +528,8 @@ function compact(s) {
     budget: budget(s),
     best: s.best,
     selection: s.selection,
+    ...(s.card.groupId ? { groupId: s.card.groupId, role: s.card.role, wave: s.wave } : {}),
+    quotaFails: s.quotaFails,
     reviews: s.reviews,
     qaRounds: s.qaRounds,
     qaGate: s.qaGate,
@@ -475,12 +541,25 @@ function compact(s) {
 }
 const messageView = (m) => ({
   seq: m.seq, at: m.at, from: m.sender, to: m.recipient, kind: m.kind, files: JSON.parse(m.files_json),
-  branch: m.branch, sha: m.sha, body: m.body,
+  branch: m.branch, sha: m.sha, body: m.body, ...(m.origin === "remote" ? { origin: "remote" } : {}),
 });
 const alertView = ({ seq, kind, sender, recipient, summary }) => ({ seq, kind, from: sender, to: recipient, summary });
 
 // ---------- relay ----------
 
+// One page of the group's feed, saved with its cursor. A relay pass reads one page, so traffic stays
+// flat however many pods there are.
+async function pullFeed(s, board, timeoutMs = 8000) {
+  const after = board.feedCursor(s.card.id);
+  const feed = await fetchSwarmFeed({ home, group: s.card.groupId, after, timeoutMs });
+  const got = board.ingestRemote(s.card.id, feed.messages, {
+    selfPodId: s.card.id,
+    leadId: s.card.groupId,
+    after,
+    nextAfter: feed.nextAfter,
+  });
+  return { ...feed, ...got };
+}
 async function relay(store, board, once) {
   const start = store.get(id);
   check(start, "unknown Pilot SWARM");
@@ -502,6 +581,11 @@ async function relay(store, board, once) {
   const total = { passes: 0, syncedVms: 0, ingested: 0, rejected: 0, pushed: 0, errors: [] };
   let reason;
   let consecutiveExecFails = 0;
+  let publishAfter = 0;
+  let leadEnded = false;
+  const noteError = (code, e) => {
+    total.errors = [...total.errors, { code, message: redact(String(e.message ?? e), home).slice(0, 300) }].slice(-20);
+  };
   try {
     for (;;) {
       const s = store.get(id);
@@ -523,12 +607,41 @@ async function relay(store, board, once) {
         reason = "lease-lost";
         break;
       }
+      if (s.card.groupId) {
+        try {
+          const feed = await pullFeed(s, board);
+          total.remote = (total.remote ?? 0) + feed.ingested;
+          // True once. This pass still tells the workers, and tick does the teardown.
+          if (s.card.role === "guest" && feed.leadTerminal) leadEnded = board.leadEnded(id, feed.leadPhase);
+        } catch (e) {
+          noteError("feed", e);
+        }
+        if (!lease(s)) {
+          reason = "lease-lost";
+          break;
+        }
+      }
       const pass = await syncPass(board, s, boat, { timeoutMs: setting("T3_SWARM_VM_TIMEOUT_MS", undefined) });
       total.passes++;
       total.syncedVms = pass.syncedVms;
       for (const key of ["ingested", "rejected", "pushed"]) total[key] += pass[key];
       total.errors = [...total.errors, ...pass.errors].slice(-20);
-      if (pass.ingested > 0) await publishSwarmBoard(store.get(id), board, { home }).catch(() => {});
+      // A pod's backlog also retries on quiet passes, at most once a minute after a failure.
+      const current = store.get(id);
+      const sent = board.publishCursor(id);
+      const pending = board.latestSeq(id, "local") > sent.published_seq || current.revision > sent.published_rev;
+      if (pass.ingested > 0 || (current.card.groupId && pending && Date.now() >= publishAfter)) {
+        const out = await publishSwarmBoard(current, board, { home, beforeChunk: () => lease(current) }).catch((e) => ({
+          ok: false,
+          error: e.message,
+        }));
+        publishAfter = out.ok === false ? Date.now() + 60000 : 0;
+        if (out.ok === false && current.card.groupId) noteError("publish", out.error);
+      }
+      if (leadEnded) {
+        reason = "lead-ended";
+        break;
+      }
       if (once) break;
       if (pass.syncedVms === 0 && pass.errors.length > 0 && pass.errors.every((e) => e.code === "exec-failed")) {
         consecutiveExecFails++;
@@ -577,7 +690,9 @@ async function relay(store, board, once) {
 }
 function tickAll() {
   const file = join(dir, "swarms.db");
-  const swarms = existsSync(file) ? new Store(file, true).activeIds() : [];
+  const store = existsSync(file) && new Store(file, true);
+  // Ticking an ended pod only republishes its last state, which is how guests learn that a Lead ended.
+  const swarms = store ? [...store.activeIds(), ...store.unpublishedIds()] : [];
   return {
     swarms: swarms.map((id) => {
       try {
@@ -597,6 +712,294 @@ function tickAll() {
   };
 }
 
+// ---------- multiplayer ----------
+
+let invite;
+const inviteText = (s) =>
+  `Swarm invite: ${s.card.id}  (repo: ${s.card.repo} @ ${s.card.start.slice(0, 7)}, deadline: ${s.card.deadline})\n` +
+  `Teammate join: swarm-pilot.mjs join ${s.card.id}`;
+const noSwarm = (e) => {
+  if (e.status !== 404) throw e;
+};
+// Before anything is claimed: a teammate token, and a swarm ID nobody has used on this board.
+async function preflightLead() {
+  check(groupOK(id), "a multiplayer swarm ID is 2 to 28 lowercase letters, digits or dashes, starting with a letter");
+  await whoamiSwarmBoard({ home });
+  const feed = await fetchSwarmFeed({ home, group: id, limit: 1 }).catch(noSwarm);
+  check(!feed?.charter, `${id} already has a charter on t3-board. Choose a new Pilot ID`);
+}
+// Everything a guest needs. Repeating the same claim repeats this, and each step runs only once.
+async function openGroup(s, board) {
+  const ref = startRef(id);
+  const at = tip(ref);
+  if (!at) git("push", "--quiet", `--force-with-lease=refs/heads/${ref}:`, "origin", `${card.start}:refs/heads/${ref}`);
+  check((at || tip(ref)) === card.start, `origin ${ref} is already at another commit. Choose a new Pilot ID`);
+  let problem = "the board accepted it but its feed does not show the charter yet";
+  for (let n = 0; n < 4; n++) {
+    if (n) await new Promise((done) => setTimeout(done, setting("T3_SWARM_CHARTER_RETRY_MS", 1000) * n));
+    try {
+      const feed = await fetchSwarmFeed({ home, group: id, limit: 1 }).catch(noSwarm);
+      if (feed?.charter) {
+        check(feed.charter.id === id && feed.charter.start === card.start, "t3-board holds another charter for this ID");
+        invite = inviteText(s);
+        return;
+      }
+      const out = await publishSwarmBoard(s, board, { home, forceAll: true, opening: true });
+      if (out.ok !== true) problem = out.error ?? out.reason;
+    } catch (e) {
+      problem = e.message;
+    }
+  }
+  throw new Error(
+    `the charter is not on t3-board, so nobody can join: ${problem}\n` +
+      "The claim is saved and no VM was created. Repeat the same claim to retry, or stop this Pilot",
+  );
+}
+
+const tickLabel = "com.t3workflow.swarm-pilot-tick";
+function tickLoaded() {
+  try {
+    execFileSync("launchctl", ["print", `gui/${process.getuid()}/${tickLabel}`], { env: toolEnv(home), stdio: "ignore", timeout: 10000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function boatProblems(warnings) {
+  let doctor;
+  try {
+    doctor = await boat(["doctor"], { timeoutMs: 60000 });
+  } catch {
+    return "Boat is not ready on this Mac. Run ~/t3boat-run/run-mcp.sh doctor and fix what it lists";
+  }
+  if (doctor.ok !== true) return "Boat is not ready on this Mac. Run ~/t3boat-run/run-mcp.sh doctor and fix what it lists";
+  const owners = doctor.settings?.allowedOwners;
+  const owner = card.repo.split("/")[0].toLowerCase();
+  if (Array.isArray(owners) && owners.length && !owners.some((o) => String(o).toLowerCase() === owner))
+    return `Boat's allowed GitHub owners on this Mac do not include ${owner}`;
+  const { snapshots } = await boat(["snapshots"], { timeoutMs: 60000 }).catch(() => ({}));
+  if (!snapshots?.length) warnings.push("no baked Boat snapshot, so each VM boots cold and takes a few minutes longer");
+}
+const whole = (name, fallback) => {
+  const v = flag(name);
+  check(v === undefined ? !flags.includes(name) : /^[1-9]\d{0,3}$/.test(v), `${name} needs a whole number`);
+  return v === undefined ? fallback : Number(v);
+};
+// A clean detached checkout at the swarm's start, apart from the guest's own. Repeatable.
+function guestCheckout(path) {
+  if (!existsSync(path)) {
+    mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
+    git("worktree", "add", "--quiet", "--detach", path, card.start);
+  }
+  const main = root;
+  root = undefined;
+  card = { ...card, checkoutDir: path };
+  try {
+    check(
+      git("rev-parse", "--path-format=absolute", "--show-toplevel") === realpathSync(path) &&
+        !git("branch", "--show-current") &&
+        git("rev-parse", "HEAD") === card.start &&
+        !git("status", "--porcelain"),
+      `${path} is not a clean detached checkout at ${card.start}. Move it away or pass --checkout-dir`,
+    );
+  } catch (e) {
+    root = main;
+    throw e;
+  }
+}
+// Everything on the feed was written by another host. It becomes a card only through validate().
+async function joinGroup(store, board) {
+  check(groupOK(id), usage);
+  const preview = flags.includes("--preview");
+  check(parent || preview, "join runs from your own parent thread");
+  const feed = await fetchSwarmFeed({ home, group: id });
+  const history = [...feed.messages];
+  let { nextAfter } = feed;
+  for (let n = 0, page = feed; n < 10 && page.messages.length && page.nextAfter; n++) {
+    page = await fetchSwarmFeed({ home, group: id, after: page.nextAfter });
+    history.push(...page.messages);
+    nextAfter = page.nextAfter ?? nextAfter;
+  }
+  const { charter, self } = feed;
+  check(charter?.id === id && charter.bootRef === startRef(id), `t3-board has no usable charter for ${id}`);
+
+  const blockers = [];
+  const warnings = [];
+  const need = (ok, why) => ok || (blockers.push(why), false);
+  const attempt = (why, fn) => {
+    try {
+      return fn();
+    } catch (e) {
+      blockers.push((why ? why + ": " : "") + e.message);
+    }
+  };
+  const pod = guestPod(id, self);
+  const left = Math.floor((Date.parse(charter.deadline) - Date.now()) / 60000);
+  const minimum = setting("T3_SWARM_JOIN_MIN_MINUTES", 25);
+  need(!feed.leadTerminal, `the Lead swarm already ended as ${feed.leadPhase ?? "finished"}`);
+  need(left >= minimum, `only ${Math.max(0, left || 0)} minutes are left and joining needs ${minimum}`);
+  const lead = feed.pods.find((p) => p?.podId === id);
+  need((charter.leadHandle ?? lead?.handle) !== self, "this is your own swarm. You are its Lead");
+  need(
+    !store.get(pod) && !feed.pods.some((p) => p?.podId === pod),
+    `${pod} already exists. Each teammate gets one pod per swarm and cannot rejoin`,
+  );
+
+  const minutes = whole("--minutes", 60);
+  const wanted = flag("--deadline");
+  check(wanted === undefined || Number.isFinite(Date.parse(wanted)), "--deadline needs an ISO time");
+  const allowed = [Date.parse(charter.deadline), wanted && Date.parse(wanted)].filter(Number.isFinite);
+  let overrides;
+  if (flags.includes("--models")) {
+    try {
+      overrides = JSON.parse(flag("--models"));
+    } catch {
+      throw new Error("--models needs a JSON object like the swarmPilotModels entry in local.json");
+    }
+    check(overrides && typeof overrides === "object" && !Array.isArray(overrides), "--models needs a JSON object");
+  }
+  // Always this host's own accounts and models. The Lead's are never in the charter.
+  const models = hostModels(overrides);
+  const shared = [
+    "repo", "branch", "start", "topology", "goal", "criteria", "exclusions", "objective", "scope", "allowHarnessEdits",
+    "vmSize", "verifyLocation",
+  ];
+  const checkoutDir = resolve(flag("--checkout-dir") ?? checkoutOf(pod));
+  const projectId = flag("--project") ?? (parent ? attempt("parent thread", () => thread(parent).projectId) : undefined);
+  need(projectId, "name your T3 project for this repo with --project, or run join from a thread in it");
+  const draft = {
+    id: pod,
+    projectId: projectId ?? "unknown",
+    ...Object.fromEntries(shared.filter((k) => charter[k] !== undefined).map((k) => [k, charter[k]])),
+    deadline: new Date(Math.min(...allowed)).toISOString(),
+    parallel: whole("--parallel", 2),
+    minutes,
+    creates: whole("--creates", 6),
+    attempts: whole("--attempts", 15),
+  };
+  const group = { groupId: id, role: "guest", bootRef: charter.bootRef, checkoutDir };
+  // Also the check that no charter field can reach Git or a shell in a shape this host did not expect.
+  const initial = claim(draft, parent ?? "preview", Date.now(), models, group);
+  card = { ...initial.card, checkoutDir: undefined };
+
+  const busy = store.activeIds().map((other) => store.get(other)).find(
+    (s) => s.card.repo.toLowerCase() === card.repo.toLowerCase() && s.card.branch === card.branch,
+  );
+  need(!busy, `Pilot SWARM ${busy?.card.id} is already active here on ${card.repo} ${card.branch}`);
+  need(
+    flags.includes("--skip-tick-check") || tickLoaded(),
+    `the LaunchAgent ${tickLabel} is not loaded, so nothing would tear your VMs down when the Lead ends. ` +
+      "Follow the background tick recipe in the swarm-pilot skill",
+  );
+  const problem = await boatProblems(warnings);
+  need(!problem, problem);
+  if (parent) attempt("", () => verifyParent(parent, models));
+  if (projectId && attempt("checkout", () => repoDir())) {
+    attempt("", guardWriters);
+    attempt("", () => {
+      check(tip(card.bootRef) === card.start, `origin ${card.bootRef} is not at the charter's start commit`);
+      fetch(card.bootRef);
+      const rules = policy();
+      onHost(rules);
+      verifyCommand(rules);
+    });
+    attempt(`no push rights on ${card.repo}`, () =>
+      git("push", "--quiet", "--dry-run", "origin", `${card.start}:refs/heads/${initial.ref}`),
+    );
+  }
+  if (preview) {
+    const brief = history.findLast((m) => m?.podId === id && m.kind === "directive" && String(m.body).startsWith("[digest]"));
+    return {
+      preview: true,
+      joinable: !blockers.length,
+      pod,
+      lead: { swarm: id, handle: charter.leadHandle ?? lead?.handle, phase: feed.leadPhase },
+      goal: card.goal,
+      criteria: card.criteria,
+      exclusions: card.exclusions,
+      repo: card.repo,
+      branch: card.branch,
+      start: card.start,
+      topology: card.topology,
+      objective: card.objective,
+      scope: card.scope,
+      verifyLocation: card.verifyLocation,
+      deadline: card.deadline,
+      minutesLeft: left,
+      digest: brief?.body,
+      pods: feed.pods,
+      yours: { parallel: card.parallel, minutes: card.minutes, creates: card.creates, attempts: card.attempts, models },
+      warnings,
+      blockers,
+    };
+  }
+  check(!blockers.length, "cannot join yet:\n" + blockers.map((b) => "- " + b).join("\n"));
+  guestCheckout(checkoutDir);
+  const saved = store.insert(initial);
+  board.ingestRemote(pod, history, { selfPodId: pod, leadId: id, nextAfter });
+  const sent = await publishSwarmBoard(saved, board, { home }).catch((e) => ({ ok: false, error: e.message }));
+  if (sent.ok === false) console.error("not on t3-board yet, the relay will retry: " + sent.error);
+  for (const warning of warnings) console.error(warning);
+  return saved;
+}
+
+// Points later waves at a verified leader. The Lead creates the ref once and every pod adopts it.
+async function waveRebase(s, x, apply) {
+  check(card.groupId && card.topology === "competitive", "wave-rebase needs a competitive multiplayer swarm");
+  check(/^[a-f0-9]{40}$/.test(x.sha ?? ""), "wave-rebase needs --sha with a full commit");
+  const lead = card.role === "lead";
+  const prefix = "refs/heads/" + swarmRef(card.groupId, "wave-");
+  const waves = new Map(
+    git("ls-remote", "origin", prefix + "*")
+      .split("\n")
+      .map((row) => row.split(/\s+/))
+      .filter(([, ref]) => /^[1-9]\d?$/.test(ref?.slice(prefix.length) ?? ""))
+      .map(([at, ref]) => [Number(ref.slice(prefix.length)), at]),
+  );
+  const known = [...waves].filter(([, at]) => at === x.sha).map(([n]) => n);
+  const wave = x.wave ?? (known.length ? Math.max(...known) : lead ? Math.max(0, ...waves.keys()) + 1 : undefined);
+  if (s.wave?.wave === wave && s.wave?.sha === x.sha) return;
+  check(wave, "the Lead has not published a wave at that commit");
+  const ref = waveRef(card.groupId, wave);
+  check(!waves.has(wave) || waves.get(wave) === x.sha, `origin ${ref} is already at ${waves.get(wave)}. A wave never moves, use the next number`);
+  check(lead || waves.has(wave), `origin has no ${ref}. Only the Lead creates a wave`);
+  guard(s, { replay: true });
+  // A rerun after an interrupted move finds the candidate already there.
+  const at = tip(s.ref);
+  check(at === s.candidate || at === x.sha, "candidate changed");
+  let score;
+  if (x.sha !== s.candidate) {
+    const feed = await fetchSwarmFeed({ home, group: card.groupId, after: undefined, limit: 1 });
+    const peer = feed.pods.find((p) => p?.candidateSha === x.sha && p.podId !== id);
+    if (Number.isFinite(peer?.bestScore)) score = peer.bestScore;
+    let from = ref;
+    if (!waves.has(wave)) {
+      const owned = peer && (peer.podId === card.groupId || peer.podId === guestPod(card.groupId, peer.handle));
+      check(owned, `${x.sha} is not a verified candidate of any pod in this swarm`);
+      from = swarmRef(peer.podId, "candidate");
+      check(tip(from) === x.sha, `origin ${from} is no longer at ${x.sha}`);
+    }
+    fetch(from);
+    check(contains(card.start, x.sha), `${x.sha} does not descend from the swarm's start commit`);
+    checkHarness(`wave ${wave}`, card.start, x.sha);
+  } else check(ownCandidate(s) || waves.has(wave), "land a verified candidate before opening a wave");
+  // Refuse before the pushes, not after them.
+  const data = { sha: x.sha, wave, score };
+  transition(structuredClone(s), "wave", data);
+  if (!waves.has(wave)) git("push", "--quiet", `--force-with-lease=refs/heads/${ref}:`, "origin", `${x.sha}:refs/heads/${ref}`);
+  if (x.sha !== s.candidate) {
+    const own = "refs/heads/" + s.ref;
+    if (s.candidate !== card.start && !contains(s.candidate, x.sha)) {
+      const kept = "refs/heads/" + swarmRef(id, "pre-wave-" + wave);
+      if (tip(kept.slice(11)) !== s.candidate) git("push", "--quiet", `--force-with-lease=${kept}:`, "origin", `${s.candidate}:${kept}`);
+    }
+    if (at !== x.sha) git("push", "--quiet", `--force-with-lease=${own}:${s.candidate}`, "origin", `${x.sha}:${own}`);
+    // Refinery refuses a local candidate that has diverged from origin.
+    git("update-ref", own, x.sha);
+  }
+  apply("wave", data);
+}
+
 // ---------- main ----------
 
 async function run() {
@@ -611,9 +1014,10 @@ async function run() {
   let s = store.get(id);
   if (op === "report") {
     check(s, "unknown Pilot SWARM");
-    const extra = { board: boardSummary(board), metrics: metrics(s, board) };
+    const extra = { board: boardSummary(board, s), metrics: metrics(s, board) };
     return flags.includes("--compact") ? { ...compact(s), ...extra } : { ...s, budget: budget(s), ...extra };
   }
+  if (op === "join") return joinGroup(store, board);
   if (["sync-board", "relay"].includes(op)) return relay(store, board, op === "sync-board");
   if (op === "publish-board") {
     check(s, "unknown Pilot SWARM");
@@ -631,19 +1035,32 @@ async function run() {
       : { since: flag("--since"), kind: flag("--kind"), alertsOnly: flags.includes("--alerts") };
     const since = Number(x.since ?? 0);
     check(Number.isSafeInteger(since) && since >= 0 && (!x.kind || kinds.includes(x.kind)), "invalid since or kind");
+    const pods = flags.includes("--pods");
+    check(!pods || s.card.groupId, "--pods needs a multiplayer Pilot");
     return {
+      ...(pods ? { pods: (await fetchSwarmFeed({ home, group: s.card.groupId, limit: 1 })).pods } : {}),
       messages: x.alertsOnly ? [] : board.messages(id, { since, kind: x.kind }).map(messageView),
       alerts: board.alerts(id).map(alertView),
       latestSeq: board.latestSeq(id),
     };
   }
-  const input = op === "tick" ? {} : JSON.parse(readFileSync(0, "utf8"));
+  const waveFlags = op === "wave-rebase" && flags.includes("--sha");
+  const input = op === "tick" || waveFlags ? {} : JSON.parse(readFileSync(0, "utf8"));
   if (op === "claim") {
     check(input.card?.id === id && parent, "claim needs a card with this Pilot ID, from the parent thread");
     if (s) {
       check(s.parent === parent && digest(input.card) === s.digest, "duplicate launch");
+      card = s.card;
+      if (card.role === "lead" && !s.terminal && !s.stop) await openGroup(s, board);
       return s;
     }
+    check(
+      ["groupId", "role", "bootRef", "checkoutDir", "waveRef"].every((k) => input.card[k] === undefined),
+      "claim --multiplayer or join sets a card's group fields. Remove them",
+    );
+    const multiplayer = flags.includes("--multiplayer") || input.multiplayer === true;
+    if (multiplayer) await preflightLead();
+    // The group is added after the guard: a Lead claims under the same rules as a solo Pilot.
     const initial = claim(input.card, parent, Date.now(), hostModels());
     card = initial.card;
     verifyParent(parent, initial.models);
@@ -651,6 +1068,13 @@ async function run() {
     const rules = policy();
     onHost(rules);
     verifyCommand(rules);
+    if (multiplayer) {
+      const lead = { groupId: id, role: "lead", bootRef: startRef(id) };
+      const saved = store.insert(claim(input.card, parent, Date.now(), initial.models, lead));
+      card = saved.card;
+      await openGroup(saved, board);
+      return saved;
+    }
     const saved = store.insert(initial);
     await publishSwarmBoard(saved, board, { home }).catch(() => {});
     return saved;
@@ -658,7 +1082,9 @@ async function run() {
   check(s, "unknown Pilot SWARM");
   card = s.card;
   mkdirSync(own, { recursive: true, mode: 0o700 });
-  const x = redactDeep(input, home);
+  const x = waveFlags
+    ? { sha: flag("--sha"), wave: whole("--wave", undefined), generation: s.generation, revision: s.revision }
+    : redactDeep(input, home);
   // The owner's exit when the parent thread is dead. Never a shortcut for a live parent or a child.
   const operator = ["abandon", "takeover"].includes(op) && x.confirmedOperator === true;
   check(op !== "abandon" || operator, "abandon needs confirmedOperator=true and a reason");
@@ -774,6 +1200,16 @@ async function run() {
     case "tick": {
       if (s.terminal) return s;
       if (!s.stop && Date.now() >= Date.parse(card.deadline)) apply("expire");
+      if (!s.stop && card.role === "guest") {
+        // Only a Lead that has really ended stops a guest. A paused or unreachable one never does.
+        const feed = await fetchSwarmFeed({ home, group: card.groupId, after: board.feedCursor(id), limit: 1, timeoutMs: 8000 }).catch(
+          (e) => void console.error("swarm feed not read, this pod keeps running: " + redact(e.message, home)),
+        );
+        if (feed?.leadTerminal) {
+          board.leadEnded(id, feed.leadPhase);
+          apply("stop", { reason: `the Lead swarm ended as ${feed.leadPhase ?? "finished"}` });
+        }
+      }
       if (s.stop) {
         await halt(s.stop === "incomplete" ? "deadline" : "stopped");
         return s;
@@ -945,6 +1381,7 @@ async function run() {
           );
         }
         if (card.verifyLocation === "boat") check(verifierVm(s, a), "integrate needs a live VM. Integrate before destroying it");
+        if (a.worker) protectHarness(a, a.worker);
         apply(op);
       }
       const a = attempt();
@@ -1054,6 +1491,7 @@ async function run() {
           pushed === x.worker,
           `${a.branch} is at ${pushed || "no commit"} on origin, not ${x.worker}. Push it, then return again`,
         );
+        protectHarness(a, x.worker);
       }
       check(!(x.boardSeqRead > board.latestSeq(id)), "boardSeqRead is ahead of the board");
       apply(op);
@@ -1071,6 +1509,11 @@ async function run() {
       if (s.terminal) cleanup(s);
       return s;
     }
+
+    case "wave-rebase":
+      verifyParent(parent, s.models);
+      await waveRebase(s, x, apply);
+      return s;
 
     case "takeover":
       verifyParent(x.parent, s.models);
@@ -1118,6 +1561,13 @@ function opHints(opName, s) {
         `Destroy superseded VM(s) (${supersededReady.map((a) => a.id).join(", ")}) now to free parallel slots and stop VM-minute billing.`,
       );
   }
+  if (quotaOpen(s) && !s.terminal && ["fail", "report", "tick"].includes(opName))
+    hints.push(
+      `quota circuit-breaker: ${s.quotaFails} Boat workers in a row hit a provider limit. More VMs on the same account cannot help. ` +
+        "Run stop with outcome quota-exhausted. It ends as stopped-with-progress when work has landed.",
+    );
+  if (opName === "wave-rebase")
+    hints.push(`New workers boot from ${s.wave.ref}. Announce it in the next [digest]. Diffs and joins still use start.`);
   if (opName === "tick") {
     const stuck = stranded(s);
     if (stuck.length)
@@ -1131,6 +1581,7 @@ function opHints(opName, s) {
 const publishOnOp = new Set([
   "baseline", "reserve", "recover", "bind", "return", "select", "integrate", "replay", "fail",
   "destroy", "confirm-gone", "retry-destroy", "resolve", "complete", "pause", "resume", "blocked", "stop", "abandon", "tick",
+  "wave-rebase",
 ]);
 
 async function runAndMirror() {
@@ -1155,7 +1606,7 @@ try {
   // The full record goes out through one redactor, whatever command produced it.
   const base = out.card && op !== "report" ? (flags.includes("--compact") ? compact(out) : { ...out, budget: budget(out) }) : out;
   const hints = opHints(op, out);
-  const view = hints.length ? { ...base, hints } : base;
+  const view = { ...base, ...(invite ? { invite } : {}), ...(hints.length ? { hints } : {}) };
   console.log(JSON.stringify(redactDeep(view, home)));
 } catch (e) {
   console.error(redact(e.message, home));

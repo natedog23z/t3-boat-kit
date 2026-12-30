@@ -68,6 +68,32 @@ export const live = (a) => !["superseded", "closed", "integrated", "failed"].inc
 const occupies = (a) => held(a) || (live(a) && a.state !== "returned");
 export const requiredReviews = (card) => (card.touchesUi ? reviewers : ["review"]);
 export const swarmRef = (id, name) => `t3-swarm-pilot/${id}/${name}`;
+
+// ---------- multiplayer groups ----------
+// Every pod is an ordinary Pilot on its own host. A group only names the Lead's Pilot, so
+// `<lead>-<handle>` still fits t3-board's 40-character slug.
+export const groupOK = (v) => typeof v === "string" && /^[a-z][a-z0-9-]{1,27}$/.test(v);
+export const handleOK = (v) => typeof v === "string" && /^[a-z][a-z0-9]{0,9}$/.test(v);
+export const guestPod = (group, handle) => `${group}-${handle}`;
+// Never moves after the Lead's claim, so trunk can advance without breaking a later boot or join.
+export const startRef = (group) => swarmRef(group, "start");
+export const waveRef = (group, n) => swarmRef(group, "wave-" + n);
+// Where a new Boat VM boots, and the exact commit that ref must still be at.
+export const bootOf = (s) =>
+  s.wave ? { ref: s.wave.ref, sha: s.wave.sha } : { ref: s.card.bootRef ?? s.card.branch, sha: s.card.start };
+function groupProblem(c) {
+  if (["groupId", "role", "bootRef", "checkoutDir", "waveRef"].every((k) => c[k] === undefined)) return;
+  if (!groupOK(c.groupId)) return "groupId";
+  if (!["lead", "guest"].includes(c.role)) return "role";
+  const own = c.role === "lead" ? c.id === c.groupId : c.id.startsWith(c.groupId + "-") && handleOK(c.id.slice(c.groupId.length + 1));
+  if (!own) return "id does not match its group and role";
+  if (c.bootRef !== startRef(c.groupId)) return "bootRef";
+  const wave = typeof c.waveRef === "string" && c.waveRef.match(/\/wave-([1-9]\d?)$/)?.[1];
+  if (c.waveRef !== undefined && !(wave && c.waveRef === waveRef(c.groupId, wave))) return "waveRef";
+  if (c.checkoutDir !== undefined && !(c.role === "guest" && line(c.checkoutDir, 1000) && c.checkoutDir.startsWith("/")))
+    return "checkoutDir";
+}
+
 export const usable = (a, now = Date.now()) => a.vm?.state === "ready" && now < a.vm.started + a.vm.ttl * 60000;
 export const stranded = (s) =>
   s.attempts.filter((a) => onBoat(a) && ["dispatching", "working"].includes(a.state) && a.vm?.state === "gone");
@@ -99,6 +125,7 @@ export function validate(c) {
   need(optional(c.verifyLocation, (v) => ["boat", "local"].includes(v)), "verifyLocation");
   need(optional(c.verifyBaselineOnBoat, bool), "verifyBaselineOnBoat");
   need(pathsOK(c.scope), "scope");
+  need(optional(c.allowHarnessEdits, bool), "allowHarnessEdits");
   need(note(c.goal), "goal");
   need(note(c.exclusions), "exclusions");
   need(Array.isArray(c.criteria) && c.criteria.length > 0 && c.criteria.every(note), "criteria");
@@ -116,6 +143,22 @@ export function validate(c) {
       Number.isFinite(Date.parse(c.deadline)),
     "deadline",
   );
+  const problem = groupProblem(c);
+  need(!problem, problem);
+}
+// `scope` may also be written as {paths, allowHarnessEdits}. true frees the whole harness, and a list
+// of exact files joins the scope, where naming one exact file is what permits editing it.
+function normalize(c) {
+  const { scope } = c ?? {};
+  if (!scope || typeof scope !== "object" || Array.isArray(scope)) return c;
+  const allow = scope.allowHarnessEdits;
+  check(optional(allow, (v) => bool(v) || pathsOK(v)), "invalid Pilot card: scope.allowHarnessEdits");
+  const files = Array.isArray(allow) ? allow : [];
+  return {
+    ...c,
+    scope: Array.isArray(scope.paths) ? [...new Set([...scope.paths, ...files])] : scope.paths,
+    ...(allow === true ? { allowHarnessEdits: true } : {}),
+  };
 }
 const withDefaults = (c) => ({
   touchesUi: false,
@@ -127,13 +170,15 @@ const withDefaults = (c) => ({
   ...c,
 });
 
-export function claim(card, parent, now, models = defaultSwarmModels) {
+// `group` holds what `claim --multiplayer` adds to the owner's card. The digest covers the card as approved.
+export function claim(approved, parent, now, models = defaultSwarmModels, group = {}) {
+  const card = { ...normalize(approved), ...group };
   validate(card);
   check(label(parent), "claim needs the parent thread ID");
   check(Date.parse(card.deadline) > now, "the deadline has passed");
   return {
     card: withDefaults(card),
-    digest: digest(card),
+    digest: digest(approved),
     models,
     parent,
     parents: [parent],
@@ -156,8 +201,13 @@ export function claim(card, parent, now, models = defaultSwarmModels) {
   };
 }
 
+// A Lead may finish on a teammate's candidate it adopted as a wave. Its cold QA still judges that commit.
 const integratedTip = (s) =>
-  s.candidate !== s.card.start && s.attempts.some((a) => a.state === "integrated" && a.landed === s.candidate);
+  s.candidate !== s.card.start &&
+  (s.attempts.some((a) => a.state === "integrated" && a.landed === s.candidate) ||
+    (s.card.role === "lead" && s.wave?.sha === s.candidate));
+// The candidate this pod may call its own on the board. A guest that adopted a wave has none until it lands again.
+export const ownCandidate = (s) => s.candidate !== s.card.start && (!s.wave || integratedTip(s));
 
 function finishStop(s) {
   if (!s.stop) return;
@@ -280,6 +330,11 @@ function settleQa(s) {
 
 // ---------- reserve and select ----------
 
+// Consecutive Boat workers lost to a provider limit. A fresh VM on the same account cannot help.
+export const quotaLimit = 2;
+const quotaRe = /\b429\b|\bquota\b|rate[ -]?limit|(?:usage|weekly) limit/i;
+export const quotaOpen = (s) => (s.quotaFails ?? 0) >= quotaLimit;
+
 function reserve(s, x, now) {
   const c = s.card;
   const active = s.attempts.filter(live);
@@ -318,6 +373,12 @@ function reserve(s, x, now) {
     );
     check(!settledReview(s, a.role), a.role + " already judged this candidate");
   } else {
+    check(
+      !quotaOpen(s) || x.confirmedQuota === true,
+      `quota circuit-breaker: the last ${s.quotaFails} Boat workers hit a provider limit. ` +
+        "Run stop with outcome quota-exhausted, or reserve with confirmedQuota true once the limit has reset",
+    );
+    if (quotaOpen(s)) delete s.quotaFails;
     check(s.attempts.filter(occupies).length < c.parallel, "every parallel slot is in use");
     check(s.qaRounds < maxQaRounds, "all QA rounds are used");
     check(
@@ -349,7 +410,7 @@ function reserve(s, x, now) {
       "ttl must be 5 to 120 minutes and fit the remaining minutes and deadline",
     );
     a.branch = swarmRef(c.id, id);
-    a.vm = { ttl, state: "creating", started: now, bootRef: c.branch, bootSha: c.start };
+    a.vm = { ttl, state: "creating", started: now, bootRef: bootOf(s).ref, bootSha: bootOf(s).sha };
     a.state = "allocating";
   }
   s.attempts.push(a);
@@ -566,6 +627,7 @@ export function transition(s, op, x, now = Date.now()) {
         score(s, a, x);
         if (x.worker) a.worker = x.worker;
         a.state = x.worker ? "returned" : "closed";
+        delete s.quotaFails;
         if (frozen) Object.assign(frozen, { sha: a.worker, score: a.score?.score, proof: x.proof });
       }
       a.proof = x.proof;
@@ -655,6 +717,13 @@ export function transition(s, op, x, now = Date.now()) {
             (s.abandoned && !held(a))),
         "a working attempt needs its task and settled true to fail",
       );
+      check(optional(x.quota, bool), "quota must be true or false");
+      if (onBoat(a) && !s.stop) {
+        if (x.quota ?? quotaRe.test(x.reason)) {
+          a.quota = true;
+          s.quotaFails = (s.quotaFails ?? 0) + 1;
+        } else delete s.quotaFails;
+      }
       a.state = "failed";
       a.reason = x.reason;
       break;
@@ -705,13 +774,35 @@ export function transition(s, op, x, now = Date.now()) {
       s.steering.push(x.text);
       break;
     case "stop":
-      check(optional(x.outcome, (v) => ["cancelled", "no-improvement"].includes(v)), "unknown stop outcome");
+      check(optional(x.outcome, (v) => ["cancelled", "no-improvement", "quota-exhausted"].includes(v)), "unknown stop outcome");
       check(
         x.outcome !== "no-improvement" || (s.card.objective && !s.attempts.some((t) => t.state === "integrated")),
         "no-improvement needs an objective and nothing integrated",
       );
-      s.stop ??= x.outcome ?? "cancelled";
+      // Landed work still ends as stopped-with-progress. See finishStop.
+      s.stop ??= x.outcome === "no-improvement" ? x.outcome : "cancelled";
       if (note(x.reason)) s.stopReason ??= x.reason;
+      else if (x.outcome === "quota-exhausted") s.stopReason ??= "provider quota exhausted";
+      break;
+    case "wave":
+      check(open && s.verified && s.card.groupId, "a wave needs an open multiplayer Pilot with its baseline recorded");
+      check(s.card.topology === "competitive", "only a competitive swarm rebases into waves");
+      check(
+        sha(x.sha) && int(x.wave, 1, 99) && x.wave > (s.wave?.wave ?? 0),
+        `a wave needs a commit and a number after ${s.wave?.wave ?? 0}`,
+      );
+      check(!s.attempts.some((t) => t.state === "integrating"), "settle the running integration first");
+      if (x.sha !== s.candidate) {
+        // Another pod's leader becomes this pod's base, so nothing here may still build on the old one.
+        check(!s.attempts.some(live) && !s.selection, "settle every attempt before adopting another pod's commit");
+        s.candidate = x.sha;
+        s.reviews = {};
+        delete s.qaGate;
+        if (s.card.objective && Number.isFinite(x.score) && improves({ ...s.card.objective, tolerance: 0 }, x.score, best(s)))
+          s.best = { score: x.score, sha: x.sha, wave: x.wave };
+      }
+      s.wave = { wave: x.wave, ref: waveRef(s.card.groupId, x.wave), sha: x.sha, at: now };
+      s.card.waveRef = s.wave.ref;
       break;
     case "expire":
       check(now >= Date.parse(s.card.deadline), "the deadline has not passed");
@@ -792,6 +883,21 @@ export class Store {
   }
   activeIds() {
     return this.db.prepare("SELECT id FROM swarms WHERE terminal = 0 ORDER BY id").all().map((row) => row.id);
+  }
+  // Ended group pods whose last state never reached t3-board. Every guest has passed its own deadline
+  // a day after the Lead's, so the retries stop there.
+  unpublishedIds(now = Date.now()) {
+    if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'board_publish'").get()) return [];
+    return this.db
+      .prepare(
+        `SELECT s.id, json_extract(s.state_json, '$.card.deadline') deadline
+         FROM swarms s LEFT JOIN board_publish p ON p.swarm_id = s.id
+         WHERE s.terminal = 1 AND json_extract(s.state_json, '$.card.groupId') IS NOT NULL
+           AND coalesce(p.published_rev, -1) < s.revision ORDER BY s.id`,
+      )
+      .all()
+      .filter((row) => now < Date.parse(row.deadline) + 86400000)
+      .map((row) => row.id);
   }
   insert(s) {
     // GitHub repo names are case-insensitive.
