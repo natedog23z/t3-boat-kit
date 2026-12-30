@@ -9,13 +9,13 @@ import { dirname, join } from "node:path";
 import { check, digest, repoOK, sha } from "./thread-mission.mjs";
 import { onBoat, swarmRef, tx, usable } from "./swarm-pilot.mjs";
 
-export const kinds = ["finding", "dead-end", "interface", "warning", "checkpoint", "question", "reply", "directive"];
+export const kinds = ["finding", "dead-end", "interface", "warning", "checkpoint", "question", "reply", "directive", "status"];
 const alertKinds = ["warning", "question", "checkpoint"];
 export const limits = {
   body: 800,
   files: 10,
   file: 200,
-  messages: 150,
+  messages: 200,
   pull: 64 * 1024,
   prefix: 512,
   snapshot: 128 * 1024,
@@ -77,7 +77,7 @@ export function validateMessage(raw, { sender, recipients }) {
   check(raw && typeof raw === "object" && !Array.isArray(raw), "not a message object");
   const parent = sender === "parent";
   check(kinds.includes(raw.kind), "unknown kind");
-  check(parent || raw.kind !== "directive", "only the parent posts directives");
+  check(parent || !["directive", "status"].includes(raw.kind), "only the parent posts directives or status");
   const to = raw.to ?? "all";
   check(to === "all" || (to === "parent" && !parent) || recipients.includes(to), "unknown recipient");
   check(
@@ -238,6 +238,25 @@ export class Board {
         { sender: "parent", recipients: s.attempts.filter(onBoat).map((a) => a.id) },
       );
       return this.#insert(id, m, "parent", null);
+    });
+  }
+  // Host lifecycle notice (e.g., peer returned/failed). Best-effort: never fails a control transition.
+  postStatus(id, body, { branch = null, sha: commit = null } = {}) {
+    return tx(this.db, () => {
+      const { n } = this.db.prepare("SELECT count(*) n FROM board_messages WHERE swarm_id = ?").get(id);
+      if (n >= limits.messages) return null;
+      const m = validateMessage(
+        {
+          msgId: "parent-status-" + randomBytes(6).toString("hex"),
+          kind: "status",
+          to: "all",
+          files: [],
+          sha: commit,
+          body: String(body).slice(0, limits.body),
+        },
+        { sender: "parent", recipients: [] },
+      );
+      return this.#insert(id, m, "parent", branch);
     });
   }
   // One pulled outbox window. The cursor moves only through complete lines, and a bad line is
@@ -427,7 +446,11 @@ export async function syncPass(board, s, boat, { timeoutMs = limits.vmTimeoutMs 
   const id = s.card.id;
   const totals = { syncedVms: 0, ingested: 0, rejected: 0, pushed: 0, errors: [] };
   const targets = s.attempts.filter((a) => {
-    const c = usable(a) && a.generation === s.generation && board.cursor(id, a.id, a.vm.sandbox);
+    const c =
+      usable(a) &&
+      !["superseded", "failed", "closed"].includes(a.state) &&
+      a.generation === s.generation &&
+      board.cursor(id, a.id, a.vm.sandbox);
     return c && !c.fenced;
   });
   const deadline = Date.now() + timeoutMs;
@@ -511,6 +534,13 @@ function readFile(name) {
 }
 const inbox = () => readFile("inbox.jsonl").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 const isSha = (v) => /^[a-f0-9]{40}$/.test(v ?? "");
+function ttlNote() {
+  if (!cfg.expiresAt) return "";
+  const left = Math.floor((cfg.expiresAt - Date.now()) / 60000);
+  if (left <= 0) return " | WARNING: VM TTL EXPIRED — commit, push, and wrap up immediately!";
+  if (left <= 6) return " | WARNING: VM TTL " + left + "m left — commit, push, post checkpoint, and wrap up NOW!";
+  return " | VM TTL " + left + "m left";
+}
 
 let parsed;
 try {
@@ -541,6 +571,7 @@ if (op === "post") {
   fs.writeSync(fd, line);
   fs.closeSync(fd);
   console.log(JSON.stringify({ queued: msgId }));
+  console.error("queued " + (existing + 1) + "/" + cfg.maxPosts + ttlNote());
 } else if (op === "read") {
   if (v.since !== undefined && !/^\d+$/.test(v.since)) fail("--since must be a sequence number");
   const consuming = v.since === undefined && v.kind === undefined && !v["for-me"];
@@ -556,7 +587,7 @@ if (op === "post") {
     fs.writeFileSync(tmp, String(list.at(-1).seq), { flag: "wx", mode: 0o600 });
     fs.renameSync(tmp, at("cursor"));
   }
-  console.error(list.length + " message(s), latest seq " + (all.at(-1)?.seq ?? 0));
+  console.error(list.length + " message(s), latest seq " + (all.at(-1)?.seq ?? 0) + ttlNote());
 } else if (op === "inspect") {
   const [peer, sha] = args;
   if (!/^[ws]\d{1,2}$/.test(peer ?? "") || !isSha(sha)) fail(usage);
@@ -583,6 +614,7 @@ if (op === "post") {
   );
 } else if (op === "memory") {
   console.log(readFile("memory.md").trim() || "No saved lessons for this repo.");
+  console.error("memory loaded" + ttlNote());
 } else fail(usage);
 `;
 export function boardCli(s, a) {
@@ -591,9 +623,10 @@ export function boardCli(s, a) {
     prefix: swarmRef(s.card.id, ""),
     workspace: workspace(s.card),
     bases: Object.fromEntries(s.attempts.filter(onBoat).map((t) => [t.id, t.base])),
-    kinds: kinds.filter((k) => k !== "directive"),
+    kinds: kinds.filter((k) => !["directive", "status"].includes(k)),
     maxBody: limits.body,
     maxPosts: s.card.maxPostsPerWorker,
+    expiresAt: a.vm ? a.vm.started + a.vm.ttl * 60000 : null,
   };
   return cli.replace("__CONFIG__", () => JSON.stringify(config));
 }

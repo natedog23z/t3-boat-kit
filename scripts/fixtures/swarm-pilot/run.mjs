@@ -88,8 +88,14 @@ test("the card and roster are validated strictly and frozen", () => {
     assert.throws(() => validate({ ...card, ...bad }), /invalid Pilot card/, JSON.stringify(bad));
   assert.throws(() => claim(card, "p", Date.parse(card.deadline)), /deadline has passed/);
   const s = claim({ ...card, topology: "competitive" }, "p", 0);
-  assert.deepEqual([s.generation, s.revision, s.card.verifyBaselineOnBoat, s.card.verifyLocation], [1, 0, true, "boat"]);
-  assert.equal(claim(card, "p", 0).card.verifyBaselineOnBoat, false);
+  assert.deepEqual(
+    [s.generation, s.revision, s.card.verifyBaselineOnBoat, s.card.verifyLocation, s.card.maxPostsPerWorker],
+    [1, 0, true, "boat", 25],
+  );
+  assert.deepEqual([claim(card, "p", 0).card.verifyBaselineOnBoat, claim(card, "p", 0).card.maxPostsPerWorker], [false, 15]);
+  validate({ ...card, maxPostsPerWorker: 50 });
+  assert.throws(() => validate({ ...card, maxPostsPerWorker: 51 }), /invalid Pilot card/);
+  assert.equal(limits.messages, 200);
 
   assert.deepEqual(swarmModels(), defaultSwarmModels);
   const astra = ["codex", "gpt-6.3-astra", "reasoningEffort", "high"];
@@ -780,7 +786,8 @@ describe("CLI", { concurrency: 5 }, () => {
     await f.cmd("destroy", { id: "w1" });
     assert.deepEqual([f.at("w1").teardown.drained, f.at("w1").teardown.ingested, f.at("w1").teardown.collected], [true, 1, true]);
     await f.cmd("destroy", { id: "w2" });
-    assert.equal(f.at("w2").teardown.undelivered, 1);
+    // w2 missed w1's host return status notice plus w1's drained final warning.
+    assert.equal(f.at("w2").teardown.undelivered, 2);
     assert.match(await f.fail("complete"), /QA gate/);
     await f.judge("review");
     await f.cmd("complete");
@@ -899,13 +906,16 @@ describe("CLI", { concurrency: 5 }, () => {
     await assert.rejects(f.board("w1", "post", "--kind", "finding", "--body", "overflow"), /post cap reached/);
     for (const deadline = Date.now() + 15000; ; ) {
       const { board, attempts, budget: spent } = await f.cmd("report");
-      if (board.cursors[1].inboxSeq === 8 && board.cursors[0].inboxSeq === 8) {
+      // 8 findings from w1 plus 1 host status notice when w1 returned while w2 was working.
+      if (board.cursors[1].inboxSeq === 9 && board.cursors[0].inboxSeq === 9) {
         assert.deepEqual([attempts.length, spent.creates, spent.reserved], [2, 2, 60]);
         break;
       }
       assert.ok(Date.now() < deadline, "relay did not deliver " + JSON.stringify(board));
     }
-    assert.equal((await f.read("w2")).length, 8);
+    const w2Inbox = await f.read("w2");
+    assert.equal(w2Inbox.length, 9);
+    assert.equal(w2Inbox.filter((m) => m.kind === "status").length, 1);
     await f.cmd("fail", { id: "w2", task: "task-w2", settled: true, reason: "done" });
     for (const id of ["w1", "w2"]) await f.cmd("destroy", { id });
     const done = await relay;
@@ -1203,5 +1213,97 @@ describe("CLI", { concurrency: 5 }, () => {
     rmSync(join(f.home, "local.json"), { force: true });
     await f.cmd("claim", { card: f.card });
     assert.equal(f.s.phase, "deciding");
+  });
+
+  test("tick wakes a parent stranded on TTL-expired Boat workers and synthesis accepts failed peers' pushed commits", async (t) => {
+    const f = await lab(t);
+    await f.open({ topology: "competitive", objective, parallel: 2, verifyBaselineOnBoat: false });
+    await f.work("worker-astra");
+    await f.work("worker-opus");
+
+    // w1 returns a scored commit under verifyLocation=local -> emits destroy hint + peer status notice.
+    const w1Sha = await f.commit("w1", { "src/a/v": "2\n" });
+    mkdirSync(f.vm("w1", "tmp/swarm-pilot-w1"), { recursive: true });
+    writeFileSync(f.vm("w1", "tmp/swarm-pilot-w1/bench.json"), JSON.stringify({ score: 17 }));
+    const { receipt } = await f.cmd("collect", { id: "w1", task: "task-w1", keep: ["bench.json"] });
+    const ret = await f.give("w1", w1Sha, { score: 17, protectedPass: true, proof: "bench " + receipt });
+    assert.ok(ret.hints?.some((h) => h.includes("verifyLocation=local") && h.includes("w1")));
+    await f.cmd("sync-board");
+    const peerNotice = await f.read("w2");
+    assert.equal(peerNotice.length, 1);
+    assert.equal(peerNotice[0].kind, "status");
+    assert.match(peerNotice[0].body, /w1 returned/);
+    assert.equal((await f.cmd("board-read", {}, { flags: ["--alerts"] })).alerts.length, 0);
+    assert.equal((await f.cmd("report")).metrics.boardMessages, 0);
+
+    // w2 pushes a checkpoint commit before its VM hits TTL and parks, leaving parent settled=false (T3 waiting state).
+    const w2Sha = await f.commit("w2", { "src/b/v": "2\n" });
+    f.rewind((s) => void (s.attempts[1].vm.started -= 45 * minute));
+    writeFileSync(
+      join(f.home, "thread.json"),
+      JSON.stringify({
+        thread: { projectId: "game", settled: false, activeRunId: null, pendingRequestCount: 0, archived: false, snoozed: false, updatedAt: new Date() },
+      }),
+    );
+    const ticked = await f.cmd("tick");
+    assert.deepEqual([f.at("w2").vm.state, f.at("w2").state, f.at("w2").teardown.reason], ["gone", "working", "ttl-expired"]);
+    assert.ok(ticked.hints?.some((h) => h.includes("w2") && h.includes("task_cancel")));
+    assert.equal(readFileSync(join(f.home, "woken"), "utf8"), "parent\n");
+    // Second tick does not double-wake.
+    await f.cmd("tick");
+    assert.equal(readFileSync(join(f.home, "woken"), "utf8"), "parent\n");
+
+    // Reconcile w2 as failed, select w1 for synthesis, and formally include w2's pushed commit in synthesis inputs.
+    await f.cmd("fail", { id: "w2", task: "task-w2", settled: true, reason: "ttl-expired" });
+    await f.cmd("select", { winners: ["w1"], mode: "synthesize", reason: "combine w1 + w2 pushed checkpoint" });
+    const fakeInput = { id: "w2", branch: f.at("w2").branch, sha: hex("9") };
+    assert.match(
+      await f.fail("reserve", { role: "synthesis", goal: "g", ttl: 20, inputs: [{ id: "w1", branch: f.at("w1").branch, sha: w1Sha }, fakeInput] }),
+      /not a pushed commit/,
+    );
+    await f.work("synthesis", {
+      ttl: 20,
+      inputs: [
+        { id: "w1", branch: f.at("w1").branch, sha: w1Sha },
+        { id: "w2", branch: f.at("w2").branch, sha: w2Sha },
+      ],
+    });
+    assert.deepEqual(
+      f.at("s1").inputs.map((i) => [i.id, i.sha]),
+      [["w1", w1Sha], ["w2", w2Sha]],
+    );
+    for (const id of ["w1", "s1"]) {
+      if (f.at(id).state === "working") await f.cmd("fail", { id, task: f.at(id).task, settled: true, reason: "done" });
+      await f.cmd("destroy", { id });
+    }
+  });
+
+  test("relay exits cleanly on expired or parked VMs and board.mjs prints TTL countdown on stderr", async (t) => {
+    const f = await lab(t);
+    await f.open({ parallel: 2 });
+    await f.work("worker-opus", { paths: ["src/a"], ttl: 5 });
+
+    // board.mjs prints TTL warning on stderr when <= 6m remain while keeping stdout clean JSON.
+    const boardRun = await new Promise((resolve, reject) => {
+      execFile(process.execPath, [f.vm("w1", "tmp/swarm-board/board.mjs"), "read"], { env: f.env, encoding: "utf8" }, (e, stdout, stderr) =>
+        e ? reject(e) : resolve({ stdout, stderr }),
+      );
+    });
+    assert.equal(boardRun.stdout.trim(), "");
+    assert.match(boardRun.stderr, /WARNING: VM TTL \d+m left/);
+
+    // When all VMs are parked in Boat, relay exits with vms-parked after checking inventory instead of spinning.
+    const sbx = f.at("w1").vm.sandbox;
+    const rec = JSON.parse(readFileSync(join(f.home, "boat", sbx + ".json"), "utf8"));
+    writeFileSync(join(f.home, "boat", sbx + ".json"), JSON.stringify({ ...rec, phase: "parked" }));
+    f.faults({ [sbx]: "down" });
+    const parked = await f.cmd("relay", {}, { flags: ["--max-seconds", "15"] });
+    assert.equal(parked.reason, "vms-parked");
+
+    // When all VMs pass TTL, relay exits immediately with vms-expired.
+    f.faults({});
+    f.rewind((s) => void (s.attempts[0].vm.started -= 10 * minute));
+    const expired = await f.cmd("relay", {}, { flags: ["--max-seconds", "15"] });
+    assert.deepEqual([expired.reason, expired.passes], ["vms-expired", 0]);
   });
 });
