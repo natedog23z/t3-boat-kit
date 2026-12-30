@@ -503,7 +503,7 @@ async function relay(store, board, once) {
   try {
     for (;;) {
       const s = store.get(id);
-      const hasUnexpired = s.attempts.some((a) => a.vm?.state === "creating" || usable(a));
+      const hasUnexpired = s.attempts.some((a) => ["creating", "destroying"].includes(a.vm?.state) || usable(a));
       reason = interrupted
         ? "interrupted"
         : s.terminal || s.stop
