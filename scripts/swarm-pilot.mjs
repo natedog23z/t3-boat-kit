@@ -812,11 +812,12 @@ async function joinGroup(store, board) {
   check(groupOK(id), usage);
   const preview = flags.includes("--preview");
   check(parent || preview, "join runs from your own parent thread");
-  const feed = await fetchSwarmFeed({ home, group: id });
+  const initialLimit = 500;
+  const feed = await fetchSwarmFeed({ home, group: id, limit: initialLimit });
   const history = [...feed.messages];
   let { nextAfter } = feed;
-  for (let n = 0, page = feed; n < 10 && page.messages.length && page.nextAfter; n++) {
-    page = await fetchSwarmFeed({ home, group: id, after: page.nextAfter });
+  for (let n = 0, page = feed; n < 10 && page.messages.length >= initialLimit && page.nextAfter; n++) {
+    page = await fetchSwarmFeed({ home, group: id, after: page.nextAfter, limit: initialLimit });
     history.push(...page.messages);
     nextAfter = page.nextAfter ?? nextAfter;
   }
