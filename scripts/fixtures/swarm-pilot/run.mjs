@@ -538,11 +538,11 @@ if (op === "create") {
 } else if (op === "exec") {
   if (fault === "hang") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000);
   if (fault === "down" || !fs.existsSync(record(id))) process.exit(1);
-  // Move the VM's fixed paths under its own root, also inside encoded scripts, but never in board data.
+  // Move the VM's fixed paths under its own root in one pass (vm(id) itself starts with /tmp/ on Linux).
   const local = (text) => text
     .replace(/printf %s ('?)([\\w+/=]+)\\1 \\| base64 -d(?! >> \\$t)/g, (_, q, b) =>
       "printf %s " + Buffer.from(local(Buffer.from(b, "base64").toString())).toString("base64") + " | base64 -d")
-    .replaceAll("/home/user/", vm(id) + "/home/").replace(/(?<![\\w.])\\/tmp\\//g, vm(id) + "/tmp/");
+    .replace(/(?<![\\w./-])(?:\\/home\\/user\\/|\\/tmp\\/)/g, (m) => (m === "/home/user/" ? vm(id) + "/home/" : vm(id) + "/tmp/"));
   const r = spawnSync("sh", ["-c", local(script)], { encoding: "utf8", cwd: vm(id), maxBuffer: 1 << 26 });
   console.log(JSON.stringify({ exitCode: r.status, stdout: r.stdout, stderr: r.stderr }));
 } else process.exit(9);
