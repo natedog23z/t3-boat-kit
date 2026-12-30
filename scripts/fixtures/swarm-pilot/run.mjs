@@ -2,7 +2,8 @@
 // and Boat commands. Every fake sandbox has its own filesystem, clone and T3 environment link.
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
+import { createServer } from "node:http";
 import {
   appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync,
   symlinkSync, writeFileSync,
@@ -1305,5 +1306,73 @@ describe("CLI", { concurrency: 5 }, () => {
     f.rewind((s) => void (s.attempts[0].vm.started -= 10 * minute));
     const expired = await f.cmd("relay", {}, { flags: ["--max-seconds", "15"] });
     assert.deepEqual([expired.reason, expired.passes], ["vms-expired", 0]);
+  });
+
+  test("t3-board publishing signs payloads, mirrors incrementally, backfills with --all, and never blocks a Pilot", async (t) => {
+    const f = await lab(t);
+    const secret = "test-board-secret-123";
+    const received = [];
+    let failHttp = false;
+    const server = createServer((req, res) => {
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        const sig = `sha256=${createHmac("sha256", secret).update(raw, "utf8").digest("hex")}`;
+        assert.equal(req.headers.authorization, `Bearer ${secret}`);
+        assert.equal(req.headers["x-relay-signature"], sig);
+        if (failHttp) {
+          res.writeHead(502);
+          res.end('{"ok":false}');
+          return;
+        }
+        received.push(JSON.parse(raw));
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end('{"ok":true}');
+      });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    const { port } = server.address();
+    const boardEnv = { T3_SWARM_BOARD_URL: `http://127.0.0.1:${port}/api/t3-relay`, T3_SWARM_BOARD_SECRET: secret };
+
+    // Unconfigured publish-board fails clearly; configured claim+baseline mirrors snapshots.
+    await f.cmd("claim", { card: f.card }, { extra: boardEnv });
+    assert.equal(received.length, 1);
+    assert.equal(received[0].type, "workflow.run_started");
+    assert.equal(received[0].data.workflow, "swarm-pilot");
+    assert.equal(received[0].data.pilotId, "pilot");
+
+    await f.cmd("baseline", {}, { extra: boardEnv });
+    await f.cmd("reserve", { role: "worker-opus", goal: "g", paths: ["src/a"], ttl: 20 }, { extra: boardEnv });
+    await f.cmd("dispatch", { id: "w1" });
+    await f.cmd("bind", { id: "w1", request: f.at("w1").request, task: "task-w1", child: "child-w1" }, { extra: boardEnv });
+
+    // Worker posts a message with a leaked secret -> sync-board ingests and mirrors it redacted.
+    const leaked = "ghp_" + "Ab9".repeat(12);
+    await f.board("w1", "post", "--kind", "warning", "--body", `do not ship ${leaked} from ${f.home}/x`);
+    const beforeSync = received.length;
+    await f.cmd("sync-board", {}, { extra: boardEnv });
+    assert.equal(received.length, beforeSync + 1);
+    const batch = received.at(-1);
+    assert.equal(batch.type, "relay.batch");
+    const msgEvt = batch.data.events.find((e) => e.type === "swarm.board_message");
+    assert.ok(msgEvt);
+    assert.equal(msgEvt.data.seq, 1);
+    assert.equal(msgEvt.data.kind, "warning");
+    assert.ok(!msgEvt.data.body.includes(leaked) && msgEvt.data.body.includes("~/x"));
+
+    // Repeating publish-board without new changes is a no-op; --all forces a full backfill.
+    const noop = await f.cmd("publish-board", {}, { extra: boardEnv });
+    assert.equal(noop.skipped, true);
+    const backfill = await f.cmd("publish-board", {}, { flags: ["--all"], extra: boardEnv });
+    assert.equal(backfill.ok, true);
+    assert.equal(backfill.sent, 2);
+
+    // An upstream 502 never blocks Pilot commands, while explicit publish-board reports the failure.
+    failHttp = true;
+    await f.cmd("pause", {}, { extra: boardEnv });
+    assert.equal(f.s.phase, "paused");
+    assert.match(await f.fail("publish-board", {}, { flags: ["--all"], extra: boardEnv }), /HTTP 502/);
   });
 });
