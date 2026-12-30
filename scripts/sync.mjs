@@ -11,7 +11,8 @@
 //      (JSON `sandboxes`), when that file exists. T3 workflows: `t3 workflow list --status
 //      running|waiting|paused --json`, when a t3 binary is found (a paused run resumes on the version it
 //      started with, so it blocks a reload too). Thread-native Missions: non-terminal records in
-//      <home>/.local/state/t3-thread-missions/missions.db, read-only, when that file exists.
+//      <home>/.local/state/t3-thread-missions/missions.db, read-only, when that file exists. Pilot SWARMs:
+//      the same for <home>/.local/state/t3-swarm-pilots/swarms.db.
 //      Any non-empty list blocks. A check that errors fails closed.
 //      Test overrides: T3_KIT_SYNC_BOAT_CHECK_CMD (run as-is), T3_KIT_SYNC_WORKFLOW_CHECK_CMD
 //      (run with `--status <running|waiting|paused> --json` appended) and
@@ -38,7 +39,7 @@
 //
 // --check-only skips all of the above and changes nothing (no gate, no fetch, no writes): it reports the
 // kit's SHA, exact tag and release, each workflow's installed state and version, companion repo drift and
-// active thread-native Missions (informational there).
+// active thread-native Missions and Pilot SWARMs (informational there).
 // --json includes kitCheckUpdates, ready to pass to the kit_check_updates MCP tool.
 //
 // Exit codes: 0 synced (or --dry-run, --check-only, or --if-idle with active work), 1 active work or a
@@ -74,8 +75,8 @@ const COMPANION_NEXT_ACTIONS = {
 const USAGE = `Usage: node scripts/sync.mjs [options]
 
   --dry-run              print planned actions; change nothing
-  --if-idle              exit 0 (not 1) when active T3 workflows, Boat sandboxes or thread-native
-                         Missions block the sync
+  --if-idle              exit 0 (not 1) when active T3 workflows, Boat sandboxes, thread-native
+                         Missions or Pilot SWARMs block the sync
   --force                skip the active-work gate (manual or emergency use only)
   --prune                prune finished worktrees and Refinery runs only after all checks confirm idle
   --all                  also move drifted companion repos (t3boat, t3-relay, t3-board) to their
@@ -262,6 +263,25 @@ function checkNativeMissions(home) {
     return { status: active.length ? "active" : "idle", detail: `${active.length} Mission(s)`, active };
   } catch (err) {
     return { status: "error", detail: `native Mission check failed: ${err.message}`, active: [] };
+  }
+}
+
+// A Pilot can be planning, paused or in local QA with no sandbox or workflow for the other checks to see.
+function checkPilotSwarms(home) {
+  try {
+    const file = path.join(home, ".local/state/t3-swarm-pilots/swarms.db");
+    if (!fs.statSync(file, { throwIfNoEntry: false })) return { status: "idle", detail: "no Pilot database", active: [] };
+    const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      db.exec("PRAGMA busy_timeout=5000");
+      const active = db.prepare("SELECT id FROM swarms WHERE terminal = 0 ORDER BY id").all().map((row) => row.id);
+      return { status: active.length ? "active" : "idle", detail: `${active.length} Pilot SWARM(s)`, active };
+    } finally {
+      db.close();
+    }
+  } catch (err) {
+    return { status: "error", detail: `Pilot SWARM check failed: ${err.message}`, active: [] };
   }
 }
 
@@ -708,6 +728,8 @@ function printText(summary) {
     }
     const n = summary.nativeMissions;
     if (n) out.push(`native Missions: ${n.status} (${n.detail})${n.active.length ? ` ${n.active.join(", ")}` : ""}`);
+    const p = summary.pilotSwarms;
+    if (p) out.push(`Pilot SWARMs: ${p.status} (${p.detail})${p.active.length ? ` ${p.active.join(", ")}` : ""}`);
     for (const w of summary.warnings) out.push(`warning: ${w}`);
     if (summary.message) out.push(summary.message);
     out.push(`result: ${summary.result}`);
@@ -717,8 +739,8 @@ function printText(summary) {
   out.push(`t3-boat-kit sync${summary.dryRun ? " (dry run)" : ""}: kit ${summary.kitDir} -> home ${summary.home}`);
   const g = summary.gate;
   if (g.forced) out.push("gate: skipped (--force)");
-  else out.push(`gate: boat ${g.boat.status} (${g.boat.detail}); workflows ${g.workflows.status} (${g.workflows.detail}); native Missions ${g.nativeMissions.status} (${g.nativeMissions.detail})`);
-  for (const a of [g.boat, g.workflows, g.nativeMissions].flatMap((c) => c?.active ?? [])) out.push(`  active: ${a}`);
+  else out.push(`gate: boat ${g.boat.status} (${g.boat.detail}); workflows ${g.workflows.status} (${g.workflows.detail}); native Missions ${g.nativeMissions.status} (${g.nativeMissions.detail}); Pilot SWARMs ${g.pilotSwarms.status} (${g.pilotSwarms.detail})`);
+  for (const a of [g.boat, g.workflows, g.nativeMissions, g.pilotSwarms].flatMap((c) => c?.active ?? [])) out.push(`  active: ${a}`);
   if (summary.message) out.push(summary.message);
   if (summary.prune) {
     const p = summary.prune;
@@ -761,7 +783,7 @@ function main() {
     home: opts.home,
     dryRun: opts.dryRun,
     blocked: false,
-    gate: { forced: opts.force, boat: null, workflows: null, nativeMissions: null },
+    gate: { forced: opts.force, boat: null, workflows: null, nativeMissions: null, pilotSwarms: null },
     git: null,
     workflows: [],
     skills: [],
@@ -786,6 +808,7 @@ function main() {
       Object.assign(report, checkOnly(opts, report.warnings));
       report.drift = driftReport(opts, report.warnings);
       report.nativeMissions = checkNativeMissions(opts.home);
+      report.pilotSwarms = checkPilotSwarms(opts.home);
       if (opts.json) report.kitCheckUpdates = kitCheckUpdates(report);
     } catch (err) {
       Object.assign(report, { message: `check failed: ${err.message}`, result: "error", exitCode: 2 });
@@ -799,7 +822,8 @@ function main() {
     summary.gate.boat = checkBoat(opts.home);
     summary.gate.workflows = checkWorkflows(opts.home);
     summary.gate.nativeMissions = checkNativeMissions(opts.home);
-    const checks = [summary.gate.boat, summary.gate.workflows, summary.gate.nativeMissions];
+    summary.gate.pilotSwarms = checkPilotSwarms(opts.home);
+    const checks = [summary.gate.boat, summary.gate.workflows, summary.gate.nativeMissions, summary.gate.pilotSwarms];
     const errored = checks.filter((c) => c.status === "error" || (opts.prune && c.status === "skipped"));
     const active = checks.some((c) => c.status === "active");
     if (errored.length > 0) {
@@ -810,8 +834,8 @@ function main() {
     } else if (active) {
       summary.blocked = true;
       summary.message = opts.dryRun
-        ? "active T3 workflows, Boat sandboxes or thread-native Missions found: a real run would not sync now."
-        : "active T3 workflows, Boat sandboxes or thread-native Missions found; not syncing. Rerun when idle (or --force).";
+        ? "active T3 workflows, Boat sandboxes, thread-native Missions or Pilot SWARMs found: a real run would not sync now."
+        : "active T3 workflows, Boat sandboxes, thread-native Missions or Pilot SWARMs found; not syncing. Rerun when idle (or --force).";
       if (!opts.dryRun) return opts.ifIdle ? finish(0, "skipped-active-work") : finish(1, "blocked-active-work");
     }
   }
