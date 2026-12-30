@@ -4,6 +4,8 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 
 ## Unreleased
 
+- Added opt-in [Pilot SWARM](./skills/swarm-pilot/SKILL.md) for testing peer pods against Mission. A Neon parent on the Mac runs 2–4 Boat workers (Opus and Astra) that share findings through a host-relayed board, then selects or synthesizes their work, lands it through Refinery on `t3-swarm-pilot/<id>/candidate` and gates it with board-blind QA. It never pushes trunk, opens PRs or files issues. `swarmPilotModels` in `local.json` changes the roster. `sync.mjs` waits for active Pilots. Mission is unchanged and does not know about Pilots, so run the two one after the other on the same repo and branch.
+
 ## 2026.12.12 (2026-12-28)
 
 - Added `## Briefing children` to [mission-coordinator](./skills/mission-coordinator/SKILL.md) so Mission parent threads separate hard `thread-mission.mjs`/Refinery contracts from open-ended task judgment, pass card intent and QA findings verbatim, avoid step-by-step recipes for `plan`/`code`, and brief `review` and `browser-qa` cold.
