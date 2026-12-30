@@ -577,7 +577,7 @@ exec "${realGit}" "$@"
   write("bin/t3", `#!/bin/sh
 case "$1 $2" in
 "thread show") cat "$HOME/thread.json";;
-"thread configure") echo '{"instanceId":"antigravity","model":"gemini-4-neon","options":[{"id":"thought_level","value":"high"}]}';;
+"thread configure") if [ -f "$HOME/configure.json" ]; then cat "$HOME/configure.json"; else echo '{"instanceId":"antigravity","model":"gemini-4-neon","options":[{"id":"thought_level","value":"high"}]}'; fi;;
 "thread send") echo "$3" >> "$HOME/woken"; echo '{}';;
 "project list") echo '[{"id":"game","workspaceRoot":"'"$HOME"'/Projects/game-lab"}]';;
 "environment list") printf '['; s=; for f in $(ls "$HOME/links"); do printf '%s{"environmentId":"%s"}' "$s" "$f"; s=,; done; echo ']';;
@@ -745,12 +745,21 @@ describe("CLI", { concurrency: 5 }, () => {
     assert.deepEqual((await f.read("w2")).map((m) => m.seq), [5, 6, 7]);
     const seen = await f.cmd("board-read", {}, { flags: ["--alerts"] });
     assert.deepEqual([seen.messages.length, seen.alerts.length], [0, 1]);
+    // board-read with no flags must not hang waiting on an open stdin pipe.
+    const unflagged = await new Promise((resolve, reject) => {
+      const child = execFile(process.execPath, [join(scripts, "swarm-pilot.mjs"), "board-read", "pilot"], { env: f.env, cwd: f.repo, timeout: 5000 }, (e, out) =>
+        e ? reject(e) : resolve(JSON.parse(out)),
+      );
+      void child.stdin;
+    });
+    assert.equal(unflagged.messages.length, 7);
     assert.equal((await f.cmd("ack-alerts", { upToSeq: 7 })).acked, 1);
 
-    // Evidence works before and after return.
+    // Evidence works before and after return, including .log files.
     mkdirSync(f.vm("w1", "tmp/swarm-pilot-w1"));
     writeFileSync(f.vm("w1", "tmp/swarm-pilot-w1/report.md"), "x".repeat(300000));
-    const { receipt } = await f.cmd("collect", { id: "w1", task: "task-w1", keep: ["report.md"] });
+    writeFileSync(f.vm("w1", "tmp/swarm-pilot-w1/browser.log"), "0 console errors\n");
+    const { receipt } = await f.cmd("collect", { id: "w1", task: "task-w1", keep: ["report.md", "browser.log"] });
     assert.match(receipt, /^~\/\.local/);
     await f.give("w1", later, { proof: receipt, boardSeqRead: 7, peerNotes: { inspected: [], adopted: ["seq 5"] } });
     await f.cmd("collect", { id: "w1", task: "task-w1", keep: ["report.md"] });
@@ -1178,5 +1187,21 @@ describe("CLI", { concurrency: 5 }, () => {
     const broken = await sync();
     assert.equal(broken.result, "check-failed");
     assert.match(broken.message, /Pilot SWARM check failed/);
+  });
+
+  test("verifyParent accepts omitted default options and fails closed on explicit or non-default mismatches", async (t) => {
+    const f = await lab(t);
+    const cfg = join(f.home, "configure.json");
+    // Explicit mismatch still fails closed.
+    writeFileSync(cfg, JSON.stringify({ instanceId: "antigravity", model: "gemini-4-neon", options: [{ id: "thought_level", value: "low" }] }));
+    assert.match(await f.fail("claim", { card: f.card }), /t3_thread_configure/);
+    // Omitted option fails closed when host roster requires a non-default value (xhigh).
+    writeFileSync(cfg, JSON.stringify({ instanceId: "antigravity", model: "gemini-4-neon", options: [] }));
+    writeFileSync(join(f.home, "local.json"), JSON.stringify({ swarmPilotModels: { parent: ["antigravity", "gemini-4-neon", "thought_level", "xhigh"] } }));
+    assert.match(await f.fail("claim", { card: f.card }), /thought_level xhigh/);
+    // Omitted option passes when it matches the provider/model default (high).
+    rmSync(join(f.home, "local.json"), { force: true });
+    await f.cmd("claim", { card: f.card });
+    assert.equal(f.s.phase, "deciding");
   });
 });
