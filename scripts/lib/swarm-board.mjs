@@ -7,15 +7,22 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { check, digest, repoOK, sha } from "./thread-mission.mjs";
-import { onBoat, swarmRef, tx, usable } from "./swarm-pilot.mjs";
+import { groupOK, handleOK, onBoat, swarmRef, tx, usable } from "./swarm-pilot.mjs";
 
 export const kinds = ["finding", "dead-end", "interface", "warning", "checkpoint", "question", "reply", "directive", "status"];
 const alertKinds = ["warning", "question", "checkpoint"];
+// What another pod's message may be. Only the Lead's directives cross pods.
+const bridged = ["checkpoint", "dead-end", "warning", "interface"];
+// The parent's living brief. The newest one replaces the rest.
+export const isDigest = (m) => m.kind === "directive" && typeof m.body === "string" && m.body.startsWith("[digest]");
 export const limits = {
   body: 800,
+  digest: 3072,
   files: 10,
   file: 200,
   messages: 200,
+  // Rows from other pods. They never use up this pod's own 200.
+  remote: 50,
   pull: 64 * 1024,
   prefix: 512,
   snapshot: 128 * 1024,
@@ -84,7 +91,8 @@ export function validateMessage(raw, { sender, recipients }) {
     typeof raw.body === "string" && raw.body.trim() && raw.body.isWellFormed() && !raw.body.includes("\0"),
     "body must be non-empty UTF-8 text",
   );
-  check(Buffer.byteLength(raw.body) <= limits.body, `body is over ${limits.body} bytes`);
+  const max = parent && isDigest(raw) ? limits.digest : limits.body;
+  check(Buffer.byteLength(raw.body) <= max, `body is over ${max} bytes`);
   const files = raw.files ?? [];
   check(
     Array.isArray(files) && files.length <= limits.files && files.every(safeFile),
@@ -102,6 +110,36 @@ export function validateMessage(raw, { sender, recipients }) {
   return { msgId: raw.msgId, kind: raw.kind, to, files: files.map((f) => redact(f)), sha: raw.sha ?? null, body: redact(raw.body) };
 }
 const payloadHash = ({ kind, to, files, sha, body }) => digest({ kind, to, files, sha, body });
+// Another pod's message as the board served it. Sender, recipient and branch are rebuilt from its pod.
+function remoteMessage(raw, leadId) {
+  const { podId, handle, kind, body } = raw ?? {};
+  const lead = podId === leadId;
+  check(groupOK(leadId) && handleOK(handle) && (lead || podId === `${leadId}-${handle}`), "unknown pod");
+  // The board bridges only what was sent to everyone, and may leave the field out.
+  check((raw.to ?? "all") === "all", "not sent to every pod");
+  check(bridged.includes(kind) || (kind === "directive" && lead), "this kind does not cross pods");
+  check(typeof body === "string" && body.trim() && body.isWellFormed() && !body.includes("\0"), "bad body");
+  check(Buffer.byteLength(body) <= (lead && isDigest(raw) ? limits.digest : limits.body), "body is too long");
+  const files = raw.files ?? [];
+  check(Array.isArray(files) && files.length <= limits.files && files.every(safeFile), "bad files");
+  check(raw.sha == null ? kind !== "checkpoint" : sha(raw.sha), "bad sha");
+  check(typeof raw.eventId === "string" && /^[\w.:-]{3,160}$/.test(raw.eventId), "bad event ID");
+  const from = String(raw.from ?? "").replace(/[^\w-]/g, "").slice(0, 16) || "pod";
+  const branch = typeof raw.branch === "string" && podBranch(leadId).test(raw.branch) && raw.branch.startsWith(swarmRef(podId, ""));
+  return {
+    msgId: raw.eventId,
+    kind,
+    to: "all",
+    files: files.map((f) => redact(f)),
+    sha: raw.sha ?? null,
+    body: redact(body),
+    sender: `${handle}/${from}`,
+    branch: branch ? raw.branch : null,
+    at: Number.isFinite(Date.parse(raw.at)) ? new Date(raw.at).toISOString() : new Date().toISOString(),
+  };
+}
+// The worker and candidate branches of any pod in a group.
+const podBranch = (group) => new RegExp(`^t3-swarm-pilot/${group}(?:-[a-z][a-z0-9]{0,9})?/(?:[ws]\\d{1,2}|candidate)$`);
 const visible = (m, id) => m.recipient === "all" || m.recipient === id || m.sender === id;
 
 // ---------- transport tables ----------
@@ -109,12 +147,29 @@ const visible = (m, id) => m.recipient === "all" || m.recipient === id || m.send
 export class Board {
   constructor(db, readOnly = false) {
     this.db = db;
-    if (readOnly) return;
+    if (!readOnly) this.#open();
+    // A reader can meet a database no writer has upgraded yet. Every row in it is local.
+    this.hasOrigin = this.#has("board_messages", "origin");
+  }
+  #has(table, column) {
+    return this.db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
+  }
+  // Parent, relay and tick can open one old database at once. Whoever loses the race finds the column there.
+  #addColumn(table, column, type) {
+    if (this.#has(table, column)) return;
+    try {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    } catch (e) {
+      if (!this.#has(table, column)) throw e;
+    }
+  }
+  #open() {
+    const { db } = this;
     db.exec(`
       CREATE TABLE IF NOT EXISTS board_messages(
         swarm_id TEXT NOT NULL REFERENCES swarms(id), seq INTEGER NOT NULL, msg_id TEXT NOT NULL, at TEXT NOT NULL,
         sender TEXT NOT NULL, recipient TEXT NOT NULL, kind TEXT NOT NULL, files_json TEXT NOT NULL,
-        branch TEXT, sha TEXT, body TEXT NOT NULL, payload_hash TEXT NOT NULL,
+        branch TEXT, sha TEXT, body TEXT NOT NULL, payload_hash TEXT NOT NULL, origin TEXT NOT NULL DEFAULT 'local',
         PRIMARY KEY (swarm_id, seq), UNIQUE (swarm_id, msg_id));
       CREATE TABLE IF NOT EXISTS board_cursors(
         swarm_id TEXT NOT NULL REFERENCES swarms(id), attempt_id TEXT NOT NULL, sandbox_id TEXT NOT NULL,
@@ -130,8 +185,10 @@ export class Board {
         generation INTEGER NOT NULL, expires_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS board_publish(
         swarm_id TEXT PRIMARY KEY REFERENCES swarms(id), published_seq INTEGER NOT NULL DEFAULT 0,
-        published_rev INTEGER NOT NULL DEFAULT -1, updated_at INTEGER NOT NULL);
+        published_rev INTEGER NOT NULL DEFAULT -1, updated_at INTEGER NOT NULL, feed_cursor TEXT);
     `);
+    this.#addColumn("board_messages", "origin", "TEXT NOT NULL DEFAULT 'local'");
+    this.#addColumn("board_publish", "feed_cursor", "TEXT");
   }
   publishCursor(id) {
     return (
@@ -152,6 +209,9 @@ export class Board {
            updated_at = excluded.updated_at`,
       )
       .run(id, seq, rev, Date.now());
+  }
+  feedCursor(id) {
+    return this.db.prepare("SELECT feed_cursor FROM board_publish WHERE swarm_id = ?").get(id)?.feed_cursor ?? null;
   }
   // ----- cursors -----
   // Runs inside the caller's control transaction, with the VM's own state change.
@@ -210,14 +270,26 @@ export class Board {
     this.db.prepare("DELETE FROM relay_leases WHERE swarm_id = ? AND owner_token = ?").run(id, token);
   }
   // ----- messages -----
-  latestSeq(id) {
-    return this.db.prepare("SELECT coalesce(max(seq), 0) n FROM board_messages WHERE swarm_id = ?").get(id).n;
+  #where(origin) {
+    if (!origin) return "";
+    return this.hasOrigin ? ` AND origin = '${origin === "remote" ? "remote" : "local"}'` : origin === "remote" ? " AND 0" : "";
   }
-  messages(id, { since = 0, kind } = {}) {
+  #count(id, origin) {
+    return this.db.prepare(`SELECT count(*) n FROM board_messages WHERE swarm_id = ?${this.#where(origin)}`).get(id).n;
+  }
+  latestSeq(id, origin) {
+    return this.db.prepare(`SELECT coalesce(max(seq), 0) n FROM board_messages WHERE swarm_id = ?${this.#where(origin)}`).get(id).n;
+  }
+  messages(id, { since = 0, kind, origin } = {}) {
     return this.db
-      .prepare("SELECT * FROM board_messages WHERE swarm_id = ? AND seq > ? ORDER BY seq")
+      .prepare(`SELECT * FROM board_messages WHERE swarm_id = ? AND seq > ?${this.#where(origin)} ORDER BY seq`)
       .all(id, since)
       .filter((m) => !kind || m.kind === kind);
+  }
+  // The brief a new worker starts from: the Lead's on a guest, this parent's own otherwise.
+  digest(id) {
+    const all = this.messages(id, { kind: "directive" }).filter(isDigest);
+    return (all.findLast((m) => m.origin === "remote") ?? all.at(-1))?.body;
   }
   alerts(id) {
     return this.db.prepare("SELECT * FROM board_alerts WHERE swarm_id = ? AND acked_at IS NULL ORDER BY seq").all(id);
@@ -229,7 +301,9 @@ export class Board {
     return Number(changes);
   }
   counts(id) {
-    const rows = this.db.prepare("SELECT kind, count(*) n FROM board_messages WHERE swarm_id = ? GROUP BY kind").all(id);
+    const rows = this.db
+      .prepare(`SELECT kind, count(*) n FROM board_messages WHERE swarm_id = ?${this.#where("local")} GROUP BY kind`)
+      .all(id);
     return Object.fromEntries(rows.map((r) => [r.kind, r.n]));
   }
   // Inside a transaction. Returns "duplicate" for an exact repeat and throws on a conflicting one.
@@ -240,17 +314,89 @@ export class Board {
       check(known.payload_hash === payload, `conflicting duplicate of ${m.msgId}`);
       return "duplicate";
     }
-    const { n } = this.db.prepare("SELECT count(*) n FROM board_messages WHERE swarm_id = ?").get(id);
-    check(n < limits.messages, `the board is full at ${limits.messages} messages`);
+    check(this.#count(id, "local") < limits.messages, `the board is full at ${limits.messages} messages`);
     const seq = this.latestSeq(id) + 1;
-    this.db
-      .prepare("INSERT INTO board_messages VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
-      .run(id, seq, m.msgId, new Date().toISOString(), sender, m.to, m.kind, JSON.stringify(m.files), branch, m.sha, m.body, payload);
-    if (sender !== "parent" && (alertKinds.includes(m.kind) || m.to === "parent"))
-      this.db
-        .prepare("INSERT INTO board_alerts VALUES(?,?,?,?,?,?,NULL)")
-        .run(id, seq, m.kind, sender, m.to, m.body.slice(0, 200).toWellFormed());
+    this.#write(id, seq, m, { sender, branch, payload, origin: "local", at: new Date().toISOString() });
+    if (sender !== "parent" && (alertKinds.includes(m.kind) || m.to === "parent")) this.#alert(id, seq, m, sender);
     return seq;
+  }
+  #write(id, seq, m, { sender, branch, payload, origin, at }) {
+    this.db
+      .prepare(
+        `INSERT INTO board_messages(swarm_id, seq, msg_id, at, sender, recipient, kind, files_json, branch, sha, body, payload_hash, origin)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(id, seq, m.msgId, at, sender, m.to, m.kind, JSON.stringify(m.files), branch, m.sha, m.body, payload, origin);
+  }
+  #alert(id, seq, m, sender) {
+    this.db
+      .prepare("INSERT INTO board_alerts(swarm_id, seq, kind, sender, recipient, summary) VALUES(?,?,?,?,?,?)")
+      .run(id, seq, m.kind, sender, m.to, m.body.slice(0, 200).toWellFormed());
+  }
+  #drop(id, seq) {
+    this.db.prepare("DELETE FROM board_messages WHERE swarm_id = ? AND seq = ? AND origin = 'remote'").run(id, seq);
+  }
+  // One feed page from the other pods of this group. `after` is the cursor the page was read from and
+  // moves in the same transaction, so two overlapping reads of one page count once.
+  ingestRemote(id, messages, { selfPodId, leadId, after = null, nextAfter }) {
+    return tx(this.db, () => {
+      const total = { ingested: 0, rejected: 0 };
+      if (this.feedCursor(id) !== after) return { ...total, stale: true };
+      for (const raw of messages) {
+        if (raw?.podId === selfPodId) continue;
+        try {
+          if (this.#insertRemote(id, remoteMessage(raw, leadId))) total.ingested++;
+        } catch {
+          total.rejected++;
+        }
+      }
+      if (nextAfter)
+        this.db
+          .prepare(
+            `INSERT INTO board_publish(swarm_id, updated_at, feed_cursor) VALUES(?,?,?)
+             ON CONFLICT(swarm_id) DO UPDATE SET feed_cursor = excluded.feed_cursor`,
+          )
+          .run(id, Date.now(), nextAfter);
+      return total;
+    });
+  }
+  #insertRemote(id, m) {
+    if (this.db.prepare("SELECT 1 FROM board_messages WHERE swarm_id = ? AND msg_id = ?").get(id, m.msgId)) return false;
+    // Taken before any delete, so a replacement always looks new to every inbox cursor.
+    const seq = this.latestSeq(id) + 1;
+    const old = this.messages(id, { origin: "remote" });
+    if (isDigest(m)) {
+      const last = old.filter(isDigest);
+      if (last.some((o) => o.at > m.at)) return false;
+      for (const o of last) {
+        this.#drop(id, o.seq);
+        this.db.prepare("DELETE FROM board_alerts WHERE swarm_id = ? AND seq = ?").run(id, o.seq);
+      }
+    }
+    for (const o of old.filter((o) => !isDigest(o)))
+      if (this.#count(id, "remote") >= limits.remote) this.#drop(id, o.seq);
+    this.#write(id, seq, m, { sender: m.sender, branch: m.branch, payload: payloadHash(m), origin: "remote", at: m.at });
+    // Nine pods' routine checkpoints must not wake a parent.
+    if (["directive", "warning"].includes(m.kind)) this.#alert(id, seq, m, m.sender);
+    return true;
+  }
+  // Tells a guest's parent and workers, once, that the Lead is done. Returns false after the first time.
+  leadEnded(id, phase) {
+    return tx(this.db, () => {
+      const m = {
+        msgId: "parent-status-lead-ended",
+        kind: "status",
+        to: "all",
+        files: [],
+        sha: null,
+        body: `The Lead swarm ended as ${/^[a-z-]{1,40}$/.test(phase ?? "") ? phase : "finished"}. Push final work now. This pod is about to be torn down.`,
+      };
+      if (this.db.prepare("SELECT 1 FROM board_messages WHERE swarm_id = ? AND msg_id = ?").get(id, m.msgId)) return false;
+      const seq = this.latestSeq(id) + 1;
+      this.#write(id, seq, m, { sender: "parent", branch: null, payload: payloadHash(m), origin: "local", at: new Date().toISOString() });
+      this.#alert(id, seq, m, "parent");
+      return true;
+    });
   }
   // `guard` runs in the same transaction and must throw for a stale parent.
   post(id, raw, guard) {
@@ -266,8 +412,7 @@ export class Board {
   // Host lifecycle notice (e.g., peer returned/failed). Best-effort: never fails a control transition.
   postStatus(id, body, { branch = null, sha: commit = null } = {}) {
     return tx(this.db, () => {
-      const { n } = this.db.prepare("SELECT count(*) n FROM board_messages WHERE swarm_id = ?").get(id);
-      if (n >= limits.messages) return null;
+      if (this.#count(id, "local") >= limits.messages) return null;
       const m = validateMessage(
         {
           msgId: "parent-status-" + randomBytes(6).toString("hex"),
@@ -348,7 +493,11 @@ export class Board {
   }
   // The full recipient-filtered board, so an unread message is never lost to a later delivery.
   snapshot(id, attempt, attempts) {
-    const rows = this.messages(id).filter((m) => visible(m, attempt));
+    const mine = this.messages(id).filter((m) => visible(m, attempt));
+    // A 3 KiB brief is only worth carrying in its latest version.
+    const digests = mine.filter(isDigest);
+    const latest = ["local", "remote"].map((o) => digests.findLast((m) => m.origin === o));
+    const rows = mine.filter((m) => !isDigest(m) || latest.includes(m));
     const base = Object.fromEntries(attempts.map((a) => [a.id, a.base]));
     const lines = rows.map((m) => ({
       directive: m.kind === "directive",
@@ -535,6 +684,7 @@ const usage = [
   "usage: board.mjs post --kind <" + cfg.kinds.join("|") + "> [--to <all|parent|wN>] [--files a,b] [--sha <40-hex>] --body <text>",
   "       board.mjs read [--since <seq>] [--kind <kind>] [--for-me]",
   "       board.mjs inspect <attemptId> <40-hex-sha> [--patch]",
+  ...(cfg.group ? ["       board.mjs inspect <another pod's branch> <40-hex-sha> [--patch]"] : []),
   "       board.mjs memory",
 ].join("\n");
 function fail(message) {
@@ -613,8 +763,10 @@ if (op === "post") {
   console.error(list.length + " message(s), latest seq " + (all.at(-1)?.seq ?? 0) + ttlNote());
 } else if (op === "inspect") {
   const [peer, sha] = args;
-  if (!/^[ws]\d{1,2}$/.test(peer ?? "") || !isSha(sha)) fail(usage);
-  const base = inbox().findLast((m) => m.from === peer && isSha(m.base))?.base ?? cfg.bases[peer];
+  const remote = Boolean(cfg.group) && new RegExp(cfg.podBranch).test(peer ?? "");
+  if ((!remote && !/^[ws]\d{1,2}$/.test(peer ?? "")) || !isSha(sha)) fail(usage);
+  // Another pod's work is measured from the swarm's start commit. This clone's trunk may have moved on.
+  const base = remote ? cfg.start : inbox().findLast((m) => m.from === peer && isSha(m.base))?.base ?? cfg.bases[peer];
   if (!isSha(base)) fail("no advertised work from " + peer + " yet");
   const git = (...a) =>
     execFileSync("git", a, {
@@ -628,7 +780,7 @@ if (op === "post") {
       fail(message + "\n" + String(e.stderr ?? "").trim().slice(-500));
     }
   };
-  step("cannot fetch " + peer, "fetch", "--quiet", "--no-tags", "origin", "refs/heads/" + cfg.prefix + peer);
+  step("cannot fetch " + peer, "fetch", "--quiet", "--no-tags", "origin", "refs/heads/" + (remote ? peer : cfg.prefix + peer));
   step(sha + " is not a commit on origin", "cat-file", "-e", sha + "^{commit}");
   step(sha + " is not on " + peer + "'s fetched branch (stale or force-pushed)", "merge-base", "--is-ancestor", sha, "FETCH_HEAD");
   step(sha + " does not descend from " + peer + "'s pinned base", "merge-base", "--is-ancestor", base, sha);
@@ -645,6 +797,7 @@ export function boardCli(s, a) {
     attempt: a.id,
     prefix: swarmRef(s.card.id, ""),
     workspace: workspace(s.card),
+    ...(s.card.groupId ? { group: s.card.groupId, podBranch: podBranch(s.card.groupId).source, start: s.card.start } : {}),
     bases: Object.fromEntries(s.attempts.filter(onBoat).map((t) => [t.id, t.base])),
     kinds: kinds.filter((k) => !["directive", "status"].includes(k)),
     maxBody: limits.body,
@@ -663,7 +816,9 @@ export function workspace(card) {
 }
 // The same guards as a Mission checkout, on the Pilot's own candidate ref.
 export function checkoutCommand(s, a) {
-  check(sha(a.base) && sha(s.card.start) && /^t3-swarm-pilot\/[a-z][a-z0-9-]{0,39}\/candidate$/.test(s.ref));
+  // A later wave boots from its own commit instead of start.
+  const boot = a.vm?.bootSha ?? s.card.start;
+  check(sha(boot) && sha(a.base) && sha(s.card.start) && /^t3-swarm-pilot\/[a-z][a-z0-9-]{0,39}\/candidate$/.test(s.ref));
   const url = "https://github.com/" + s.card.repo;
   return `set -eu
 cd ${workspace(s.card)}
@@ -673,7 +828,7 @@ test "$(git remote get-url --all origin)" = ${url}.git ||
 test "$(git remote get-url --push --all origin)" = "$(git remote get-url --all origin)"
 test -z "$(git status --porcelain)"
 case "$(git rev-parse HEAD)" in
-  ${s.card.start}|${a.base}) ;;
+  ${[...new Set([s.card.start, boot, a.base])].join("|")}) ;;
   *) exit 10 ;;
 esac
 test "$(git rev-parse --verify refs/remotes/origin/${s.ref})" = ${a.base} || exit 11

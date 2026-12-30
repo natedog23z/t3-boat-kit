@@ -56,7 +56,9 @@ jobs:
         run: node scripts/fixtures/mission/native.mjs
 
       - name: Pilot SWARM fixtures
-        run: node scripts/fixtures/swarm-pilot/run.mjs
+        run: |
+          node scripts/fixtures/swarm-pilot/run.mjs
+          node scripts/fixtures/swarm-pilot/multiplayer.mjs
 
       - name: t3-kit-mcp typecheck and tests
         working-directory: mcp
