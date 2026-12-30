@@ -23,7 +23,7 @@ const [op, id, ...flags] = process.argv.slice(2);
 const parent = process.env.T3CODE_THREAD_ID;
 const usage =
   "usage: swarm-pilot.mjs COMMAND pilot-id [--compact]\n" +
-  "       swarm-pilot.mjs board-read pilot-id [--alerts] [--since SEQ] [--kind KIND]\n" +
+  "       swarm-pilot.mjs board-read pilot-id [--alerts] [--since SEQ] [--kind KIND] [--stdin]\n" +
   "       swarm-pilot.mjs relay pilot-id [--max-seconds N]\n" +
   "       swarm-pilot.mjs tick --all\n" +
   "commands: claim baseline reserve recover dispatch bind board-post board-read ack-alerts sync-board relay collect " +
@@ -153,18 +153,30 @@ function hostModels() {
   }
   return swarmModels(config.swarmPilotModels);
 }
+// Provider/model defaults when T3 omits an unchanged option on UI/mobile-created threads.
+const defaultModelOptions = {
+  "antigravity:gemini-4-neon": { thought_level: "high" },
+  "codex:gpt-6.3-astra": { reasoningEffort: "medium" },
+  "claudeAgent:claude-opus-5-6": { effort: "medium" },
+};
+function optionValue(options, key) {
+  if (Array.isArray(options)) return options.find((o) => o?.id === key)?.value;
+  if (options && typeof options === "object") return options[key];
+}
 function verifyParent(p, models) {
   const t = thread(p);
   const config = t3("thread", "configure", p);
   const [provider, model, key, value] = models.parent;
-  const options = config.options;
+  const actual = optionValue(config.options, key);
+  const okOption = actual === value || (actual === undefined && defaultModelOptions[`${provider}:${model}`]?.[key] === value);
   check(
     t.projectId === card.projectId &&
       !t.archived &&
       config.instanceId === provider &&
       config.model === model &&
-      (options?.[key] === value || (Array.isArray(options) && options.some((o) => o.id === key && o.value === value))),
-    `the parent thread must be in project ${card.projectId} on ${provider} ${model} with ${key} ${value}`,
+      okOption,
+    `the parent thread must be in project ${card.projectId} on ${provider} ${model} with ${key} ${value}` +
+      ` (call t3_thread_configure if ${key} is unset)`,
   );
 }
 // One-way conflict detection. Missions and workflows do not know about Pilots, so this only stops
@@ -575,9 +587,9 @@ async function run() {
   if (["sync-board", "relay"].includes(op)) return relay(store, board, op === "sync-board");
   if (op === "board-read") {
     check(s, "unknown Pilot SWARM");
-    const x = flags.length
-      ? { since: flag("--since"), kind: flag("--kind"), alertsOnly: flags.includes("--alerts") }
-      : JSON.parse(readFileSync(0, "utf8").trim() || "{}");
+    const x = flags.includes("--stdin")
+      ? JSON.parse(readFileSync(0, "utf8").trim() || "{}")
+      : { since: flag("--since"), kind: flag("--kind"), alertsOnly: flags.includes("--alerts") };
     const since = Number(x.since ?? 0);
     check(Number.isSafeInteger(since) && since >= 0 && (!x.kind || kinds.includes(x.kind)), "invalid since or kind");
     return {

@@ -5,6 +5,7 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
 ## Unreleased
 
 - Added opt-in [Pilot SWARM](./skills/swarm-pilot/SKILL.md) for testing peer pods against Mission. A Neon parent on the Mac runs 2–4 Boat workers (Opus and Astra) that share findings through a host-relayed board, then selects or synthesizes their work, lands it through Refinery on `t3-swarm-pilot/<id>/candidate` and gates it with board-blind QA. It never pushes trunk, opens PRs or files issues. `swarmPilotModels` in `local.json` changes the roster. `sync.mjs` waits for active Pilots. Mission is unchanged and does not know about Pilots, so run the two one after the other on the same repo and branch.
+- Polished Pilot SWARM after Rung 2 live validation: `verifyParent` now accepts an omitted option when it matches the provider/model default (still failing closed on explicit mismatches or non-default overrides), `board-read` no longer blocks on stdin without `--stdin`, `collect` accepts `.log` evidence files, and [swarm-pilot](./skills/swarm-pilot/SKILL.md) clarifies daemon `relay` + reactive yielding, command stdin schemas, evidence limits, and parallel `review` vs `browser-qa` responsibilities.
 
 ## 2026.12.12 (2026-12-28)
 

@@ -675,7 +675,7 @@ export async function prepareSwarmCheckout(s, a, boat, { memory, snapshot } = {}
 // ---------- evidence ----------
 
 const nameOK = (name) =>
-  typeof name === "string" && /^[a-zA-Z0-9][\w.-]{0,95}\.(png|jpe?g|json|md|txt|patch)$/.test(name);
+  typeof name === "string" && /^[a-zA-Z0-9][\w.-]{0,95}\.(png|jpe?g|json|md|txt|log|patch)$/.test(name);
 const maxFile = 8 * 1024 * 1024;
 const evidenceChunk = 192 * 1024;
 function folder(parent, name) {
