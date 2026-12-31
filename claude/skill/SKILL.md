@@ -10,7 +10,7 @@ description: >-
   compare-and-swap, unattended overnight chaining, and the legacy run-epic and
   run-swarm T3 workflows.
 ---
-kit-version: 2026.12.12
+kit-version: 2026.12.13
 skill-rev: 25
 
 # T3 Claude manager
