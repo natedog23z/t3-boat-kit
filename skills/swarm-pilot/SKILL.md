@@ -131,23 +131,27 @@ Setup, once per teammate: their own `T3_SWARM_TEAM_TOKENS` secret in the macOS K
 
 1. Run the [quick intake](#quick-intake-non-technical-pm-flow). Use an ID of at most 28 characters, a scored `competitive` card or a `partitioned` one with clear file boundaries, and a deadline that leaves teammates time. Say in the summary that teammates pay for their own workers.
 2. After `Launch`, run `claim ID --multiplayer` with the card. It pins `t3-swarm-pilot/<id>/start`, publishes the charter and returns `invite`. If it fails, nothing was spent. Repeat the same claim.
-3. Show `invite` verbatim for the owner to send. Then run `baseline`, post the first digest and dispatch as usual.
+3. Show `invite` verbatim for the owner to send, along with a 1–2 sentence plain-English intent note (what your pod is going after first and 2–3 complementary angles teammates could try) so the owner can paste it alongside the invite. Then run `baseline`, post the first `[digest]` (including your initial focus and open angles for teammates) **before** dispatching workers so early joiners immediately see your intent, and dispatch as usual.
 
 ### "Join swarm `<id>`"
 
 1. Run `join <id> --preview`. It claims nothing. If it lists `blockers`, explain each one plainly with its fix and stop.
-2. Show the **Guest Join Card** in plain English: the Lead, goal, deadline and minutes left, the `[digest]`, the active pods, and four settings the guest owns:
-   - `parallel`: workers at once (default 2)
-   - `minutes`: total VM minutes (default 60)
-   - `creates`: **Max total workers**, which stops a retry loop from renting more (default 6)
-   - `models`: from the guest's own `local.json`, never the Lead's
-3. Wait for the guest's **Join**. Then run `join <id> --parallel 2 --minutes 60 --creates 6 [--models '<JSON>']`. It creates a separate worktree at the start commit and claims `<id>-<handle>`. The guest's own checkout is not touched.
-4. Continue as pod `<id>-<handle>`: `baseline`, pick a track, `reserve`, `relay`. If the digest names a wave, run `wave-rebase` after `baseline`.
-5. Land your best verified commit on your own candidate. That is your contribution. When the Lead converges, push final checkpoints and `stop`. One pod per teammate per swarm, with no rejoin.
+2. Show the **Guest Join Card** in plain English (geared to a non-technical PM):
+   - **What the Lead is doing right now:** the Lead, goal, deadline and minutes left, current best score (if any), what active pods are already trying, and dead ends already ruled out from `[digest]`.
+   - **Choose your focus / angle:** silently skim the repo + `[digest]` and propose 2–3 concrete, complementary angles (different subsystem, bolder refactor, or different hypothesis) plus *"Let my agents pick automatically from the live board"* or a custom direction from the guest.
+   - **Four settings the guest owns:**
+     - `parallel`: workers at once (default 2)
+     - `minutes`: total VM minutes (default 60)
+     - `creates`: **Max total workers**, which stops a retry loop from renting more (default 6)
+     - `models`: from the guest's own `local.json`, never the Lead's
+3. Wait for the guest to pick an angle (or accept auto) and reply **Join**. Then run `join <id> --parallel 2 --minutes 60 --creates 6 [--models '<JSON>']`. It creates a separate worktree at the start commit and claims `<id>-<handle>`. The guest's own checkout is not touched.
+4. If the guest chose a specific focus or angle, save it immediately with `steer` (so every worker in this pod receives it verbatim) and post a 1-line `interface` message on the board (`to: "all"`) announcing `<handle>`'s focus (and owned paths in partitioned mode) so the Lead and other pods see it.
+5. Continue as pod `<id>-<handle>`: `baseline`, `reserve`, `relay`. If the digest names a wave, run `wave-rebase` after `baseline`.
+6. Land your best verified commit on your own candidate. That is your contribution. When the Lead converges, push final checkpoints and `stop`. One pod per teammate per swarm, with no rejoin.
 
 ### The digest
 
-The Lead keeps one living brief. Post it with `board-post` (`kind: "directive"`, `to: "all"`) when a teammate joins and after each milestone. It starts with `[digest]`, stays within 3 KiB and replaces the last one, so prune it instead of appending:
+The Lead keeps one living brief. Post it with `board-post` (`kind: "directive"`, `to: "all"`) right after `baseline` (before dispatching workers), when a teammate joins, and after each milestone. It starts with `[digest]`, stays within 3 KiB and replaces the last one, so prune it instead of appending:
 
 ```
 [digest]
@@ -157,6 +161,7 @@ The Lead keeps one living brief. Post it with `board-post` (`kind: "directive"`,
 <idea>: <measured result>. <why not to retry>
 ## Active Tracks & Owned Paths
 <handle>: <angle>, owns <literal paths>
+Open angles for teammates: <2-3 complementary ideas worth trying>
 ## Interface / Invariant Warnings
 <contract or trap every pod must respect>
 ```
