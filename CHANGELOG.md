@@ -17,6 +17,7 @@ All notable changes to `t3-boat-kit` are recorded here using dated release tags 
   - Two Boat workers in a row lost to a provider limit now block new ones until you `stop` with `quota-exhausted` or confirm the limit has reset.
   - `t3-board` publishing sends at most 5 events per request with a 15-second timeout, resumes at the first refused chunk and skips snapshots that did not change.
   - Requires a `t3-board` with `GET /api/swarm-feed` and a `T3_SWARM_TEAM_TOKENS` token per teammate. Stop running `relay` processes before syncing: the board database gains a column on first use.
+- Added an "Intent + Pick Your Angle" multiplayer join flow to [swarm-pilot](./skills/swarm-pilot/SKILL.md): the Lead posts its initial focus and 2–3 open teammate angles in `[digest]` right after `baseline` (plus a short intent blurb alongside `invite`), and guests joining via `"Join swarm <id>"` see what the Lead is trying, pick a complementary angle (or let agents choose), pin it with `steer`, and announce it across pods via `interface`.
 
 ## 2026.12.12 (2026-12-28)
 
